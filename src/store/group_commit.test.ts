@@ -496,3 +496,106 @@ Deno.test("group: windows still work after grouped adds across many days", async
     );
   });
 });
+
+Deno.test("group: a priority event is committed ahead of a backlog", async () => {
+  await withStore(async ({ store, counting }) => {
+    let open!: () => void;
+    counting.gate = new Promise((resolve) => (open = resolve));
+    const order: string[] = [];
+    const first = store.add(sign(alice, 1, { content: "first" }));
+    await new Promise((r) => setTimeout(r, 0));
+    // The first group is waiting in its insert; these queue behind it.
+    const backlog = Array.from(
+      { length: 6 },
+      (_, i) => sign(bob, 1, { content: `backlog ${i}` }),
+    );
+    const done = backlog.map((e) =>
+      store.add(e).then(() => order.push("backlog"))
+    );
+    const mine = sign(alice, 1, { content: "mine" });
+    const priority = store.add(mine, {
+      priority: true,
+      onDurable: (result) => order.push(`durable ${result.status}`),
+    }).then(() => order.push("mine"));
+    open();
+    await Promise.all([first, priority, ...done]);
+    assertEquals(order.slice(0, 2), ["durable stored", "mine"]);
+    assertEquals(order.filter((o) => o === "backlog").length, 6);
+  }, { maxEvents: 2 });
+});
+
+Deno.test("group: onDurable reports settled outcomes without a commit", async () => {
+  await withStore(async ({ store }) => {
+    const event = sign(alice, 1, { content: "once" });
+    await store.add(event);
+    const outcomes: string[] = [];
+    const result = await store.add(event, {
+      onDurable: (r) => outcomes.push(r.status),
+    });
+    assertEquals(result.status, "duplicate");
+    assertEquals(outcomes, ["duplicate"]);
+    await store.add({ ...event, sig: "0".repeat(128), id: "1".repeat(64) }, {
+      onDurable: (r) => outcomes.push(r.status),
+    });
+    assertEquals(outcomes, ["duplicate", "rejected"]);
+  });
+});
+
+/**
+ * A store whose inserts, while `hidden`, become durable but not visible: like
+ * qlever-dir during a rebuild that outlasts the wait. `reveal()` makes them
+ * visible.
+ */
+class SlowIndex extends CountingStore {
+  hidden = false;
+  readonly #backlog: string[] = [];
+  override insert(
+    ntriples: string,
+    options?: Parameters<TripleStore["insert"]>[1],
+  ): Promise<void> {
+    if (!this.hidden) return super.insert(ntriples, options);
+    this.#backlog.push(ntriples);
+    options?.onDurable?.();
+    return Promise.reject(new Error("did not show the file within 120 s"));
+  }
+  async reveal(): Promise<void> {
+    for (const ntriples of this.#backlog.splice(0)) {
+      await this.inner.insert(ntriples);
+    }
+  }
+}
+
+Deno.test("group: a durable insert that is not visible yet is repaired once it is", async () => {
+  const slow = new SlowIndex(new MemoryTripleStore());
+  const store = await createEventStore(slow, config(), { repairRetryMs: 20 });
+  try {
+    const older = sign(alice, 3, { content: "", created_at: NOW - 100 });
+    const newer = sign(alice, 3, { content: "", created_at: NOW - 10 });
+    slow.hidden = true;
+    let early: string | undefined;
+    await assertRejects(() =>
+      store.add(older, { onDurable: (r) => (early = r.status) })
+    );
+    assertEquals(early, "stored");
+    slow.hidden = false;
+    // Planned while `older` is invisible: no supersededBy for it yet.
+    assertEquals((await store.add(newer)).status, "stored");
+    const heard: string[] = [];
+    store.subscribe((event) => heard.push(event.id));
+    await slow.reveal();
+    for (let i = 0; i < 100 && !store.has(older.id); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assertEquals(store.has(older.id), true);
+    assertEquals(heard, [older.id]);
+    // The repair after it became visible wrote the missing supersededBy, so
+    // only the newer list is current.
+    for (let i = 0; i < 100; i++) {
+      if ((await store.query([{ kinds: [3] }])).length === 1) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assertEquals(ids(await store.query([{ kinds: [3] }])), [newer.id]);
+  } finally {
+    await store.close();
+  }
+});

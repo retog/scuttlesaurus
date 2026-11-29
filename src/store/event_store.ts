@@ -86,6 +86,9 @@ export interface GroupOptions {
 interface Pending {
   item: GroupItem;
   size: number;
+  /** Committed ahead of the others (see {@link AddOptions.priority}). */
+  priority: boolean;
+  onDurable?: (result: AddResult) => void;
   resolve: (result: AddResult) => void;
   reject: (error: unknown) => void;
 }
@@ -163,6 +166,14 @@ class Store implements EventStore {
    * events but not their bookkeeping). The next commit repairs first.
    */
   #needsRepair = false;
+  /**
+   * Events of groups whose insert failed after it was durable (qlever-dir: the
+   * file is in place, but did not become visible in time). Their adds were
+   * answered as stored, and the store will show them eventually; until it
+   * does, later groups are planned without them, so the repair runs again
+   * until they are visible.
+   */
+  #unseen: GroupItem[] = [];
   #repairTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(triples: TripleStore, config: Config, group: GroupOptions) {
@@ -218,6 +229,14 @@ class Store implements EventStore {
   }
 
   add(event: NostrEvent, options: AddOptions = {}): Promise<AddResult> {
+    const settled = (result: AddResult) => {
+      try {
+        options.onDurable?.(result);
+      } catch {
+        // A faulty caller must not turn a settled outcome into a failure.
+      }
+      return Promise.resolve(result);
+    };
     if (this.#closed) return Promise.reject(new Error("Event store is closed"));
     const alreadyKnown = typeof event === "object" && event !== null &&
       this.has(event.id);
@@ -231,7 +250,7 @@ class Store implements EventStore {
       if (
         !relay || recorded?.has(relay) ||
         (recorded && recorded.size >= MAX_SEEN_RELAYS)
-      ) return Promise.resolve({ status: "duplicate" });
+      ) return settled({ status: "duplicate" });
     }
     // The signature of a known event is not looked at again: only that the
     // event really is the one stored, so that a relay cannot earn `seenOn`
@@ -241,20 +260,27 @@ class Store implements EventStore {
       alreadyKnown || options.verified === true,
       Date.now() / 1000,
     );
-    if (reason) return Promise.resolve({ status: "rejected", reason });
-    if (alreadyKnown && !relay) return Promise.resolve({ status: "duplicate" });
+    if (reason) return settled({ status: "rejected", reason });
+    if (alreadyKnown && !relay) return settled({ status: "duplicate" });
     if (isEphemeral(event.kind)) {
       this.#notify(event, { seenOn: options.seenOn, stored: false });
-      return Promise.resolve({ status: "ephemeral" });
+      return settled({ status: "ephemeral" });
     }
     return new Promise((resolve, reject) => {
-      this.#pending.push({
+      const pending: Pending = {
         item: { event, seenOn: options.seenOn },
         size: alreadyKnown ? SEEN_ON_SIZE : SIZE_OVERHEAD +
           event.content.length * 2 + JSON.stringify(event.tags).length * 2,
+        priority: options.priority === true,
+        onDurable: options.onDurable,
         resolve,
         reject,
-      });
+      };
+      if (pending.priority) {
+        // Behind earlier priority events, ahead of everything else.
+        const at = this.#pending.findIndex((p) => !p.priority);
+        this.#pending.splice(at < 0 ? this.#pending.length : at, 0, pending);
+      } else this.#pending.push(pending);
       if (!this.#committing) {
         this.#committing = true;
         // Deferred so that adds issued in the same turn form one group.
@@ -270,6 +296,8 @@ class Store implements EventStore {
       if (group.length === 0) break;
       if (this.#needsRepair) await this.#repair();
       let inserting = false;
+      let durable = false;
+      let stored: GroupItem[] = [];
       try {
         const plan = await planGroup(
           this.triples,
@@ -277,11 +305,26 @@ class Store implements EventStore {
           group.map((p) => p.item),
           this.#seen,
         );
+        stored = plan.stored;
+        const announceDurable = () => {
+          if (durable) return;
+          durable = true;
+          group.forEach((pending, i) => {
+            try {
+              pending.onDurable?.(plan.outcomes[i]);
+            } catch {
+              // A faulty caller must not affect the others or the writer.
+            }
+          });
+        };
         if (plan.ntriples) {
           inserting = true;
-          await this.triples.insert(plan.ntriples);
+          await this.triples.insert(plan.ntriples, {
+            onDurable: announceDurable,
+          });
           inserting = false;
         }
+        announceDurable();
         if (this.#seen.size > SEEN_CACHE_EVENTS) this.#seen = new Map();
         for (const [e, relays] of plan.seen) this.#seen.set(e, relays);
         for (const item of plan.stored) {
@@ -308,6 +351,7 @@ class Store implements EventStore {
         // does; the repair finds the missing bookkeeping from the graph.
         if (inserting) {
           this.#needsRepair = true;
+          if (durable) this.#unseen.push(...stored);
           this.#scheduleRepair();
         }
         for (const pending of group) pending.reject(error);
@@ -343,7 +387,16 @@ class Store implements EventStore {
   async #repair(): Promise<void> {
     let written: number;
     try {
+      // Before the repair, so that it sees whatever has become visible.
+      await this.#adoptVisible();
       const { superseded, deleted } = await repairBookkeeping(this.triples);
+      if (this.#unseen.length > 0) {
+        // Not done: the repair must run again once the rest is visible.
+        this.#scheduleRepair();
+        written = superseded + deleted;
+        if (written > 0 && !this.#closed) this.#notifyRepaired();
+        return;
+      }
       this.#needsRepair = false;
       clearTimeout(this.#repairTimer);
       this.#repairTimer = undefined;
@@ -363,6 +416,38 @@ class Store implements EventStore {
     // A closing store is about to close its triple store: nobody could read
     // the repaired state from it any more.
     if (written > 0 && !this.#closed) this.#notifyRepaired();
+  }
+
+  /**
+   * Take the events of {@link #unseen} that queries now see into the id set,
+   * and tell subscribers about them.
+   */
+  async #adoptVisible(): Promise<void> {
+    if (this.#unseen.length === 0) return;
+    const visible = new Set<string>();
+    for (const group of chunks(this.#unseen, VALUES_CHUNK)) {
+      const rows = await this.triples.select(
+        `${PREFIXES}SELECT ?e WHERE { VALUES ?e { ${
+          group.map((item) => iri(eventIri(item.event.id))).join(" ")
+        } } ?e nostr:sig ?sig }`,
+      );
+      for (const row of rows) visible.add(row.e.value);
+    }
+    const still: GroupItem[] = [];
+    for (const item of this.#unseen) {
+      const e = eventIri(item.event.id);
+      if (!visible.has(e)) {
+        still.push(item);
+        continue;
+      }
+      if (this.#ids.has(e)) continue;
+      this.#ids.add(e);
+      const day = dayOf(item.event.created_at);
+      this.#earliestDay = Math.min(this.#earliestDay ?? day, day);
+      this.#latestDay = Math.max(this.#latestDay ?? day, day);
+      this.#notify(item.event, { seenOn: item.seenOn, stored: true });
+    }
+    this.#unseen = still;
   }
 
   onRepaired(listener: () => void): () => void {
