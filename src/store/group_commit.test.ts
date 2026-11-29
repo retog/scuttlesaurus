@@ -540,3 +540,62 @@ Deno.test("group: onDurable reports settled outcomes without a commit", async ()
     assertEquals(outcomes, ["duplicate", "rejected"]);
   });
 });
+
+/**
+ * A store whose inserts, while `hidden`, become durable but not visible: like
+ * qlever-dir during a rebuild that outlasts the wait. `reveal()` makes them
+ * visible.
+ */
+class SlowIndex extends CountingStore {
+  hidden = false;
+  readonly #backlog: string[] = [];
+  override async insert(
+    ntriples: string,
+    options?: Parameters<TripleStore["insert"]>[1],
+  ): Promise<void> {
+    if (!this.hidden) return super.insert(ntriples, options);
+    this.#backlog.push(ntriples);
+    options?.onDurable?.();
+    throw new Error("did not show the file within 120 s");
+  }
+  async reveal(): Promise<void> {
+    for (const ntriples of this.#backlog.splice(0)) {
+      await this.inner.insert(ntriples);
+    }
+  }
+}
+
+Deno.test("group: a durable insert that is not visible yet is repaired once it is", async () => {
+  const slow = new SlowIndex(new MemoryTripleStore());
+  const store = await createEventStore(slow, config(), { repairRetryMs: 20 });
+  try {
+    const older = sign(alice, 3, { content: "", created_at: NOW - 100 });
+    const newer = sign(alice, 3, { content: "", created_at: NOW - 10 });
+    slow.hidden = true;
+    let early: string | undefined;
+    await assertRejects(() =>
+      store.add(older, { onDurable: (r) => (early = r.status) })
+    );
+    assertEquals(early, "stored");
+    slow.hidden = false;
+    // Planned while `older` is invisible: no supersededBy for it yet.
+    assertEquals((await store.add(newer)).status, "stored");
+    const heard: string[] = [];
+    store.subscribe((event) => heard.push(event.id));
+    await slow.reveal();
+    for (let i = 0; i < 100 && !store.has(older.id); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assertEquals(store.has(older.id), true);
+    assertEquals(heard, [older.id]);
+    // The repair after it became visible wrote the missing supersededBy, so
+    // only the newer list is current.
+    for (let i = 0; i < 100; i++) {
+      if ((await store.query([{ kinds: [3] }])).length === 1) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assertEquals(ids(await store.query([{ kinds: [3] }])), [newer.id]);
+  } finally {
+    await store.close();
+  }
+});

@@ -166,6 +166,14 @@ class Store implements EventStore {
    * events but not their bookkeeping). The next commit repairs first.
    */
   #needsRepair = false;
+  /**
+   * Events of groups whose insert failed after it was durable (qlever-dir: the
+   * file is in place, but did not become visible in time). Their adds were
+   * answered as stored, and the store will show them eventually; until it
+   * does, later groups are planned without them, so the repair runs again
+   * until they are visible.
+   */
+  #unseen: GroupItem[] = [];
   #repairTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(triples: TripleStore, config: Config, group: GroupOptions) {
@@ -222,7 +230,11 @@ class Store implements EventStore {
 
   add(event: NostrEvent, options: AddOptions = {}): Promise<AddResult> {
     const settled = (result: AddResult) => {
-      options.onDurable?.(result);
+      try {
+        options.onDurable?.(result);
+      } catch {
+        // A faulty caller must not turn a settled outcome into a failure.
+      }
       return Promise.resolve(result);
     };
     if (this.#closed) return Promise.reject(new Error("Event store is closed"));
@@ -284,6 +296,8 @@ class Store implements EventStore {
       if (group.length === 0) break;
       if (this.#needsRepair) await this.#repair();
       let inserting = false;
+      let durable = false;
+      let stored: GroupItem[] = [];
       try {
         const plan = await planGroup(
           this.triples,
@@ -291,7 +305,7 @@ class Store implements EventStore {
           group.map((p) => p.item),
           this.#seen,
         );
-        let durable = false;
+        stored = plan.stored;
         const announceDurable = () => {
           if (durable) return;
           durable = true;
@@ -337,6 +351,7 @@ class Store implements EventStore {
         // does; the repair finds the missing bookkeeping from the graph.
         if (inserting) {
           this.#needsRepair = true;
+          if (durable) this.#unseen.push(...stored);
           this.#scheduleRepair();
         }
         for (const pending of group) pending.reject(error);
@@ -372,7 +387,16 @@ class Store implements EventStore {
   async #repair(): Promise<void> {
     let written: number;
     try {
+      // Before the repair, so that it sees whatever has become visible.
+      await this.#adoptVisible();
       const { superseded, deleted } = await repairBookkeeping(this.triples);
+      if (this.#unseen.length > 0) {
+        // Not done: the repair must run again once the rest is visible.
+        this.#scheduleRepair();
+        written = superseded + deleted;
+        if (written > 0 && !this.#closed) this.#notifyRepaired();
+        return;
+      }
       this.#needsRepair = false;
       clearTimeout(this.#repairTimer);
       this.#repairTimer = undefined;
@@ -392,6 +416,38 @@ class Store implements EventStore {
     // A closing store is about to close its triple store: nobody could read
     // the repaired state from it any more.
     if (written > 0 && !this.#closed) this.#notifyRepaired();
+  }
+
+  /**
+   * Take the events of {@link #unseen} that queries now see into the id set,
+   * and tell subscribers about them.
+   */
+  async #adoptVisible(): Promise<void> {
+    if (this.#unseen.length === 0) return;
+    const visible = new Set<string>();
+    for (const group of chunks(this.#unseen, VALUES_CHUNK)) {
+      const rows = await this.triples.select(
+        `${PREFIXES}SELECT ?e WHERE { VALUES ?e { ${
+          group.map((item) => iri(eventIri(item.event.id))).join(" ")
+        } } ?e nostr:sig ?sig }`,
+      );
+      for (const row of rows) visible.add(row.e.value);
+    }
+    const still: GroupItem[] = [];
+    for (const item of this.#unseen) {
+      const e = eventIri(item.event.id);
+      if (!visible.has(e)) {
+        still.push(item);
+        continue;
+      }
+      if (this.#ids.has(e)) continue;
+      this.#ids.add(e);
+      const day = dayOf(item.event.created_at);
+      this.#earliestDay = Math.min(this.#earliestDay ?? day, day);
+      this.#latestDay = Math.max(this.#latestDay ?? day, day);
+      this.#notify(item.event, { seenOn: item.seenOn, stored: true });
+    }
+    this.#unseen = still;
   }
 
   onRepaired(listener: () => void): () => void {

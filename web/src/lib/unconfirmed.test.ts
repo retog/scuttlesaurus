@@ -47,6 +47,28 @@ Deno.test("unconfirmed: forgotten and expired events are not offered", () => {
   kept.forget(event("1"));
   assertEquals(kept.find("a".repeat(64), template), undefined);
   kept.keep(event("3"));
-  now = 2 * 60 * 60_000;
+  now = 11 * 60_000;
   assertEquals(kept.find("a".repeat(64), template), undefined);
+});
+
+Deno.test("unconfirmed: a confirmed publication ends the retry", () => {
+  const kept = new UnconfirmedEvents();
+  const template = {
+    kind: 1,
+    content: "hi",
+    tags: [["t", "x"]],
+    created_at: 9,
+  };
+  kept.keep(event("1"));
+  kept.confirmed();
+  assertEquals(kept.find("a".repeat(64), template), undefined);
+});
+
+Deno.test("unconfirmed: replaceable and addressable events are never reused", () => {
+  const kept = new UnconfirmedEvents();
+  for (const kind of [0, 3, 10002, 30023]) {
+    kept.keep({ ...event(`k${kind}`), kind });
+    const template = { kind, content: "hi", tags: [["t", "x"]], created_at: 9 };
+    assertEquals(kept.find("a".repeat(64), template), undefined);
+  }
 });

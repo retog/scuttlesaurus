@@ -267,9 +267,10 @@ const unconfirmed = new UnconfirmedEvents();
 /**
  * Sign `template` and publish it to the node's relay. Returns the event.
  *
- * If an earlier publication of the same content was never confirmed (an
- * {@link UnconfirmedError}), that signed event is sent again instead, so that
- * trying again cannot post the same thing twice.
+ * If the last publication was never confirmed (an {@link UnconfirmedError})
+ * and this one has the same content, that signed event is sent again instead,
+ * so that trying again cannot post the same thing twice (see
+ * `unconfirmed.ts` for when that applies).
  */
 export async function publish(template: EventTemplate): Promise<Event> {
   const pubkey = session.value?.pubkey;
@@ -282,6 +283,6 @@ export async function publish(template: EventTemplate): Promise<Event> {
     else unconfirmed.forget(event);
     throw error;
   }
-  unconfirmed.forget(event);
+  unconfirmed.confirmed();
   return event;
 }
