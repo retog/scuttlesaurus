@@ -549,14 +549,14 @@ Deno.test("group: onDurable reports settled outcomes without a commit", async ()
 class SlowIndex extends CountingStore {
   hidden = false;
   readonly #backlog: string[] = [];
-  override async insert(
+  override insert(
     ntriples: string,
     options?: Parameters<TripleStore["insert"]>[1],
   ): Promise<void> {
     if (!this.hidden) return super.insert(ntriples, options);
     this.#backlog.push(ntriples);
     options?.onDurable?.();
-    throw new Error("did not show the file within 120 s");
+    return Promise.reject(new Error("did not show the file within 120 s"));
   }
   async reveal(): Promise<void> {
     for (const ntriples of this.#backlog.splice(0)) {
