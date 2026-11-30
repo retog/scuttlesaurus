@@ -1,6 +1,6 @@
 /**
- * Settings: the node's configuration for its owner (signed in with the owner's
- * key), and for everybody the appearance and the identity in this browser.
+ * Settings: the node's configuration and relay list for its owner (signed in
+ * with the owner's key), and for everybody the appearance and the identity in this browser.
  *
  * @module
  */
@@ -21,6 +21,7 @@ import { EmptyState } from "../components/EmptyState.tsx";
 import { ConnectionDetails, copyText } from "../components/LoginDialog.tsx";
 import { NodeSettingsForm } from "../components/NodeSettingsForm.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
+import { RelayListEditor } from "../components/RelayListEditor.tsx";
 import { Skeleton } from "../components/Spinner.tsx";
 import { getConfig } from "../lib/api.ts";
 import { useAsync, useDocumentTitle } from "../lib/hooks.ts";
@@ -47,6 +48,7 @@ export default function SettingsView() {
         subtitle="The node's configuration, and how you appear in this browser."
       />
       <NodeSection />
+      <RelaySection />
       <AppearanceSection />
       <IdentitySection />
     </div>
@@ -95,6 +97,16 @@ function NodeSection() {
       )}
     </section>
   );
+}
+
+/**
+ * The owner's relay list (NIP-65). The replicator fetches the owner's history
+ * from its write relays, so it is edited next to the node's settings.
+ */
+function RelaySection() {
+  const current = session.value;
+  if (!current || !isOwner.value || !signable.value) return null;
+  return <RelayListEditor pubkey={current.pubkey} />;
 }
 
 /** Loads the configuration and shows the form, with its own loading state. */
