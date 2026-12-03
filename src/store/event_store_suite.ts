@@ -1127,6 +1127,48 @@ export function defineEventStoreTests(label: string, open: OpenStore): void {
     });
   });
 
+  test("removed comments are hidden from query and count until restored", async () => {
+    await withStore(async (store) => {
+      const root = sign(alice, 1, { content: "root" });
+      const comment = sign(bob, 1111, {
+        content: "a comment",
+        tags: [["E", root.id], ["K", "1"], ["e", root.id], ["k", "1"]],
+      });
+      const other = sign(carol, 1111, {
+        content: "another",
+        tags: [["E", root.id], ["K", "1"], ["e", root.id], ["k", "1"]],
+      });
+      await addAll(store, [root, comment, other]);
+      const byRoot = [{ kinds: [1111], "#E": [root.id] }];
+      assertEquals(await store.removal(comment.id), "shown");
+      assertEquals(await store.removal("0".repeat(64)), "absent");
+
+      await store.markRemoved(comment.id, NOW);
+      assertEquals(await store.removal(comment.id), "removed");
+      assertEquals(ids(await store.query(byRoot)), [other.id]);
+      assertEquals(await store.query([{ ids: [comment.id] }]), []);
+      assertEquals(await store.count(byRoot), 1);
+      assert(store.has(comment.id), "a removed comment stays in the graph");
+
+      // Restored within the same second: shown again.
+      await store.markRestored(comment.id, NOW);
+      assertEquals(await store.removal(comment.id), "shown");
+      assertEquals((await store.query(byRoot)).length, 2);
+      assertEquals(await store.count(byRoot), 2);
+
+      // Removed again in that second: the marker lands after the restore.
+      await store.markRemoved(comment.id, NOW);
+      assertEquals(await store.removal(comment.id), "removed");
+      assertEquals(ids(await store.query(byRoot)), [other.id]);
+      await store.markRestored(comment.id, NOW);
+      assertEquals(await store.removal(comment.id), "shown");
+
+      // Unknown events get no markers.
+      await store.markRemoved("1".repeat(64), NOW);
+      assertEquals(await store.removal("1".repeat(64)), "absent");
+    });
+  });
+
   test("stats counts events, triples and authors", async () => {
     await withStore(async (store) => {
       assertEquals(await store.stats(), { events: 0, triples: 0, authors: 0 });

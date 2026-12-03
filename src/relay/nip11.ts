@@ -1,5 +1,8 @@
 /**
  * The NIP-11 relay information document, served as `application/nostr+json`.
+ * Lists NIP-13 and `limitation.min_pow_difficulty` when comments held for
+ * moderation need proof of work, and NIP-73 (external content ids, the page
+ * roots of discussions). Contract: `docs/SITES.md`, 2.11.
  * @module
  */
 import denoJson from "../../deno.json" with { type: "json" };
@@ -16,6 +19,7 @@ import {
  * the time of the call, because the configuration changes at runtime.
  */
 export function relayInformation(config: Config): Response {
+  const powBits = config.discussions.powBits;
   const document = {
     name: config.name,
     description: config.description,
@@ -28,6 +32,7 @@ export function relayInformation(config: Config): Response {
       9,
       10,
       11,
+      ...(powBits > 0 ? [13] : []),
       18,
       22,
       23,
@@ -36,6 +41,7 @@ export function relayInformation(config: Config): Response {
       ...(config.nostrConnect ? [46] : []),
       50,
       65,
+      73,
     ],
     limitation: {
       max_subscriptions: MAX_SUBSCRIPTIONS,
@@ -46,6 +52,9 @@ export function relayInformation(config: Config): Response {
       auth_required: false,
       payment_required: false,
       restricted_writes: true,
+      // What a comment held for moderation must meet (docs/SITES.md, 2.11);
+      // the library reads it from here to mine before signing (2.14).
+      ...(powBits > 0 ? { min_pow_difficulty: powBits } : {}),
     },
   };
   return new Response(JSON.stringify(document), {

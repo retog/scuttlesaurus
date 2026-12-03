@@ -14,6 +14,7 @@ import {
 } from "@nostr/tools/pure";
 import { createCommunityRoles } from "../community/mod.ts";
 import { createRelayServer } from "../relay/mod.ts";
+import { ownerOnlyRoles } from "../community/mod.ts";
 import { createSocialGraph } from "../social/mod.ts";
 import { openEventStore } from "../store/mod.ts";
 import { MemoryTripleStore, staticGraph, testConfig } from "../testing/mod.ts";
@@ -148,7 +149,12 @@ export async function startUpstream(
   const graph = staticGraph(
     Object.fromEntries(allowed.map((p) => [p.pubkey, 1])),
   );
-  const relay = createRelayServer({ events: recording, graph, config });
+  const relay = createRelayServer({
+    events: recording,
+    graph,
+    config,
+    community: ownerOnlyRoles(config),
+  });
   let accepted = 0;
   const server = Deno.serve(
     { port: 0, hostname: "127.0.0.1", onListen() {} },

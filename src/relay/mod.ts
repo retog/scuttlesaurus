@@ -2,17 +2,22 @@
  * The NIP-01 relay served to clients. Contract: `docs/ARCHITECTURE.md`.
  *
  * Implements NIP-01 (EVENT, REQ, CLOSE and the OK, EOSE, CLOSED, NOTICE
- * replies), NIP-11 (relay information) and NIP-45 (COUNT). Clients may only
- * publish events from authors within the social graph of the owner.
+ * replies), NIP-11 (relay information) and NIP-45 (COUNT). Clients may publish events
+ * from authors within the social graph of the owner and from members of the
+ * community; comments of discussions the node hosts are decided by the
+ * admission of `docs/SITES.md`, 2.11 (contract: `docs/SITES.md`, 2.10, 2.11).
  * @module
  */
 import type {
+  CommunityRoles,
   Config,
+  Discussions,
   EventStore,
   NostrEvent,
   RelayServer,
   SocialGraph,
 } from "../types.ts";
+import { externalBase } from "../base_url.ts";
 import { ClientConnection } from "./connection.ts";
 import { relayInformation } from "./nip11.ts";
 import { clientAddress, noteLimitReached } from "../client_address.ts";
@@ -23,7 +28,17 @@ export interface RelayServerOptions {
   events: EventStore;
   graph: SocialGraph;
   config: Config;
-  /** Called for every event a client published and the relay accepted. */
+  /** Members are accepted as graph authors are (`docs/SITES.md`, 2.10). */
+  community: CommunityRoles;
+  /**
+   * Admission of comments of hosted discussions (`docs/SITES.md`, 2.11).
+   * Without it every event takes the policy of graph authors and members.
+   */
+  discussions?: Discussions;
+  /**
+   * Called for every event a client published and the relay stored (not for
+   * comments held for moderation).
+   */
   onAccepted?: (event: NostrEvent) => void;
 }
 
@@ -57,6 +72,11 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           status: 429,
         });
       }
+      // Read before the upgrade, which takes the request over.
+      const source = {
+        origin: originOf(request, options.config),
+        client: clientAddress(request),
+      };
       let upgrade: ReturnType<typeof Deno.upgradeWebSocket>;
       try {
         upgrade = Deno.upgradeWebSocket(request);
@@ -73,6 +93,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         },
         replay,
         allowance,
+        source,
       );
       connections.add(connection);
       return upgrade.response;
@@ -96,4 +117,16 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       connections.clear();
     },
   };
+}
+
+/**
+ * The origin the client opened the WebSocket at (`X-Forwarded-*` honoured),
+ * or the public URL's: the own origin of `docs/SITES.md`, 2.1.
+ */
+function originOf(request: Request, config: Config): string | undefined {
+  try {
+    return new URL(externalBase(request, config)).origin;
+  } catch {
+    return undefined;
+  }
 }

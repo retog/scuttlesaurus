@@ -14,17 +14,22 @@ import {
 import type {
   AddOptions,
   AddResult,
+  CommunityRoles,
   Config,
+  Discussions,
   EventListenerInfo,
   EventStore,
   NostrEvent,
   RelayServer,
+  Removal,
   SocialGraph,
   StoreStats,
   TripleStore,
 } from "../types.ts";
 import { staticGraph, testConfig } from "../testing/mod.ts";
 import { createRelayServer } from "./mod.ts";
+import { ownerOnlyRoles } from "../community/mod.ts";
+import { openDiscussions } from "../discussions/mod.ts";
 
 const byNewest = (a: NostrEvent, b: NostrEvent) =>
   b.created_at - a.created_at || (a.id < b.id ? 1 : -1);
@@ -46,7 +51,8 @@ type Listener = (event: NostrEvent, info: EventListenerInfo) => void;
 
 /**
  * An in-memory {@link EventStore} that keeps events in an array. Ephemeral
- * events are announced but not stored. Queries can be held open to test races.
+ * events are announced but not stored; removed comments are kept and not
+ * returned by queries. Queries can be held open to test races.
  */
 export class FakeEventStore implements EventStore {
   readonly triples: TripleStore = unusedTriples;
@@ -152,8 +158,50 @@ export class FakeEventStore implements EventStore {
   count(filters: Filter[]): Promise<number> {
     this.queries.push(filters);
     return Promise.resolve(
-      this.#events.filter((event) => matchFilters(filters, event)).length,
+      this.#events.filter((event) =>
+        matchFilters(filters, event) && !this.#isRemoved(event.id)
+      ).length,
     );
+  }
+
+  /** `removedAt` and `restoredAt` times per event id. */
+  readonly #markers = new Map<
+    string,
+    { removed: number[]; restored: number[] }
+  >();
+
+  #isRemoved(id: string): boolean {
+    const markers = this.#markers.get(id);
+    if (!markers) return false;
+    const latestRestore = Math.max(-Infinity, ...markers.restored);
+    return markers.removed.some((at) => at > latestRestore);
+  }
+
+  #markersOf(id: string): { removed: number[]; restored: number[] } {
+    const markers = this.#markers.get(id) ?? { removed: [], restored: [] };
+    this.#markers.set(id, markers);
+    return markers;
+  }
+
+  removal(id: string): Promise<Removal> {
+    if (!this.has(id)) return Promise.resolve("absent");
+    return Promise.resolve(this.#isRemoved(id) ? "removed" : "shown");
+  }
+
+  markRemoved(id: string, at: number): Promise<void> {
+    if (!this.has(id)) return Promise.resolve();
+    const markers = this.#markersOf(id);
+    markers.removed.push(
+      Math.max(Math.floor(at), ...markers.restored.map((r) => r + 1)),
+    );
+    return Promise.resolve();
+  }
+
+  markRestored(id: string, at: number): Promise<void> {
+    if (!this.has(id)) return Promise.resolve();
+    const markers = this.#markersOf(id);
+    markers.restored.push(Math.max(Math.floor(at), ...markers.removed));
+    return Promise.resolve();
   }
 
   follows(_pubkeys: string[]): Promise<Map<string, string[]>> {
@@ -204,7 +252,9 @@ export class FakeEventStore implements EventStore {
     for (const filter of filters) {
       const limit = filter.limit ?? Infinity;
       this.#events
-        .filter((event) => matchFilters([filter], event))
+        .filter((event) =>
+          matchFilters([filter], event) && !this.#isRemoved(event.id)
+        )
         .sort(byNewest)
         .slice(0, limit)
         .forEach((event) => found.set(event.id, event));
@@ -332,14 +382,23 @@ export class RelayClient {
   }
 }
 
-/** A relay served on a random local port, with its fixtures. */
-export interface RelayHarness {
+/** The keys of a relay harness. */
+export interface RelayKeys {
   readonly owner: TestKey;
   readonly friend: TestKey;
   readonly outsider: TestKey;
+}
+
+/** A relay served on a random local port, with its fixtures. */
+export interface RelayHarness extends RelayKeys {
   readonly store: FakeEventStore;
   readonly config: Config;
   readonly graph: SocialGraph;
+  readonly community: CommunityRoles;
+  /** Present with the `discussions` option. */
+  readonly discussions: Discussions | undefined;
+  /** The HTTP origin of the relay, the own origin of page discussions. */
+  readonly origin: string;
   /** Events handed to `onAccepted`, in order. */
   readonly accepted: NostrEvent[];
   readonly relay: RelayServer;
@@ -351,7 +410,8 @@ export interface RelayHarness {
 /**
  * Serves a relay for the duration of `body` and shuts everything down
  * afterwards. The owner is `owner` (set by default); `friend` is one hop from
- * the owner; `outsider` is not in the graph.
+ * the owner; `outsider` is not in the graph. With `discussions` the relay
+ * admits comments of hosted discussions (`docs/SITES.md`, 2.11).
  */
 export async function withRelay(
   body: (harness: RelayHarness) => Promise<void>,
@@ -359,6 +419,13 @@ export async function withRelay(
     owner?: boolean;
     configOverrides?: Partial<Config>;
     onAccepted?: (event: NostrEvent) => void;
+    /** The roles; the owner is the only member by default. */
+    community?: (config: Config, keys: RelayKeys) => CommunityRoles;
+    /**
+     * Serve hosted discussions (`docs/SITES.md`, 2.11), with the moderation
+     * store in a temporary data directory.
+     */
+    discussions?: boolean;
   } = {},
 ): Promise<void> {
   const owner = keyPair();
@@ -366,15 +433,27 @@ export async function withRelay(
   const outsider = keyPair();
   const store = new FakeEventStore();
   const graph = staticGraph({ [owner.pubkey]: 0, [friend.pubkey]: 1 });
+  const dataDir = options.discussions
+    ? await Deno.makeTempDir({ prefix: "scuttle-relay-" })
+    : "./data";
   const config = testConfig({
     owner: options.owner === false ? undefined : owner.pubkey,
+    dataDir,
     ...options.configOverrides,
   });
+  const keys = { owner, friend, outsider };
+  const community = options.community?.(config, keys) ??
+    ownerOnlyRoles(config);
+  const discussions = options.discussions
+    ? await openDiscussions({ events: store, graph, community, config })
+    : undefined;
   const accepted: NostrEvent[] = [];
   const relay = createRelayServer({
     events: store,
     graph,
     config,
+    community,
+    discussions,
     onAccepted: options.onAccepted ?? ((event) => accepted.push(event)),
   });
   const server = Deno.serve(
@@ -389,9 +468,12 @@ export async function withRelay(
     store,
     config,
     graph,
+    community,
+    discussions,
     accepted,
     relay,
     url: `ws://127.0.0.1:${server.addr.port}/`,
+    origin: `http://127.0.0.1:${server.addr.port}`,
     async connect() {
       const client = await RelayClient.connect(harness.url);
       clients.push(client);
@@ -404,5 +486,7 @@ export async function withRelay(
     for (const client of clients) await client.close();
     relay.close();
     await server.shutdown();
+    await discussions?.close();
+    if (options.discussions) await Deno.remove(dataDir, { recursive: true });
   }
 }

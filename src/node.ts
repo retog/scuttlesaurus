@@ -9,6 +9,7 @@ import { loadConfig } from "./config.ts";
 import { openEventStore, openTripleStore } from "./store/mod.ts";
 import { createSocialGraph } from "./social/mod.ts";
 import { createCommunityRoles } from "./community/mod.ts";
+import { openDiscussions } from "./discussions/mod.ts";
 import { createReplicator } from "./replication/mod.ts";
 import { createRelayServer } from "./relay/mod.ts";
 import { createBlossomServer } from "./blossom/mod.ts";
@@ -17,6 +18,7 @@ import type {
   CommunityRoles,
   Config,
   ConfigManager,
+  Discussions,
   EventStore,
   Node,
   NostrEvent,
@@ -59,6 +61,7 @@ export async function startNode(
 
   let graph: SocialGraph | undefined;
   let community: CommunityRoles | undefined;
+  let discussions: Discussions | undefined;
   let replicator: Replicator | undefined;
   let relay: Node["relay"] | undefined;
   let server: Deno.HttpServer | undefined;
@@ -69,14 +72,19 @@ export async function startNode(
     community = createCommunityRoles(events, config);
     await community.recompute();
 
+    discussions = await openDiscussions({ events, graph, community, config });
+
     replicator = createReplicator(events, graph, config, undefined, {
       community,
+      gate: discussions.gate,
     });
     const replicating = replicator;
     relay = createRelayServer({
       events,
       graph,
       config,
+      community,
+      discussions,
       onAccepted: (event) => forward(replicating, config, event),
     });
     const blossom = createBlossomServer({ triples, graph, config, community });
@@ -85,6 +93,7 @@ export async function startNode(
       events,
       graph,
       community,
+      discussions,
       replicator,
       relay,
       blossom,
@@ -103,6 +112,7 @@ export async function startNode(
       replicator,
       relay,
       community,
+      discussions,
       graph,
       events,
     };
@@ -125,6 +135,7 @@ export async function startNode(
       replicator,
       relay,
       community,
+      discussions,
       graph,
       events,
     });
@@ -139,6 +150,7 @@ interface Parts {
   replicator?: Replicator;
   relay?: Node["relay"];
   community?: CommunityRoles;
+  discussions?: Discussions;
   graph?: SocialGraph;
   events?: EventStore;
 }
@@ -155,6 +167,7 @@ async function shutdown(parts: Parts): Promise<void> {
     ["replicator", () => parts.replicator?.stop()],
     ["relay", () => parts.relay?.close()],
     ["community roles", () => parts.community?.close()],
+    ["moderation store", () => parts.discussions?.close()],
     ["social graph", () => parts.graph?.close()],
     ["event store", () => parts.events?.close()],
   ];

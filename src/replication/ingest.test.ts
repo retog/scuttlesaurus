@@ -3,6 +3,7 @@ import { createEventStore } from "../store/event_store.ts";
 import { config, CountingStore, identities, sign } from "../store/test_util.ts";
 import { MemoryTripleStore } from "../testing/mod.ts";
 import { Ingest } from "./ingest.ts";
+import type { IngestGate } from "../types.ts";
 import { planRelays } from "./plan.ts";
 
 const [alice] = identities(1);
@@ -110,4 +111,42 @@ Deno.test("planning follows the relay that delivered the author's events, not th
     assertEquals([...plan(scores).keys()].sort(), [OWN, BOOTSTRAP].sort());
     assertEquals(plan(scores).get(OWN)?.authors.has(alice.pubkey), true);
   });
+});
+
+Deno.test("ingest: the gate decides on new verified events only", async () => {
+  const counting = new CountingStore(new MemoryTripleStore());
+  const store = await createEventStore(counting, config());
+  const asked: string[] = [];
+  const verdicts = new Map<string, "store" | "held" | "drop">();
+  const gate: IngestGate = (event, relay) => {
+    asked.push(`${event.id}@${relay}`);
+    return Promise.resolve(verdicts.get(event.content) ?? "store");
+  };
+  const ingest = new Ingest(store, gate);
+  try {
+    const stored = sign(alice, 1111, { content: "store" });
+    const held = sign(alice, 1111, { content: "held" });
+    const dropped = sign(alice, 1111, { content: "drop" });
+    verdicts.set("held", "held").set("drop", "drop");
+    assertEquals(await ingest.handle(BOOTSTRAP, stored), "stored");
+    // Held and dropped events count as fetched, and are not stored.
+    assertEquals(await ingest.handle(BOOTSTRAP, held), "rejected");
+    assertEquals(await ingest.handle(BOOTSTRAP, dropped), "rejected");
+    assertEquals(store.has(held.id), false);
+    assertEquals(store.has(dropped.id), false);
+    // A known event is not offered again; an invalid one never.
+    assertEquals(await ingest.handle(OWN, stored), "known");
+    const bad = {
+      ...sign(alice, 1111, { content: "x" }),
+      sig: "0".repeat(128),
+    };
+    assertEquals(await ingest.handle(OWN, bad), "invalid");
+    assertEquals(asked, [
+      `${stored.id}@${BOOTSTRAP}`,
+      `${held.id}@${BOOTSTRAP}`,
+      `${dropped.id}@${BOOTSTRAP}`,
+    ]);
+  } finally {
+    await store.close();
+  }
 });

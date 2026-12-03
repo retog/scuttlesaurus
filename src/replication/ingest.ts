@@ -2,8 +2,9 @@
  * The way events enter the store: an event whose id is already known is never
  * verified again (NIP-01); the store only records the relay it came from as one
  * more `nostr:seenOn`, after checking that it is the event it claims to be.
- * Every other event is verified exactly once and stored with the relay it came
- * from as provenance.
+ * Every other event is verified exactly once, offered to the admission gate
+ * of hosted discussions (`docs/SITES.md`, 2.11) and stored with the relay it
+ * came from as provenance.
  * @module
  */
 import { validateEvent, verifyEvent } from "@nostr/tools/pure";
@@ -26,7 +27,8 @@ export function parseEvent(raw: unknown): NostrEvent | undefined {
  * What became of an event offered to {@link Ingest.handle}. `error` means the
  * store failed, as opposed to `invalid` and `rejected`, which are verdicts on
  * the event: offering it again later may succeed, so the caller must not treat
- * it as fetched.
+ * it as fetched. An event the gate held for moderation or dropped is
+ * `rejected`.
  */
 export type IngestOutcome =
   | "stored"
