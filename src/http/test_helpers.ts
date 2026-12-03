@@ -13,6 +13,7 @@ import {
 } from "@nostr/tools/pure";
 import { loadConfig } from "../config.ts";
 import { openEventStore } from "../store/mod.ts";
+import { ownerOnlyRoles } from "../community/mod.ts";
 import { createRelayServer } from "../relay/mod.ts";
 import { createBlossomServer } from "../blossom/mod.ts";
 import { MemoryTripleStore, staticGraph } from "../testing/mod.ts";
@@ -88,6 +89,7 @@ export async function makeFixture(
     configManager,
     events,
     graph,
+    community: ownerOnlyRoles(config),
     replicator,
     relay,
     blossom: createBlossomServer({ triples, graph, config }),

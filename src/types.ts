@@ -85,6 +85,42 @@ export interface BlossomConfig {
   maxBlobSize: number;
 }
 
+/** A lane for people outside the trusted authors: closed, or moderated. */
+export type Lane = "off" | "moderated";
+
+/** The site served from a directory (`docs/SITES.md`, 2.3). Environment only. */
+export interface SiteConfig {
+  /** Directory of the site. Undefined: no site, the web client is at `/`. */
+  dir?: string;
+  /**
+   * `Content-Security-Policy` sent on HTML responses of the site; `null`
+   * when it is turned off (`SITE_CSP=off`).
+   */
+  csp: string | null;
+}
+
+/** Discussions hosted by the node (`docs/SITES.md`, 2.2 and 2.11). */
+export interface DiscussionsConfig {
+  /** Origins besides the own origin whose pages' discussions are hosted. */
+  origins: string[];
+  /** What happens to comments of visitors in hosted page and event discussions. */
+  visitors: Lane;
+  /** NIP-13 difficulty required of held comments; 0 for none (0 to 32). */
+  powBits: number;
+  /** Days a held comment or join request is kept (1 to 90). */
+  pendingDays: number;
+  /** Days moderation log entries are kept (0 to 3650; 0 keeps none). */
+  logDays: number;
+}
+
+/** The node's community (`docs/SITES.md`, 2.2 and 2.9). */
+export interface CommunityConfig {
+  /** The `d` of the owner's member set; undefined: no community. */
+  id?: string;
+  joinRequests: Lane;
+  visitorPosts: Lane;
+}
+
 /**
  * The effective configuration: defaults, overlaid by `<dataDir>/config.json`,
  * overlaid by environment variables. The object is long-lived and mutated in
@@ -130,6 +166,9 @@ export interface Config {
   nostrConnect: boolean;
   /** Largest number of events returned for a single filter. */
   maxLimit: number;
+  site: SiteConfig;
+  discussions: DiscussionsConfig;
+  community: CommunityConfig;
 }
 
 /** The settings that can be changed at runtime through the API. */
@@ -139,6 +178,9 @@ export type ConfigPatch = {
   description?: string;
   publicUrl?: string;
   replication?: Partial<ReplicationConfig>;
+  discussions?: Partial<DiscussionsConfig>;
+  /** `id: ""` removes the community. */
+  community?: Partial<CommunityConfig>;
 };
 
 export interface ConfigManager {
@@ -377,6 +419,59 @@ export interface SocialGraph {
 }
 
 // ---------------------------------------------------------------------------
+// Community
+// ---------------------------------------------------------------------------
+
+/** The role of a pubkey on this node (`docs/SITES.md`, 2.10). */
+export type Role = "owner" | "moderator" | "member" | "visitor";
+
+/** The community as `GET /api/community` describes it (`docs/SITES.md`, 2.15). */
+export interface CommunityInfo {
+  id: string;
+  /** `30000:<owner hex>:<id>`. */
+  address: string;
+  owner: string;
+  /** Hex, owner first. */
+  moderators: string[];
+  /** Number of members, moderators included. */
+  members: number;
+  /** The `title` tag of the owner's member set, else the id. */
+  name: string;
+  description?: string;
+  image?: string;
+  joinRequests: Lane;
+  visitorPosts: Lane;
+}
+
+/**
+ * Who is owner, moderator, member or visitor, computed from the owner's sets
+ * (NIP-51 kind 30000) and mute list (`docs/SITES.md`, 2.10). Without a
+ * community (or without an owner) the owner is the only moderator and member.
+ */
+export interface CommunityRoles {
+  /** The community address, or undefined when the node has no community. */
+  address(): string | undefined;
+  role(pubkey: string): Role;
+  /** Owner, moderators and listed members not muted by the owner. */
+  isMember(pubkey: string): boolean;
+  /** The owner and the moderators of the owner's moderator set. */
+  isModerator(pubkey: string): boolean;
+  /** Whether the pubkey is on the owner's public mute list (kind 10000). */
+  isMuted(pubkey: string): boolean;
+  /** Hex pubkeys, owner first. Empty without an owner. */
+  moderators(): readonly string[];
+  /** Every member, moderators included. */
+  members(): ReadonlySet<string>;
+  /** The community, or undefined when the node has none. */
+  info(): CommunityInfo | undefined;
+  /** Recompute from the store; resolves when done. */
+  recompute(): Promise<void>;
+  /** Called after a recomputation changed a role. */
+  onChange(listener: () => void): () => void;
+  close(): void;
+}
+
+// ---------------------------------------------------------------------------
 // Replication
 // ---------------------------------------------------------------------------
 
@@ -444,6 +539,7 @@ export interface Node {
   configManager: ConfigManager;
   events: EventStore;
   graph: SocialGraph;
+  community: CommunityRoles;
   replicator: Replicator;
   relay: RelayServer;
   blossom: BlossomServer;

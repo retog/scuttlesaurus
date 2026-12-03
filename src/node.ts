@@ -7,6 +7,7 @@
 import { loadConfig } from "./config.ts";
 import { openEventStore, openTripleStore } from "./store/mod.ts";
 import { createSocialGraph } from "./social/mod.ts";
+import { createCommunityRoles } from "./community/mod.ts";
 import { createReplicator } from "./replication/mod.ts";
 import { createRelayServer } from "./relay/mod.ts";
 import { createBlossomServer } from "./blossom/mod.ts";
@@ -62,6 +63,8 @@ export async function startNode(
   try {
     graph = createSocialGraph(events, config);
     await graph.recompute();
+    const community = createCommunityRoles(events, config);
+    await community.recompute();
 
     replicator = createReplicator(events, graph, config);
     const replicating = replicator;
@@ -76,6 +79,7 @@ export async function startNode(
       configManager,
       events,
       graph,
+      community,
       replicator,
       relay,
       blossom,
