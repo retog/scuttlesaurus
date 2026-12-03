@@ -8,9 +8,9 @@ This guide is for working on the code. For running a node, read
 
 The source layout is in [ARCHITECTURE.md](ARCHITECTURE.md#source-layout). In
 short: `main.ts` starts the node, `src/` holds the server, `web/` holds the web
-client (a separate Deno workspace member), `scripts/` holds the build, the
-development loop and the demo seed, and `vocab/nostr.ttl` describes the
-vocabulary.
+client and the element library (a separate Deno workspace member), `scripts/`
+holds the build, the development loop and the demo seed, and `vocab/nostr.ttl`
+describes the vocabulary.
 
 Conventions you will find in the code:
 
@@ -27,14 +27,14 @@ Conventions you will find in the code:
 Run tasks with `deno task <name>`. They are defined in
 [`deno.json`](../deno.json).
 
-| Task    | Command                       | What it does                                                                                                                              |
-| ------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `build` | `deno task build`             | Bundles the web client into `web/dist/`.                                                                                                  |
-| `start` | `deno task start`             | Builds, then runs the node with `main.ts`.                                                                                                |
-| `dev`   | `deno task dev`               | Builds the web client without minification, rebuilds it on each change under `web/src` or `web/static`, and runs the node with `--watch`. |
-| `test`  | `deno task test`              | Runs every test with all permissions (`deno test -A`).                                                                                    |
-| `check` | `deno task check`             | Type-checks `main.ts` and the web client, runs the linter and checks the formatting.                                                      |
-| `seed`  | `deno task seed -- [options]` | Fills a running node with demo data. See [The demo world](#the-demo-world).                                                               |
+| Task    | Command                       | What it does                                                                                                                                                                |
+| ------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `build` | `deno task build`             | Bundles the web client and the element library into `web/dist/`.                                                                                                            |
+| `start` | `deno task start`             | Builds, then runs the node with `main.ts`.                                                                                                                                  |
+| `dev`   | `deno task dev`               | Builds the web client and the library without minification, rebuilds them on each change under `web/src`, `web/elements` or `web/static`, and runs the node with `--watch`. |
+| `test`  | `deno task test`              | Runs every test with all permissions (`deno test -A`).                                                                                                                      |
+| `check` | `deno task check`             | Type-checks `main.ts` and the web client, runs the linter and checks the formatting.                                                                                        |
+| `seed`  | `deno task seed -- [options]` | Fills a running node with demo data. See [The demo world](#the-demo-world).                                                                                                 |
 
 Run the tests of one module, or one file, by passing a path:
 
@@ -73,6 +73,38 @@ It serves `web/dist/` on port 4173, and answers `/api/*` and `/sparql` with 503.
 deno task build
 deno run -A scripts/preview.ts
 ```
+
+## The element library
+
+The custom elements of [SITES.md](SITES.md) live in `web/elements/`, beside the
+web client, whose session code (`web/src/lib/session.ts`) they share. The
+directories are described in
+[ARCHITECTURE.md](ARCHITECTURE.md#element-library-webelements). `main.ts`
+defines the elements and is the entry point of the bundle; `core/mod.ts`
+explains, in its JSDoc, how to write a new element.
+
+`deno task build` bundles `web/elements/main.ts` with `deno bundle` into
+`web/dist/scuttlesaurus.js`, next to the web client's `web/dist/assets/app.js`,
+and copies the baseline stylesheet `web/static/scuttlesaurus.css` to
+`web/dist/`. The bundle must stay one ES module without imports, so that a page
+on any origin can load it; `web/elements/bundle.test.ts` builds it and checks
+that.
+
+The library's tests run in Deno, without a browser. `testing/install.ts`
+installs a [linkedom](https://github.com/WebReflection/linkedom) document and an
+in-memory `localStorage` as globals, and must be imported before the elements
+are. `testing/fake_relay.ts` is a NIP-01 relay in the test process, which stores
+what it is given without checking signatures, so that a test can make it deliver
+forged events. The site content elements are tested against a stand-in node:
+`fetch` is replaced by a function that answers the API and `/sparql`. They are
+part of `deno task test`; to run them alone:
+
+```bash
+deno test -A web/elements/
+```
+
+linkedom does not lay out pages or run a real browser, so how the elements look
+must still be checked in one.
 
 ## The demo world
 

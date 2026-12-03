@@ -48,7 +48,8 @@ Then open <http://localhost:7777>. See
 
 - **Relay.** A NIP-01 relay on the node's port. It accepts an event only when
   its author is in the social graph, which is the owner and the people within a
-  few follow hops of the owner. Everybody may read.
+  few follow hops of the owner, or is a member of the node's community.
+  Everybody may read.
 - **Proactive replication.** The node fetches the notes, profiles, follows,
   articles and reactions of the people in its graph from the relays they publish
   to (the NIP-65 outbox model). It fetches recent history, then stays
@@ -61,8 +62,15 @@ Then open <http://localhost:7777>. See
 - **Remote signing.** Sign in with a signer app such as Amber (NIP-46): the key
   stays in the app, the browser holds a connection key only. The relay carries
   the encrypted requests, from any author, without storing them.
+- **Sites.** With `SITE_DIR` the node serves a folder of your own HTML files at
+  `/`, and the web client moves to `/app/`. A library of custom elements,
+  `/scuttlesaurus.js`, puts feeds, profiles, SPARQL results, comments, a sign-in
+  and a form to post into those pages. Discussions under a page or an event can
+  be opened to visitors, with each of their comments held until a moderator
+  admits it. A community is a member list kept as NIP-51 sets, with moderators
+  and join requests. See [docs/SITES.md](docs/SITES.md).
 - **Blossom media server.** Upload, fetch, list and delete media for authors in
-  the graph.
+  the graph and members of the community.
 - **SPARQL endpoint.** Read-only SPARQL 1.1 over everything the node holds, so a
   query can join a profile, a note and the counts of their reactions in one
   request.
@@ -106,25 +114,28 @@ events become triples.
 
 ### Supported NIPs and BUDs
 
-| Spec           | What the node does with it                                                                                                                                    |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| NIP-01         | The basic protocol: events, subscriptions and the relay's messages on `/`.                                                                                    |
-| NIP-02         | Follow lists (kind 3). They define the social graph.                                                                                                          |
-| NIP-09         | Deletion requests (kind 5). The event stops being served; it stays in the log.                                                                                |
-| NIP-10         | Reply threads of notes, from the `e` and `p` tags.                                                                                                            |
-| NIP-11         | The relay information document, at `/` with `Accept: application/nostr+json`.                                                                                 |
-| NIP-18         | Reposts (kind 6), stored and shown.                                                                                                                           |
-| NIP-22         | Comments (kind 1111) on articles.                                                                                                                             |
-| NIP-23         | Long-form articles (kind 30023), with the editor.                                                                                                             |
-| NIP-25         | Reactions (kind 7), stored and counted.                                                                                                                       |
-| NIP-45         | `COUNT` requests on the relay.                                                                                                                                |
-| NIP-46         | Nostr Connect: the relay carries kind 24133 events from any author, unstored, and the web client signs through a signer app. `NOSTR_CONNECT=off` disables it. |
-| NIP-50         | Search, as a case-insensitive substring match.                                                                                                                |
-| NIP-65         | Relay lists (kind 10002). They tell the replicator where each author publishes.                                                                               |
-| NIP-05, NIP-98 | Not on the list above, but used: the owner's NIP-05 identity at `/.well-known/nostr.json`, and NIP-98 authorization for the owner's API.                      |
-| BUD-01         | Fetching blobs by hash: `GET` and `HEAD` on `/<sha256>`.                                                                                                      |
-| BUD-02         | Uploading, listing and deleting blobs: `PUT /upload`, `GET /list/<pubkey>`, `DELETE /<sha256>`.                                                               |
-| BUD-06         | Asking whether an upload would be accepted: `HEAD /upload`.                                                                                                   |
+| Spec           | What the node does with it                                                                                                                                                |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| NIP-01         | The basic protocol: events, subscriptions and the relay's messages on `/`.                                                                                                |
+| NIP-02         | Follow lists (kind 3). They define the social graph.                                                                                                                      |
+| NIP-09         | Deletion requests (kind 5). The event stops being served; it stays in the log.                                                                                            |
+| NIP-10         | Reply threads of notes, from the `e` and `p` tags.                                                                                                                        |
+| NIP-11         | The relay information document, at `/` with `Accept: application/nostr+json`.                                                                                             |
+| NIP-13         | Proof of work, asked of comments held for moderation when `DISCUSSION_POW_BITS` is above 0.                                                                               |
+| NIP-18         | Reposts (kind 6), stored and shown.                                                                                                                                       |
+| NIP-22         | Comments (kind 1111) on articles, and the discussions of sites.                                                                                                           |
+| NIP-23         | Long-form articles (kind 30023), with the editor.                                                                                                                         |
+| NIP-25         | Reactions (kind 7), stored and counted.                                                                                                                                   |
+| NIP-45         | `COUNT` requests on the relay.                                                                                                                                            |
+| NIP-46         | Nostr Connect: the relay carries kind 24133 events from any author, unstored, and the web client signs through a signer app. `NOSTR_CONNECT=off` disables it.             |
+| NIP-50         | Search, as a case-insensitive substring match.                                                                                                                            |
+| NIP-51         | Follow sets (kind 30000) define a community's members and moderators; the owner's mute list (kind 10000) keeps people out of the social graph and refuses their comments. |
+| NIP-65         | Relay lists (kind 10002). They tell the replicator where each author publishes.                                                                                           |
+| NIP-73         | Web pages as the roots of comment threads (`I` and `i` tags with the page URL).                                                                                           |
+| NIP-05, NIP-98 | Not on the list above, but used: the owner's NIP-05 identity at `/.well-known/nostr.json`, and NIP-98 authorization for the API of the owner and the moderators.          |
+| BUD-01         | Fetching blobs by hash: `GET` and `HEAD` on `/<sha256>`.                                                                                                                  |
+| BUD-02         | Uploading, listing and deleting blobs: `PUT /upload`, `GET /list/<pubkey>`, `DELETE /<sha256>`.                                                                           |
+| BUD-06         | Asking whether an upload would be accepted: `HEAD /upload`.                                                                                                               |
 
 ## Configuration
 
@@ -132,32 +143,37 @@ Settings come from built-in defaults, from `<DATA_DIR>/config.json` and from
 environment variables, in that order. A setting given as an environment variable
 is locked in the settings page. These are the settings most people change:
 
-| Variable                | Default               | Meaning                                                                 |
-| ----------------------- | --------------------- | ----------------------------------------------------------------------- |
-| `OWNER`                 | none                  | The owner, as `npub1…` or hex. Set it for any public node.              |
-| `PORT`                  | `7777`                | The port the node listens on.                                           |
-| `HOSTNAME`              | `127.0.0.1`           | The address it listens on. `0.0.0.0` for all addresses.                 |
-| `PUBLIC_URL`            | derived from requests | The address people use, such as `https://your.host`.                    |
-| `HOPS`                  | `2`                   | How many follow steps from the owner are replicated.                    |
-| `DATA_DIR`              | `./data`              | Where the graph, blobs and configuration are kept.                      |
-| `SPARQL_ENDPOINT_QUERY` | none (embedded store) | The URL of an external SPARQL 1.1 endpoint, which then holds the graph. |
+| Variable                | Default               | Meaning                                                                     |
+| ----------------------- | --------------------- | --------------------------------------------------------------------------- |
+| `OWNER`                 | none                  | The owner, as `npub1…` or hex. Set it for any public node.                  |
+| `PORT`                  | `7777`                | The port the node listens on.                                               |
+| `HOSTNAME`              | `127.0.0.1`           | The address it listens on. `0.0.0.0` for all addresses.                     |
+| `PUBLIC_URL`            | derived from requests | The address people use, such as `https://your.host`.                        |
+| `HOPS`                  | `2`                   | How many follow steps from the owner are replicated.                        |
+| `DATA_DIR`              | `./data`              | Where the graph, blobs and configuration are kept.                          |
+| `SPARQL_ENDPOINT_QUERY` | none (embedded store) | The URL of an external SPARQL 1.1 endpoint, which then holds the graph.     |
+| `SITE_DIR`              | none                  | A folder of your own files, served at `/`; the web client moves to `/app/`. |
 
 The full table, with every variable, is in
 [ARCHITECTURE.md](docs/ARCHITECTURE.md#configuration-srcconfigts). To keep the
 graph in QLever through qlever-dir, set `QLEVER_DIR_URL`; see
-[INSTALL.md](docs/INSTALL.md#use-qlever-through-qlever-dir).
+[INSTALL.md](docs/INSTALL.md#use-qlever-through-qlever-dir). To serve a website
+of your own, set `SITE_DIR`; see [INSTALL.md](docs/INSTALL.md#serve-a-website).
+The settings of discussions and the community are in
+[SITES.md](docs/SITES.md#22-configuration).
 
 ## Documentation
 
 - [docs/INSTALL.md](docs/INSTALL.md): running it from source, with Docker,
-  behind a proxy, with an external store; tuning replication; troubleshooting.
+  behind a proxy, with an external store; serving a website; tuning replication;
+  troubleshooting.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, the modules and the
   HTTP surface.
 - [docs/DATA-MODEL.md](docs/DATA-MODEL.md): the graph, its IRIs and the mapping
   from events to triples.
-- [docs/SITES.md](docs/SITES.md): a proposal, not yet implemented: serving a
-  website of your own from the node, custom elements for its content, and
-  community sites.
+- [docs/SITES.md](docs/SITES.md): serving a website of your own from the node,
+  custom elements for its content, moderated discussions and community sites. A
+  walk-through, then the specification.
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): tasks, tests, the demo world, a
   two-node replication recipe, and how to add an event kind.
 - [vocab/nostr.ttl](vocab/nostr.ttl): the vocabulary as RDF.

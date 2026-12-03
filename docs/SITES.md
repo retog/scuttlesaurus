@@ -1,7 +1,8 @@
 # Websites, discussions and community sites
 
-**Status: proposal, version 0.4. Nothing described here is implemented yet.**
-This document is the plan to build from and the manual to read afterwards.
+**Status: version 0.4, implemented.** This document is the plan the
+implementation was built from and the manual to read now. Where the
+implementation settles a point the specification left open, a note says so.
 
 A Scuttlesaurus node can serve a website of your own next to its relay. You
 start with plain HTML files. Where you want something from the node on a page (a
@@ -462,6 +463,10 @@ Site content elements add `reply-count`, `reaction-count` and `repost-count`
 `{ref}`, `{id}` and `{npub}` are replaced, e.g.
 `item-url="/post.html?id={ref}"`.
 
+Note: the default `url` and `author-url` use `/app/` only when the node serves a
+site (`site` in `GET /api/status`); otherwise the web client is at `/`, and so
+are the links (`/n/<ref>`, `/a/<ref>`, `/p/<npub>`).
+
 Default markup of an event item:
 
 ```html
@@ -648,6 +653,11 @@ enforces group state. Admission is the node's own record
   Without a community only the owner is a member.
 - A **visitor** is any other pubkey.
 
+Note: the mute list does not apply to moderators. A moderator the owner has
+muted stays a moderator and a member, because the owner named them in the
+moderator set; their comments are still refused by the first step of
+[2.11](#211-admission-and-removal).
+
 A moderator adds a member by publishing a new version of their own member set
 with one more `p` tag, and removes one by publishing a version without it. A
 pubkey is a member as long as any member set lists it.
@@ -772,7 +782,10 @@ owner can erase entries at any time. Accepting a join request is not a call but
 a member set, which is in the graph as every list is.
 
 Comments stored before this specification is implemented count as admitted. The
-NIP-11 document lists NIP-13 when `discussions.powBits` > 0, and NIP-73.
+NIP-11 document lists NIP-13 when `discussions.powBits` > 0, and NIP-73. With
+`discussions.powBits` > 0 it also carries `limitation.min_pow_difficulty` with
+that value; this is how the library learns the difficulty to mine
+([2.14](#214-publishing)).
 
 ### 2.12 Relays of a discussion element
 
@@ -988,6 +1001,11 @@ most 30 days. `<ss-comments>` shows the entries of its root as items with their
   `rejected`, which is shown until the viewer dismisses the item (an element
   with `data-ss-action="dismiss"`).
 
+Note: the library recognises a home relay as a node by the `software` of its
+NIP-11 document (`https://github.com/retog/scuttlesaurus`). It mines to the
+highest `limitation.min_pow_difficulty` among the NIP-11 documents of the home
+relays it sends to.
+
 **Whether the viewer may post** is not decided by the element: it submits, and
 the relays answer. With a node, the element may show beforehand that a post will
 be held or refused, from `GET /api/status` and the viewer's role.
@@ -1049,6 +1067,11 @@ has neither.
 ### 2.16 Moderation and community elements
 
 Both need a node and render nothing without one.
+
+Note: an element that renders nothing is in state `inactive` and has the
+`hidden` attribute. `<ss-moderation>` is `inactive` without a node and for
+viewers who are not moderators; `<ss-join>` is `inactive` without a node or when
+the node has no community.
 
 #### `<ss-moderation>`
 

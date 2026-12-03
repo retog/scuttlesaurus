@@ -9,6 +9,7 @@ data, read [DATA-MODEL.md](DATA-MODEL.md).
 - [First run](#first-run)
 - [Run with Docker](#run-with-docker)
 - [Put it on the internet](#put-it-on-the-internet)
+- [Serve a website](#serve-a-website)
 - [Use an external triple store](#use-an-external-triple-store)
 - [Use QLever through qlever-dir](#use-qlever-through-qlever-dir)
 - [Tune replication](#tune-replication)
@@ -45,6 +46,7 @@ Everything the node keeps is in one directory, `./data` by default. Set
 | `blobs/`          | Media files, named by their SHA-256.                                                |
 | `config.json`     | Settings changed in the setup screen or the settings page.                          |
 | `sync-state.json` | How far each author's events have been fetched, so a restart does not refetch them. |
+| `moderation.json` | Comments held for moderation, join requests and the moderation log.                 |
 
 To back up the node, stop it and copy the whole directory. To restore, copy the
 directory back and start the node.
@@ -259,6 +261,48 @@ Update the node by pulling the checkout, then restarting:
 sudo -u scuttlesaurus git -C /opt/scuttlesaurus pull
 sudo systemctl restart scuttlesaurus
 ```
+
+## Serve a website
+
+The node can serve a folder of your own files next to its relay. Put the files
+in a folder and name it with `SITE_DIR`:
+
+```bash
+SITE_DIR=./site deno task start
+```
+
+The folder is then served at `/`: `/` is `site/index.html`, `/beans/` is
+`site/beans/index.html`, and `/404.html`, if you have one, answers paths that
+name no file. The web client moves to `/app/`, and `/app` redirects there. The
+relay, `/sparql`, `/api/…`, Blossom and `/.well-known/nostr.json` stay where
+they are and take precedence over files of the same path. Files and folders
+whose names start with a dot are not served, except `/.well-known/`. Without
+`SITE_DIR` the web client stays at `/`.
+
+`SITE_DIR` is read from the environment only; the settings page cannot change
+it. With Docker, mount the folder into the container and point `SITE_DIR` at it,
+for example with `./site:/site:ro` under `volumes` and `SITE_DIR: /site`.
+
+To put the node's content into your pages, load the element library,
+`/scuttlesaurus.js`, and use its tags; `/scuttlesaurus.css` is a small neutral
+stylesheet to start from. [SITES.md](SITES.md) is the walk-through and the
+reference, including discussions, moderation and communities.
+
+**Scripts.** HTML pages of the site are sent with
+`Content-Security-Policy: script-src 'self'; object-src 'none'; base-uri 'self'`,
+which allows scripts from your own site only and blocks inline scripts. A key
+kept in the browser can be read by every script of the site, so keep it that way
+if you can. `SITE_CSP` replaces the header value, and `SITE_CSP=off` sends none.
+
+**Behind a proxy**, set `PUBLIC_URL`, as described in
+[Put it on the internet](#put-it-on-the-internet). For a site it matters twice
+more. The node hosts the discussions of pages on its own origin, which is the
+origin of `PUBLIC_URL`; without it, the origin is taken from each request, and
+comments that arrive through replication have no request, so the discussions of
+your pages are not recognised as hosted. And the moderators' requests to the API
+are signed for a URL (NIP-98), which the node compares with the URL it believes
+it was called at. Pages on other origins whose discussions the node should host
+are listed in `DISCUSSION_ORIGINS` or on the settings page.
 
 ## Use an external triple store
 
@@ -538,8 +582,11 @@ with `REPLICATION=off`.
 **Other Nostr clients.** Add `wss://your.host/` as a relay, with the path and
 the trailing slash. The node serves everybody's events to readers. It accepts an
 event only when its author is in the node's social graph, which is the owner and
-the people within `HOPS` of the owner. Other events get `OK false` with the
-reason `blocked`.
+the people within `HOPS` of the owner, or is a member of the node's community.
+Other events get `OK false` with the reason `blocked`. Comments in discussions
+the node hosts follow the rules of
+[SITES.md](SITES.md#211-admission-and-removal): one held for moderation gets
+`OK true` with a message that starts with `pending:`.
 
 **Signer apps.** The web client can sign in with a signer app such as Amber
 (NIP-46). The link it shows names this node's relay, built from the address the
@@ -551,8 +598,9 @@ the one exception to the rule that only the social graph may write. Set
 that is not this node.
 
 **Blossom.** Use the base URL `https://your.host`, without a path. Uploads go to
-`/upload`, and the same rule applies: only authors in the graph may upload.
-Uploads and deletions are authorized with signed kind 24242 events.
+`/upload`, and the same rule applies: only authors in the graph and members of
+the community may upload. Uploads and deletions are authorized with signed kind
+24242 events.
 
 **SPARQL.** The endpoint is `/sparql` on the node. It accepts queries only.
 Updates are refused, so the graph is written only by publishing events. This

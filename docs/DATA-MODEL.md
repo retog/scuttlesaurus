@@ -15,11 +15,13 @@ No triple is ever removed or changed. The storage interface (`TripleStore` in
 Nostr, however, has events that replace or retract earlier ones. These are
 expressed by _adding_ knowledge:
 
-| Nostr concept                                     | What is added to the graph                               |
-| ------------------------------------------------- | -------------------------------------------------------- |
-| A newer replaceable or addressable event (NIP-01) | `<older> nostr:supersededBy <newer>`                     |
-| A deletion request, kind 5 (NIP-09)               | `<target> nostr:deletedBy <deletion>`                    |
-| A blob is deleted by its uploader (BUD-02)        | `<receipt> nostr:removedAt <time>` on the upload receipt |
+| Nostr concept                                        | What is added to the graph                               |
+| ---------------------------------------------------- | -------------------------------------------------------- |
+| A newer replaceable or addressable event (NIP-01)    | `<older> nostr:supersededBy <newer>`                     |
+| A deletion request, kind 5 (NIP-09)                  | `<target> nostr:deletedBy <deletion>`                    |
+| A blob is deleted by its uploader (BUD-02)           | `<receipt> nostr:removedAt <time>` on the upload receipt |
+| A moderator removes a comment of a hosted discussion | `<comment> nostr:removedAt <time>`                       |
+| A moderator restores a removed comment               | `<comment> nostr:restoredAt <time>`                      |
 
 Consequences:
 
@@ -29,7 +31,8 @@ Consequences:
   for why `MINUS` and not `FILTER NOT EXISTS`).
 - A retracted event stays in the graph, marked with `nostr:deletedBy`. The relay
   never serves it and the client never shows it, but it is not physically
-  erased. Only blob _files_ are physically removed.
+  erased. Only blob _files_ are physically removed. The same holds for a comment
+  a moderator removed ([SITES.md](SITES.md#211-admission-and-removal)).
 - Persistence is an append-only log of N-Triples in the embedded store, and a
   directory of N-Triples files in the QLever store, where a merge replaces a
   day's files with one file holding the same triples. See
@@ -196,7 +199,13 @@ value mapped to an IRI is written only if it is an absolute `http:`, `https:`,
 A comment of a hosted discussion is **removed** while it has a `nostr:removedAt`
 and no `nostr:restoredAt` that is equal or greater
 ([SITES.md](SITES.md#211-admission-and-removal)). The event store never returns
-a removed comment; the markers say nothing about who acted.
+a removed comment; the markers say nothing about who acted. A comment can be
+removed and restored any number of times, and each act adds one triple. The
+store picks the times so that the rule gives the right answer even within one
+second: a `removedAt` is later than every `restoredAt` the comment has, and a
+`restoredAt` is not earlier than every `removedAt`. The markers are written on
+their own, after the comment is stored; they are not part of the order below.
+See [Query idioms](#query-idioms) for excluding removed comments in SPARQL.
 
 **Replaceable events** are kinds 0, 3 and 10000–19999, keyed by (kind, pubkey).
 **Addressable events** are kinds 30000–39999, keyed by (kind, pubkey, `d`). For
@@ -406,6 +415,28 @@ SELECT ?version ?current WHERE {
   BIND(!BOUND(?newer) AS ?current)
 }
 ```
+
+Comments a moderator removed and did not restore are excluded with this `MINUS`
+(the event store uses the same pattern). It looks only at the few comments that
+have a `nostr:removedAt`:
+
+```sparql
+SELECT ?comment ?content WHERE {
+  ?comment nostr:kind 1111 ;
+           nostr:rootAddress <nostr:naddr1…> ;
+           nostr:content ?content .
+  MINUS { ?comment nostr:deletedBy ?deletion }
+  MINUS {
+    ?comment nostr:removedAt ?removed .
+    FILTER NOT EXISTS {
+      ?comment nostr:restoredAt ?restored . FILTER(?restored >= ?removed)
+    }
+  }
+}
+```
+
+`MINUS { ?comment nostr:removedAt ?removed }` alone also hides comments that
+were restored.
 
 Rules of thumb for fast queries:
 
