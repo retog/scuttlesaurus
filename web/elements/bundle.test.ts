@@ -42,6 +42,9 @@ Deno.test({
           "ss-members",
           "ss-query",
           "ss-login",
+          "ss-comments",
+          "ss-compose",
+          "ss-relays",
         ]
       ) {
         assert(code.includes(`"${name}"`), name);

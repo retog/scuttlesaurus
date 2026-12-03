@@ -1,7 +1,7 @@
 /**
  * The element library, served as `/scuttlesaurus.js` (bundled by
  * `scripts/build.ts` to `web/dist/scuttlesaurus.js`). Contract:
- * `docs/SITES.md`, 2.4 to 2.8 and 2.17.
+ * `docs/SITES.md`, 2.4 to 2.9, 2.12 to 2.14 and 2.17.
  *
  * Loading it defines the custom elements and starts following the viewer
  * (`<html data-ss-viewer>`). The module also exports the small API other
@@ -16,6 +16,12 @@ import "./core/policy.ts";
 import { defineElement } from "./core/element.ts";
 import { start } from "./core/viewer.ts";
 import { SsLogin } from "./login.ts";
+import {
+  installViewerProfileReader,
+  SsComments,
+  SsCompose,
+  SsRelays,
+} from "./discussion/mod.ts";
 import { SsEvent } from "./site/event.ts";
 import { SsFeed } from "./site/feed.ts";
 import { SsMembers } from "./site/members.ts";
@@ -34,11 +40,16 @@ export {
   setProfileReader,
   signEvent,
 } from "./core/mod.ts";
+export { registerCommentAction, setViewerRelays } from "./discussion/mod.ts";
 
 start();
+installViewerProfileReader();
 defineElement("ss-feed", SsFeed);
 defineElement("ss-event", SsEvent);
 defineElement("ss-profile", SsProfile);
 defineElement("ss-members", SsMembers);
 defineElement("ss-query", SsQuery);
 defineElement("ss-login", SsLogin);
+defineElement("ss-comments", SsComments);
+defineElement("ss-compose", SsCompose);
+defineElement("ss-relays", SsRelays);
