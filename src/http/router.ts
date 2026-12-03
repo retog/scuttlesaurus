@@ -53,9 +53,16 @@ export async function route(
   if (path === "/.well-known/nostr.json" && readingOrHead) {
     return nip05Response(config, request);
   }
-  const sharePath = siteDir === undefined ? SHARE_PATH : APP_SHARE_PATH;
-  if (path === sharePath && request.method === "POST") {
-    return await receiveShare(request, sharePath);
+  // With a site, `/share` stays answered too: an app installed before the
+  // site still posts there until its manifest is refreshed (SITES.md, 2.3).
+  if (
+    request.method === "POST" &&
+    (path === SHARE_PATH || (siteDir !== undefined && path === APP_SHARE_PATH))
+  ) {
+    return await receiveShare(
+      request,
+      siteDir === undefined ? SHARE_PATH : APP_SHARE_PATH,
+    );
   }
   const blossom = await node.blossom.handle(request);
   if (blossom !== null) return blossom;

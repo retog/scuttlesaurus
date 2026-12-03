@@ -23,7 +23,7 @@ import type {
   Submission,
   SubmissionSource,
 } from "../types.ts";
-import { meetsPow } from "./comment.ts";
+import { commentRoot, meetsPow, pageOrigin } from "./comment.ts";
 import { type Hosting, hostingOf } from "./hosting.ts";
 import { ModerationStore } from "./moderation_store.ts";
 
@@ -45,8 +45,13 @@ export const MAX_REQUEST_MESSAGE = 500;
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 const HOUR = 3600;
 
+/** How many origins the node was reached at are remembered for replication. */
+const MAX_REACHED_ORIGINS = 8;
+
 const HELD_MESSAGE = "pending: held for moderation";
 const DUPLICATE_MESSAGE = "duplicate: already held for moderation";
+const MUTED_MESSAGE = "blocked: the author is muted on this node";
+const REJECTED_MESSAGE = "blocked: this comment was rejected by a moderator";
 
 /** What hosted discussions are built from. */
 export interface DiscussionsOptions {
@@ -90,6 +95,12 @@ class NodeDiscussions implements Discussions {
   readonly #requestTimes = new Map<string, number[]>();
   readonly #timer: ReturnType<typeof setInterval>;
   readonly #unsubscribe: () => void;
+  /**
+   * The origins the node was reached at lately (relay and API requests),
+   * newest last; without `publicUrl` they stand in for the own origin in
+   * replication (`docs/SITES.md`, 2.1 and 2.11).
+   */
+  readonly #reachedAt = new Set<string>();
   /** Acts of moderators run one after another. */
   #acting: Promise<unknown> = Promise.resolve();
   #closed = false;
@@ -115,15 +126,27 @@ class NodeDiscussions implements Discussions {
     if (this.#pruneInMemory()) await this.#save();
   }
 
+  /**
+   * Erase what is due in memory; also held entries of comments that are
+   * stored by now, which are no longer pending (2.15) and must not be
+   * decided again (2.11).
+   */
   #pruneInMemory(): boolean {
     const { discussions } = this.#config;
-    return this.#store.prune({
+    let changed = this.#store.prune({
       now: this.#now(),
       pendingDays: discussions.pendingDays,
       logDays: discussions.logDays,
       isMuted: (pubkey) => this.#community.isMuted(pubkey),
       isMember: (pubkey) => this.#community.isMember(pubkey),
     });
+    for (const id of this.#store.held.keys()) {
+      if (this.#events.has(id)) {
+        this.#store.held.delete(id);
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   async #save(): Promise<void> {
@@ -136,6 +159,7 @@ class NodeDiscussions implements Discussions {
   }
 
   #hosting(event: NostrEvent, origin?: string): Promise<Hosting | undefined> {
+    this.#rememberOrigin(origin);
     return hostingOf(
       {
         events: this.#events,
@@ -145,7 +169,24 @@ class NodeDiscussions implements Discussions {
       },
       event,
       origin,
+      origin === undefined ? [...this.#reachedAt] : [],
     );
+  }
+
+  /**
+   * Remember an origin the node was reached at, while `publicUrl` is not set;
+   * only the latest {@link MAX_REACHED_ORIGINS} are kept.
+   */
+  #rememberOrigin(origin: string | undefined): void {
+    if (origin === undefined || this.#config.publicUrl) return;
+    const normalized = pageOrigin(origin);
+    if (normalized === undefined) return;
+    this.#reachedAt.delete(normalized);
+    this.#reachedAt.add(normalized);
+    for (const old of this.#reachedAt) {
+      if (this.#reachedAt.size <= MAX_REACHED_ORIGINS) break;
+      this.#reachedAt.delete(old);
+    }
   }
 
   // --- admission -------------------------------------------------------------
@@ -174,12 +215,27 @@ class NodeDiscussions implements Discussions {
     }
     if (this.#events.has(event.id)) return { verdict: "pass" };
     const hosting = await this.#hosting(event, source.origin);
-    if (hosting === undefined) return { verdict: "pass" };
+    if (hosting === undefined) {
+      // Replication may not know the own origin. A muted author is refused in
+      // every hosted row, so a comment of one is refused whatever its root.
+      return source.replicated && commentRoot(event) !== undefined &&
+          this.#community.isMuted(event.pubkey)
+        ? { verdict: "refuse", message: MUTED_MESSAGE }
+        : { verdict: "pass" };
+    }
+    // Admission is decided once (2.11): a rejected comment stays rejected and
+    // a held one stays held, even if its author has become trusted since.
+    // From here on nothing is awaited until the comment is held, so that the
+    // checks and the holding cannot interleave with another submission.
+    this.#pruneInMemory();
+    if (this.#store.rejected.has(event.id)) {
+      return { verdict: "refuse", message: REJECTED_MESSAGE };
+    }
     if (this.#community.isMuted(event.pubkey)) {
-      return {
-        verdict: "refuse",
-        message: "blocked: the author is muted on this node",
-      };
+      return { verdict: "refuse", message: MUTED_MESSAGE };
+    }
+    if (this.#store.held.has(event.id)) {
+      return { verdict: "held", message: DUPLICATE_MESSAGE };
     }
     if (hosting.trusted(event.pubkey)) return { verdict: "admit" };
     if (hosting.lane !== "moderated") {
@@ -189,12 +245,6 @@ class NodeDiscussions implements Discussions {
           ? "blocked: only members may post in this community"
           : "blocked: this node takes comments from its social graph only",
       };
-    }
-    // From here on nothing is awaited until the comment is held, so that the
-    // checks and the holding cannot interleave with another submission.
-    this.#pruneInMemory();
-    if (this.#store.held.has(event.id)) {
-      return { verdict: "held", message: DUPLICATE_MESSAGE };
     }
     const problem = this.#checkBeforeHolding(event, source);
     if (problem !== undefined) return { verdict: "refuse", message: problem };
@@ -355,6 +405,8 @@ class NodeDiscussions implements Discussions {
       if (result.status === "ephemeral") {
         return { ok: false, reason: "not a comment" };
       }
+      // A moderator may undo a rejection by admitting the comment itself.
+      this.#store.rejected.delete(candidate.id);
       await this.#record("admit", candidate.id, call);
       return { ok: true };
     });
@@ -382,7 +434,12 @@ class NodeDiscussions implements Discussions {
 
   reject(id: string, call: ModeratorCall): Promise<boolean> {
     return this.#act(async () => {
+      // A held entry of a comment stored meanwhile is not pending any more.
+      this.#pruneInMemory();
       if (!this.#store.held.delete(id)) return false;
+      // Remembered, so that the comment is not held again when it is offered
+      // again: admission is decided once (2.11).
+      this.#store.markRejected(id, this.#now());
       await this.#record("reject", id, call);
       return true;
     });

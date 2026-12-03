@@ -223,7 +223,13 @@ export class ClientConnection {
       if (decision.verdict === "refuse") {
         return this.#send(["OK", id, false, decision.message]);
       }
-      if (decision.verdict === "pass" && !inGraph(event.pubkey)) {
+      // An event this node already stores (such as a comment a moderator
+      // admitted) is a duplicate for whoever re-sends it, not a refusal
+      // (NIP-01; `docs/SITES.md`, 2.11 and 2.14).
+      if (
+        decision.verdict === "pass" && !inGraph(event.pubkey) &&
+        !events.has(event.id)
+      ) {
         const reason = event.kind === NOSTR_CONNECT_KIND && config.nostrConnect
           ? `invalid: ${connectProblem}`
           : `blocked: author is not within ${config.replication.hops} hops of this relay's owner`;

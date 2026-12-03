@@ -290,6 +290,51 @@ Deno.test("roles recompute by themselves when a set or the mute list is stored",
   }
 });
 
+Deno.test("a member set stored while the recompute that makes its author a moderator runs is read", async () => {
+  const people = identities(3);
+  const [owner, mod, a] = people;
+  const config = testConfig({ owner: owner.pubkey });
+  config.community.id = ID;
+  const events = await openEventStore(new MemoryTripleStore(), config);
+  // While the run reads the member sets of the new moderators, the new
+  // moderator publishes their member set: the run has missed it.
+  let interleave: (() => Promise<void>) | undefined;
+  const slow = new Proxy(events, {
+    get(target, prop) {
+      if (prop === "query") {
+        return async (...args: Parameters<EventStore["query"]>) => {
+          const result = await target.query(...args);
+          const hook = interleave;
+          if (
+            hook !== undefined &&
+            args[0].some((filter) => filter.authors?.includes(mod.pubkey))
+          ) {
+            interleave = undefined;
+            await hook();
+          }
+          return result;
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const roles = createCommunityRoles(slow, config, { debounceMs: 20 });
+  const f: Fixture = { events, config, roles, people };
+  try {
+    await roles.recompute();
+    interleave = async () => {
+      await set(f, mod, ID, [a]);
+    };
+    await set(f, owner, `${ID}-moderators`, [mod]);
+    await until(() => roles.isModerator(mod.pubkey), "the new moderator");
+    assertEquals(interleave, undefined, "the set was stored during the run");
+    await until(() => roles.isMember(a.pubkey), "the new moderator's members");
+  } finally {
+    await close(f);
+  }
+});
+
 Deno.test("a configuration change takes effect on recompute and is notified", async () => {
   const f = await fixture(3);
   const [owner, a, b] = f.people;

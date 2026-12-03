@@ -5,6 +5,11 @@
  * erasable. Contract: `docs/SITES.md`, 2.11 ("The moderation store", "The
  * moderation log") and 2.15.
  *
+ * It also keeps the ids of comments a moderator rejected (only the id and the
+ * time, never the comment), so that a rejected comment offered again, by
+ * replication or by a client, is not held a second time: admission "is
+ * decided once" (2.11).
+ *
  * Writes replace the file atomically (a temporary file renamed over it) and
  * are serialized; changes made while a write runs are written by the next.
  * @module
@@ -25,11 +30,17 @@ export const MODERATION_FILE = "moderation.json";
 
 const SECONDS_PER_DAY = 86400;
 
+/** At most this many rejected ids are remembered; the oldest go first. */
+export const MAX_REJECTED = 5000;
+
 /** What decides that an entry is erased; see {@link ModerationStore.prune}. */
 export interface PruneRules {
   /** Unix seconds. */
   now: number;
-  /** Held comments and join requests older than this many days are erased. */
+  /**
+   * Held comments, join requests and rejected ids older than this many days
+   * are erased.
+   */
   pendingDays: number;
   /** Log entries older than this many days are erased; 0 keeps none. */
   logDays: number;
@@ -45,6 +56,8 @@ interface Document {
   held: HeldComment[];
   requests: JoinRequest[];
   log: LogEntry[];
+  /** Rejected comments: their id and when they were rejected. */
+  rejected?: { id: string; at: number }[];
 }
 
 /** Held comments, join requests and the log, in memory and on disk. */
@@ -56,6 +69,8 @@ export class ModerationStore {
   readonly requests = new Map<string, JoinRequest>();
   /** Log entries, oldest first. */
   log: LogEntry[] = [];
+  /** When each rejected comment was rejected, by id, oldest first. */
+  readonly rejected = new Map<string, number>();
   #writing: Promise<void> = Promise.resolve();
   #queued: Promise<void> | undefined;
 
@@ -123,14 +138,35 @@ export class ModerationStore {
       }
     }
     this.log = list(value.log).filter(isLogEntry);
+    for (const entry of list(value.rejected)) {
+      if (
+        isRecord(entry) && typeof entry.id === "string" &&
+        typeof entry.at === "number"
+      ) {
+        this.rejected.set(entry.id, entry.at);
+      }
+    }
+  }
+
+  /**
+   * Remember that the comment `id` was rejected at `at`. Beyond
+   * {@link MAX_REJECTED} ids the oldest are forgotten.
+   */
+  markRejected(id: string, at: number): void {
+    this.rejected.delete(id);
+    this.rejected.set(id, at);
+    for (const old of this.rejected.keys()) {
+      if (this.rejected.size <= MAX_REJECTED) break;
+      this.rejected.delete(old);
+    }
   }
 
   /**
    * Erase what the rules say is due: held comments and join requests older
    * than `pendingDays`, held comments whose NIP-40 expiration has passed,
-   * entries of muted authors, requests of members, and log entries older than
-   * `logDays` (all of them with 0). Returns whether anything was erased; the
-   * caller saves.
+   * entries of muted authors, requests of members, rejected ids older than
+   * `pendingDays`, and log entries older than `logDays` (all of them with 0).
+   * Returns whether anything was erased; the caller saves.
    */
   prune(rules: PruneRules): boolean {
     const pendingSince = rules.now - rules.pendingDays * SECONDS_PER_DAY;
@@ -152,6 +188,12 @@ export class ModerationStore {
         rules.isMember(pubkey)
       ) {
         this.requests.delete(pubkey);
+        changed = true;
+      }
+    }
+    for (const [id, at] of this.rejected) {
+      if (at < pendingSince) {
+        this.rejected.delete(id);
         changed = true;
       }
     }
@@ -192,6 +234,7 @@ export class ModerationStore {
       held: [...this.held.values()],
       requests: [...this.requests.values()],
       log: this.log,
+      rejected: [...this.rejected].map(([id, at]) => ({ id, at })),
     };
     const temporary = `${this.path}.${crypto.randomUUID()}.tmp`;
     await Deno.mkdir(join(this.path, ".."), { recursive: true });

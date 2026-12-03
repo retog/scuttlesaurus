@@ -169,9 +169,14 @@ async function checkRequest(
 }
 
 /**
- * Whether the URL in the event is the URL of the request, either as the
- * server sees it or as it is rebuilt on the external base URL. Fragments are
- * ignored; everything else must match exactly after URL normalization.
+ * Whether the URL in the event is the URL of the request. With `publicUrl`
+ * it must be the request's path and query on `publicUrl`, and nothing the
+ * client sends (`Host`, forwarding headers) counts: that binds owner and
+ * moderator authorizations (`docs/SITES.md`, 2.11 and 2.15) to this node, so
+ * that one signed for another node is refused here. Without `publicUrl` it
+ * is the URL as the server sees it or as rebuilt on the external base URL.
+ * Fragments are ignored; everything else must match exactly after URL
+ * normalization.
  */
 function urlMatches(
   claimed: string,
@@ -181,11 +186,13 @@ function urlMatches(
   const expected = normalizeUrl(claimed);
   if (expected === undefined) return false;
   const url = new URL(request.url);
-  const candidates = [
-    normalizeUrl(url.href),
-    normalizeUrl(externalBase(request, config) + url.pathname + url.search),
-  ];
-  return candidates.includes(expected);
+  const onBase = normalizeUrl(
+    externalBase(request, config) + url.pathname + url.search,
+  );
+  if (config.publicUrl !== undefined && config.publicUrl !== "") {
+    return onBase === expected;
+  }
+  return normalizeUrl(url.href) === expected || onBase === expected;
 }
 
 /** An absolute URL without its fragment, normalized by the URL parser. */

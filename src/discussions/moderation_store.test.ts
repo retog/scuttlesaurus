@@ -7,6 +7,7 @@ import { assert, assertEquals } from "@std/assert";
 import { keyPair, signedEvent } from "../relay/test_helpers.ts";
 import type { LogEntry } from "../types.ts";
 import {
+  MAX_REJECTED,
   MODERATION_FILE,
   ModerationStore,
   type PruneRules,
@@ -156,4 +157,26 @@ Deno.test("moderation store: prune erases old, expired and muted entries", () =>
     // A log kept for 0 days keeps nothing.
     assert(store.prune(rules({ logDays: 0 })));
     assertEquals(store.log, []);
+  }));
+
+Deno.test("moderation store: rejected ids are kept, capped and erased after pendingDays", () =>
+  withDir(async (dir) => {
+    const store = await ModerationStore.open(dir);
+    store.markRejected("a".repeat(64), NOW - 15 * DAY);
+    store.markRejected("b".repeat(64), NOW);
+    await store.save();
+    const reopened = await ModerationStore.open(dir);
+    assertEquals([...reopened.rejected], [
+      ["a".repeat(64), NOW - 15 * DAY],
+      ["b".repeat(64), NOW],
+    ]);
+    assert(reopened.prune(rules()));
+    assertEquals([...reopened.rejected.keys()], ["b".repeat(64)]);
+
+    for (let i = 0; i < MAX_REJECTED + 2; i++) {
+      reopened.markRejected(String(i).padStart(64, "0"), NOW);
+    }
+    assertEquals(reopened.rejected.size, MAX_REJECTED);
+    assert(!reopened.rejected.has("b".repeat(64)));
+    assert(reopened.rejected.has(String(MAX_REJECTED + 1).padStart(64, "0")));
   }));

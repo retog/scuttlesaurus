@@ -274,6 +274,46 @@ Deno.test("the configured public URL is accepted for the signed URL", async () =
   }
 });
 
+Deno.test("with a public URL, an authorization for another host is 401 whatever the request claims", async () => {
+  const owner = newSigner();
+  const fixture = await makeFixture({
+    env: { OWNER: owner.pubkey, PUBLIC_URL: "https://b.example" },
+  });
+  try {
+    const signedForA = nip98Header(
+      nip98Event(owner, { url: "https://a.example/api/config" }),
+    );
+    const attempts: HeadersInit[] = [
+      { Host: "a.example" },
+      { "X-Forwarded-Proto": "https", "X-Forwarded-Host": "a.example" },
+    ];
+    for (const headers of attempts) {
+      const response = await fixture.handler(
+        new Request("https://a.example/api/config", {
+          headers: { ...headers, Authorization: signedForA },
+        }),
+      );
+      assertEquals(response.status, 401);
+      await response.text();
+    }
+    // The URL the server sees is not accepted either, only the public one.
+    const local = await fixture.handler(
+      getConfig(nip98Header(nip98Event(owner, { url: CONFIG_URL }))),
+    );
+    assertEquals(local.status, 401);
+    await local.text();
+    const own = await fixture.handler(
+      getConfig(
+        nip98Header(nip98Event(owner, { url: "https://b.example/api/config" })),
+      ),
+    );
+    assertEquals(own.status, 200);
+    await own.text();
+  } finally {
+    await fixture.close();
+  }
+});
+
 Deno.test("authorizeSigner: any signer, then the role; a required payload tag", async () => {
   const url = `${BASE}/api/discussions/reject`;
   const signer = newSigner();

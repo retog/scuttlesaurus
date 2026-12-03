@@ -175,6 +175,44 @@ Deno.test("api: a body needs a payload tag that matches it", () =>
     await mismatched.body?.cancel();
   }));
 
+Deno.test("api: a body that does not decode losslessly as UTF-8 is 400 and not logged", () =>
+  withApi(async ({ fixture, call }) => {
+    const held = await heldComment(fixture);
+    const url = `${BASE}/api/discussions/reject`;
+    const json = new TextEncoder().encode(JSON.stringify({ id: held.id }));
+    const withBom = new Uint8Array([0xef, 0xbb, 0xbf, ...json]);
+    const invalid = new TextEncoder().encode(
+      `{"id":"${held.id}","x":"?"}`,
+    );
+    invalid[invalid.length - 3] = 0xff;
+    // A byte order mark is kept, so the JSON does not parse; an invalid byte
+    // is not UTF-8. Either way the body cannot be logged verbatim.
+    for (
+      const [body, error] of [[withBom, "JSON"], [invalid, "UTF-8"]] as const
+    ) {
+      const authorization = nip98Event(moderator, {
+        url,
+        method: "POST",
+        payload: await sha256Hex(body),
+      });
+      const response = await fixture.handler(
+        new Request(url, {
+          method: "POST",
+          body,
+          headers: { Authorization: nip98Header(authorization) },
+        }),
+      );
+      assertEquals(response.status, 400);
+      assertStringIncludes((await response.json()).error, error);
+    }
+    assertEquals(await status(call, held.id), "pending");
+    const { entries } = await jsonOf(
+      await call(moderator, "GET", "/api/discussions/log"),
+      200,
+    ) as { entries: unknown[] };
+    assertEquals(entries, []);
+  }));
+
 Deno.test("api: pending, admit and status", () =>
   withApi(async ({ fixture, call }) => {
     const comment = await heldComment(fixture);

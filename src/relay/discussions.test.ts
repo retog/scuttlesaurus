@@ -105,6 +105,13 @@ Deno.test("relay: a held comment is answered pending, not delivered, not forward
     };
     assertEquals(await harness.discussions!.admit(comment, call), { ok: true });
     assertEquals(((await watcher.next())[2] as NostrEvent).id, comment.id);
+
+    // Re-sent after it was admitted (a retry after a lost OK), it is a
+    // duplicate, not a refusal of its author.
+    author.send(["EVENT", comment]);
+    const again = await author.next();
+    assertEquals(again.slice(0, 3), ["OK", comment.id, true]);
+    assert(String(again[3]).startsWith("duplicate:"), String(again[3]));
   }));
 
 Deno.test("relay: graph authors and members comment at once", () =>

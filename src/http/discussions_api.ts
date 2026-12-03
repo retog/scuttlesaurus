@@ -17,7 +17,13 @@ import {
   authorizeOwner,
   authorizeSigner,
 } from "./nip98.ts";
-import { MAX_JSON_BODY, NO_BODY, parseJsonObject, readBody } from "./body.ts";
+import {
+  decodeUtf8Exact,
+  MAX_JSON_BODY,
+  NO_BODY,
+  parseJsonObject,
+  readBody,
+} from "./body.ts";
 import {
   errorResponse,
   HttpError,
@@ -113,24 +119,30 @@ function authorizeModerator(
   });
 }
 
-/** The call as the moderation log records it. */
+/**
+ * The call as the moderation log records it.
+ *
+ * @param body The request body decoded by {@link decodeUtf8Exact}, so that
+ *   it is the body verbatim (`docs/SITES.md`, 2.11), or null without one.
+ */
 function callOf(
   node: Node,
   request: Request,
   authorization: Authorization,
-  body: Uint8Array | null,
+  body: string | null,
 ): ModeratorCall {
   return {
     moderator: authorization.pubkey,
     authorization: authorization.event,
-    body: body === null ? null : new TextDecoder().decode(body),
+    body,
     origin: new URL(externalBase(request, node.configManager.config)).origin,
   };
 }
 
 /**
- * Read the body of a moderator's request, authorize it with a required
- * `payload` tag, and parse it as a JSON object.
+ * Read the body of a moderator's request, check that it is UTF-8 that
+ * decodes without loss, authorize it with a required `payload` tag, and
+ * parse it as a JSON object.
  */
 async function moderatorBody(
   node: Node,
@@ -140,11 +152,12 @@ async function moderatorBody(
   | Response
 > {
   const body = await readBody(request, MAX_JSON_BODY);
+  const text = decodeUtf8Exact(body);
   const authorized = await authorizeModerator(node, request, body, true);
   if (authorized instanceof Response) return authorized;
   return {
-    call: callOf(node, request, authorized, body),
-    json: parseJsonObject(body),
+    call: callOf(node, request, authorized, text),
+    json: parseJsonObject(text),
   };
 }
 

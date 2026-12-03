@@ -93,7 +93,12 @@ export async function resolveSitePath(
   if (last !== undefined && extname(last) === "") {
     const index = await containedFile(root, [...segments, "index.html"]);
     if (index !== undefined) {
-      return { kind: "redirect", location: pathname + "/" };
+      // A single leading slash: `//blog/` would be a protocol-relative URL
+      // leading to the host `blog`.
+      return {
+        kind: "redirect",
+        location: "/" + pathname.replace(/^\/+/, "") + "/",
+      };
     }
   }
   return { kind: "missing" };
@@ -186,13 +191,28 @@ async function notFound(
 
 /**
  * The headers of every site response: `Cache-Control: no-cache`, and on HTML
- * the configured `Content-Security-Policy`.
+ * the configured `Content-Security-Policy` (`docs/SITES.md`, 2.17). "HTML"
+ * covers every document type a browser renders with scripts on the node's
+ * origin: `text/html`, XHTML, SVG and other XML documents.
  */
 function siteHeaders(response: Response, options: SiteOptions): Response {
   const headers: Record<string, string> = { "Cache-Control": "no-cache" };
-  const type = response.headers.get("content-type")?.toLowerCase() ?? "";
-  if (options.csp !== null && type.startsWith("text/html")) {
+  if (
+    options.csp !== null &&
+    isScriptableDocument(response.headers.get("content-type"))
+  ) {
     headers["Content-Security-Policy"] = options.csp;
   }
   return withHeaders(response, headers);
+}
+
+/**
+ * Whether a media type is a document that can run scripts when opened
+ * directly: `text/html`, `text/xml`, `application/xml`, and any `+xml` type
+ * (`application/xhtml+xml`, `image/svg+xml`, ...).
+ */
+function isScriptableDocument(contentType: string | null): boolean {
+  const type = (contentType ?? "").split(";")[0].trim().toLowerCase();
+  return type === "text/html" || type === "text/xml" ||
+    type === "application/xml" || type.endsWith("+xml");
 }

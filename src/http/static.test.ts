@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { rebaseIndexHtml } from "./static.ts";
 import { makeFixture } from "./test_helpers.ts";
 
 const BASE = "http://127.0.0.1:7777";
@@ -151,14 +152,17 @@ Deno.test("the client is served to requests without an HTML preference", async (
   }
 });
 
-/** A fixture with a site and a client whose index.html has `<base href="/">`. */
+/**
+ * A fixture with a site and a client whose index.html has `<base href="/" />`,
+ * the form `web/static/index.html` is written in.
+ */
 async function siteFixture() {
   const siteDir = await Deno.makeTempDir({ prefix: "scuttle-site-" });
   await Deno.writeTextFile(`${siteDir}/index.html`, "<title>site</title>");
   const fixture = await makeFixture({ env: { SITE_DIR: siteDir } });
   await Deno.writeTextFile(
     `${fixture.root}/web/index.html`,
-    '<!doctype html><head><base href="/"><title>client</title></head>',
+    '<!doctype html><head>\n    <base href="/" />\n<title>client</title></head>',
   );
   await writeLibrary(fixture.root);
   return {
@@ -202,6 +206,7 @@ Deno.test("with a site, the client is served under /app/ with its base rewritten
       assertEquals(response.headers.get("content-security-policy"), null);
       const text = await response.text();
       assertStringIncludes(text, '<base href="/app/">', path);
+      assert(!text.includes('href="/"'), path);
       assertStringIncludes(text, "<title>client</title>", path);
     }
     const asset = await fixture.handler(
@@ -293,7 +298,7 @@ Deno.test("a missing library is a 404, not the client", async () => {
   }
 });
 
-Deno.test("with a site, the share fallback is at /app/share", async () => {
+Deno.test("with a site, the share fallback is at /app/share and /share leads there", async () => {
   const { fixture, close } = await siteFixture();
   try {
     const form = new FormData();
@@ -304,12 +309,46 @@ Deno.test("with a site, the share fallback is at /app/share", async () => {
     assertEquals(response.status, 303);
     assertEquals(response.headers.get("location"), "/app/share?text=hello");
 
+    // An app installed before the site still posts to /share.
     const old = await fixture.handler(
-      new Request(`${BASE}/share`, { method: "POST", body: new FormData() }),
+      new Request(`${BASE}/share`, { method: "POST", body: form }),
     );
-    assertEquals(old.status, 404);
-    await old.text();
+    assertEquals(old.status, 303);
+    assertEquals(old.headers.get("location"), "/app/share?text=hello");
+    await old.body?.cancel();
   } finally {
     await close();
   }
+});
+
+Deno.test("the base of the real web/static/index.html is rewritten", async () => {
+  const html = await Deno.readTextFile(
+    new URL("../../web/static/index.html", import.meta.url),
+  );
+  const rebased = rebaseIndexHtml(html, "/app/");
+  assertStringIncludes(rebased, '<base href="/app/">');
+  assert(!/<base\s+href=["']\/["']/.test(rebased));
+  assertEquals(rebased.match(/<base\b/g)?.length, 1);
+});
+
+Deno.test("every written form of the base is rewritten, and a missing one is added", () => {
+  for (
+    const form of [
+      '<base href="/">',
+      '<base href="/" />',
+      '<base href="/"/>',
+      "<base  href='/' >",
+      '<BASE HREF="/">',
+    ]
+  ) {
+    assertEquals(
+      rebaseIndexHtml(`<head>${form}<title>t</title></head>`, "/app/"),
+      '<head><base href="/app/"><title>t</title></head>',
+      form,
+    );
+  }
+  assertEquals(
+    rebaseIndexHtml('<head lang="en"><title>t</title></head>', "/app/"),
+    '<head lang="en"><base href="/app/"><title>t</title></head>',
+  );
 });
