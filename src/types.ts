@@ -501,6 +501,25 @@ export interface PublishResult {
   message?: string;
 }
 
+/**
+ * Decides on an event received by replication before it is stored
+ * (`docs/SITES.md`, 2.11): `store` lets it through to the store, `held` means
+ * the gate kept it for moderation, `drop` means it is refused. Held and
+ * dropped events count as fetched.
+ */
+export type IngestGate = (
+  event: NostrEvent,
+  relay: string,
+) => Promise<"store" | "held" | "drop">;
+
+/** What the replicator is connected to besides the store and social graph. */
+export interface ReplicatorLinks {
+  /** Members are replicated as authors at distance 1; moderators' sets too. */
+  community?: CommunityRoles;
+  /** Admission of comments of hosted discussions. */
+  gate?: IngestGate;
+}
+
 /** Proactively pulls the events of the social graph and pushes local ones. */
 export interface Replicator {
   start(): void;
