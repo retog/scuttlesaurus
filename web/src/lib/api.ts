@@ -6,14 +6,27 @@
  * @module
  */
 import type {
+  CommunityConfig,
+  CommunityInfo,
   ConfigPatch,
+  DiscussionsConfig,
+  Lane,
   ReplicationConfig,
   ReplicationStatus,
   StoreStats,
 } from "../../../src/types.ts";
 import { getAuthorization } from "./auth.ts";
 
-export type { ConfigPatch, ReplicationConfig, ReplicationStatus, StoreStats };
+export type {
+  CommunityConfig,
+  CommunityInfo,
+  ConfigPatch,
+  DiscussionsConfig,
+  Lane,
+  ReplicationConfig,
+  ReplicationStatus,
+  StoreStats,
+};
 
 /** Response of `GET /api/status` and of `POST /api/setup`. */
 export interface NodeStatus {
@@ -37,6 +50,15 @@ export interface NodeStatus {
   replication: ReplicationStatus;
   /** Number of open client connections to the relay. */
   connections: number;
+  /** Whether the node serves a site at `/` (the client is then at `/app/`). */
+  site: boolean;
+  /**
+   * The community address `30000:<owner hex>:<id>`, or `null` when the node
+   * has no community (docs/SITES.md, 2.2).
+   */
+  community: string | null;
+  /** Hosted discussions: origins (the node's own first) and visitor lane. */
+  discussions: { origins: string[]; visitors: Lane };
 }
 
 /** Response of `GET /api/graph`. */
@@ -55,6 +77,10 @@ export interface NodeSettings {
   description: string;
   publicUrl: string | null;
   replication: ReplicationConfig;
+  /** Absent on a node that predates hosted discussions. */
+  discussions?: DiscussionsConfig;
+  /** `id` is `null` (or absent) without a community. */
+  community?: Omit<CommunityConfig, "id"> & { id?: string | null };
 }
 
 /** Response of `GET /api/config` and of `PUT /api/config`. */
@@ -87,7 +113,12 @@ export function settingOfError(error: unknown): string | undefined {
 
 async function request<T>(
   path: string,
-  init: { method?: string; body?: unknown; auth?: boolean } = {},
+  init: {
+    method?: string;
+    body?: unknown;
+    auth?: boolean;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<T> {
   const method = init.method ?? "GET";
   const headers: Record<string, string> = { accept: "application/json" };
@@ -100,7 +131,12 @@ async function request<T>(
   }
   let response: Response;
   try {
-    response = await fetch(path, { method, headers, body: text });
+    response = await fetch(path, {
+      method,
+      headers,
+      body: text,
+      signal: init.signal,
+    });
   } catch (error) {
     throw new ApiError(`Node unreachable: ${(error as Error).message}`, 0);
   }
@@ -152,4 +188,50 @@ export function getConfig(): Promise<ConfigResponse> {
  */
 export function putConfig(patch: ConfigPatch): Promise<ConfigResponse> {
   return request("/api/config", { method: "PUT", body: patch, auth: true });
+}
+
+// --- Discussions and community (docs/SITES.md, 2.15) -------------------------
+
+/** A role on the node, as `GET /api/community/role/<pubkey>` answers it. */
+export type CommunityRole =
+  | "owner"
+  | "moderator"
+  | "member"
+  | "pending"
+  | "visitor";
+
+/** `GET /api/community`; `null` when the node has no community (404). */
+export async function getCommunity(
+  signal?: AbortSignal,
+): Promise<CommunityInfo | null> {
+  try {
+    return await request<CommunityInfo>("/api/community", { signal });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+/** `GET /api/community/role/<pubkey hex>`. */
+export async function getCommunityRole(
+  pubkey: string,
+  signal?: AbortSignal,
+): Promise<CommunityRole> {
+  const answer = await request<{ role: CommunityRole }>(
+    `/api/community/role/${encodeURIComponent(pubkey)}`,
+    { signal },
+  );
+  return answer.role;
+}
+
+/**
+ * `DELETE /api/discussions/log` (owner, NIP-98): erase the moderation log, or
+ * with `before` (unix seconds) only the entries older than that.
+ */
+export async function eraseDiscussionLog(before?: number): Promise<void> {
+  const query = before === undefined ? "" : `?before=${before}`;
+  await request<unknown>(`/api/discussions/log${query}`, {
+    method: "DELETE",
+    auth: true,
+  });
 }

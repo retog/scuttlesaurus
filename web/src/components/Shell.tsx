@@ -27,7 +27,7 @@ import {
 import { setupRequired } from "../lib/node.ts";
 import { displayNameOf, useProfile } from "../lib/profiles.ts";
 import { profilePath } from "../lib/nostr.ts";
-import { isActive, Link, useRoute } from "../lib/router.tsx";
+import { handleLinkClick, isActive, Link, useRoute } from "../lib/router.tsx";
 import { remoteInfo } from "../lib/remote_signer.ts";
 import { logout, session } from "../lib/session.ts";
 import { openCompose, openLogin } from "../lib/ui.ts";
@@ -171,7 +171,9 @@ export function Shell({ children }: ShellProps) {
 
   return (
     <div class="shell">
-      <a class="skip-link" href="#main">Skip to content</a>
+      <a class="skip-link" href="#main" onClick={handleLinkClick}>
+        Skip to content
+      </a>
       <aside class="shell__rail" aria-label="Sidebar">
         <Link class="rail-brand" to="/" aria-label="Scuttlesaurus home">
           <Logo size={34} />
