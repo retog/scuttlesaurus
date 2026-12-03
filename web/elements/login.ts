@@ -14,7 +14,7 @@ import { logout } from "../src/lib/session.ts";
 import { bindFragment, findParts, h } from "./core/bind.ts";
 import { openSignIn } from "./core/dialog.ts";
 import { SsElement } from "./core/element.ts";
-import { profileItem } from "./core/fields.ts";
+import { type ItemContext, profileItem } from "./core/fields.ts";
 import { getViewer, readViewerProfile } from "./core/viewer.ts";
 
 /** Default markup of `<ss-login>` with all parts. */
@@ -91,20 +91,32 @@ export class SsLogin extends SsElement {
       return;
     }
     const pubkey = viewer.pubkey;
-    const bind = (profile?: Parameters<typeof profileItem>[1]) => {
+    // The viewer part binds the profile fields of 2.7: `url` is the
+    // profile-url pattern, else the page node's web client (2.6), as in
+    // `<ss-profile pubkey="viewer">`. The first binding waits for neither the
+    // profile nor the node's status.
+    const bind = (
+      profile?: Parameters<typeof profileItem>[1],
+      context?: ItemContext,
+    ) => {
       if (!viewerPart || !this.#viewerTemplate) return;
       const fresh = this.#viewerTemplate.cloneNode(true) as DocumentFragment;
       bindFragment(fresh, {
-        ...profileItem(pubkey, profile, {
-          profileUrl: this.getAttribute("profile-url"),
-        }),
+        ...profileItem(
+          pubkey,
+          profile,
+          context ?? { profileUrl: this.getAttribute("profile-url") },
+        ),
         role: viewer.role,
       });
       viewerPart.replaceChildren(fresh);
     };
     bind();
     this.setState("ready");
-    const profile = await readViewerProfile(pubkey);
-    if (isCurrent() && profile) bind(profile);
+    const [profile, context] = await Promise.all([
+      readViewerProfile(pubkey),
+      this.itemContext(),
+    ]);
+    if (isCurrent()) bind(profile, context);
   }
 }

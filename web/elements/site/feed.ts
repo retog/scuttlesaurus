@@ -129,10 +129,14 @@ export class SsFeed extends SsElement {
     };
   }
 
-  async #items(ids: string[]): Promise<Item[]> {
-    const client = sparqlFor(this.#node!);
+  async #items(
+    ids: string[],
+    node = this.#node!,
+    context = this.#context!,
+  ): Promise<Item[]> {
+    const client = sparqlFor(node);
     const events = await eventsById(client, ids);
-    return await siteEventItems(client, events, this.#context!);
+    return await siteEventItems(client, events, context);
   }
 
   protected async load(isCurrent: () => boolean): Promise<void> {
@@ -143,6 +147,8 @@ export class SsFeed extends SsElement {
     this.#node = node;
     this.#context = context;
     this.#query = this.#queryOf(authors);
+    // A next page still loading belongs to the previous query (see loadMore).
+    this.#loadingMore = false;
     const page = await feedPage(sparqlFor(node), this.#query);
     const items = await this.#items(page.ids);
     if (!isCurrent()) return;
@@ -153,17 +159,25 @@ export class SsFeed extends SsElement {
     if (this.flag("live")) this.#subscribe(node, isCurrent);
   }
 
-  /** Load the next page and append it. */
+  /**
+   * Load the next page and append it. The page belongs to the query it was
+   * asked for: when a re-render (new attributes, SITES.md 2.5) replaced that
+   * query meanwhile, or the element left the document, the result is
+   * dropped. A failed page keeps the items shown and the `more` part visible,
+   * so the viewer can try again.
+   */
   async loadMore(): Promise<void> {
-    if (!this.#next || !this.#query || this.#loadingMore) return;
+    const query = this.#query, after = this.#next;
+    const node = this.#node, context = this.#context;
+    if (!after || !query || !node || !context || this.#loadingMore) return;
     this.#loadingMore = true;
+    const stale = () => this.#query !== query || !this.isConnected;
     try {
-      const page = await feedPage(
-        sparqlFor(this.#node!),
-        { ...this.#query, after: this.#next },
-      );
+      const page = await feedPage(sparqlFor(node), { ...query, after });
+      if (stale()) return;
       const fresh = page.ids.filter((id) => !this.#ids.has(id));
-      const items = await this.#items(fresh);
+      const items = await this.#items(fresh, node, context);
+      if (stale()) return;
       for (const id of fresh) this.#ids.add(id);
       this.#next = page.next;
       if (items.length > 0) {
@@ -172,9 +186,9 @@ export class SsFeed extends SsElement {
       }
       if (this.#more) this.#more.hidden = !this.#next;
     } catch (error) {
-      this.showError(error);
+      if (!stale()) console.error("ss-feed: the next page failed", error);
     } finally {
-      this.#loadingMore = false;
+      if (this.#query === query) this.#loadingMore = false;
     }
   }
 

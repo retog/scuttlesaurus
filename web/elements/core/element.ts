@@ -215,6 +215,7 @@ export abstract class SsElement extends HTMLElement {
       itemUrl: this.getAttribute("item-url"),
       profileUrl: this.getAttribute("profile-url"),
       lang: documentLanguage(),
+      base: this.baseURI,
     };
   }
 
@@ -224,15 +225,21 @@ export abstract class SsElement extends HTMLElement {
     return value !== null && value !== "false";
   }
 
-  /** An integer attribute within `[min, max]`, else `fallback`. */
+  /**
+   * An integer attribute within `[min, max]`, else `fallback`. A missing,
+   * empty or whitespace-only value (a bare boolean attribute such as
+   * `<ss-event thread>`, SITES.md 2.7) gives `fallback`, not 0.
+   */
   intAttribute(
     name: string,
     fallback: number,
     min: number,
     max: number,
   ): number {
-    const value = Number(this.getAttribute(name));
-    if (!this.hasAttribute(name) || !Number.isInteger(value)) return fallback;
+    const raw = this.getAttribute(name);
+    if (raw === null || raw.trim() === "") return fallback;
+    const value = Number(raw);
+    if (!Number.isInteger(value)) return fallback;
     return Math.min(max, Math.max(min, value));
   }
 }

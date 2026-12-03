@@ -21,6 +21,10 @@
  *   `detail: { action, id, ok, error? }` (`id` is the event id, or the
  *   pubkey of a request); a failure is also put in the `title` of the action
  *   element.
+ * - An admitted request is dropped at once: the node recomputes roles a
+ *   moment later (2.15: then it erases requests of new members), so the read
+ *   right after the action may still list it. It stays dropped until a read
+ *   no longer lists it, or for {@link ADMITTED_HOLD_MS}.
  *
  * Every read is NIP-98 signed by the viewer, so a moderator signed in with a
  * read-only identity sees state `error`.
@@ -71,6 +75,9 @@ import {
 /** How often the items are read again, in milliseconds. */
 export const REFRESH_MS = 60_000;
 
+/** How long an admitted join request stays dropped while reads still list it. */
+export const ADMITTED_HOLD_MS = 10_000;
+
 /** What an action of an item acts on. */
 type Subject =
   | { kind: "comment"; event: Event }
@@ -86,6 +93,10 @@ export class SsModeration extends SsElement {
   /** Replaces parts of the member set I/O (tests). */
   memberSetIo?: Partial<MemberSetIo>;
   #subjects = new WeakMap<Item, Subject>();
+  /** Top-level nodes rendered for each subject. */
+  #nodes = new WeakMap<Subject, Node[]>();
+  /** Admitted request pubkeys and until when they stay dropped (ms). */
+  #admitted = new Map<string, number>();
 
   protected override setup(): void {
     this.renderer.decorate = (node, item) => this.#wire(node, item);
@@ -117,7 +128,7 @@ export class SsModeration extends SsElement {
       throw new Error("Sign in with a key that can sign to moderate");
     }
     const withLog = this.renderer.templates.items.has("log");
-    const [held, requests, log, community, context] = await Promise.all([
+    const [held, listed, log, community, context] = await Promise.all([
       pendingComments(node),
       joinRequests(node),
       withLog ? moderationLog(node) : Promise.resolve([] as LogEntry[]),
@@ -125,6 +136,7 @@ export class SsModeration extends SsElement {
       this.itemContext(node),
     ]);
     if (!isCurrent()) return;
+    const requests = this.#withoutAdmitted(listed);
     const pubkeys = [
       ...held.map((c) => c.event.pubkey),
       ...requests.map((r) => r.pubkey),
@@ -178,10 +190,28 @@ export class SsModeration extends SsElement {
     this.setState("ready");
   }
 
+  /**
+   * `requests` without those admitted here lately (2.15, 2.16). An admitted
+   * pubkey is forgotten once a read no longer lists it, or after
+   * {@link ADMITTED_HOLD_MS}.
+   */
+  #withoutAdmitted<T extends { pubkey: string }>(requests: readonly T[]): T[] {
+    const now = Date.now();
+    const listed = new Set(requests.map((r) => r.pubkey));
+    for (const [pubkey, until] of this.#admitted) {
+      if (until <= now || !listed.has(pubkey)) this.#admitted.delete(pubkey);
+    }
+    return requests.filter((r) => !this.#admitted.has(r.pubkey));
+  }
+
   /** Wire the actions found in `root`, a top-level node of `item`. */
   #wire(root: Node, item: Item): void {
     const subject = this.#subjects.get(item);
-    if (!subject || root.nodeType !== 1) return;
+    if (!subject) return;
+    const nodes = this.#nodes.get(subject);
+    if (nodes) nodes.push(root);
+    else this.#nodes.set(subject, [root]);
+    if (root.nodeType !== 1) return;
     const element = root as Element;
     const found = [
       ...(element.hasAttribute("data-ss-action") ? [element] : []),
@@ -251,6 +281,14 @@ export class SsModeration extends SsElement {
     try {
       await run(node);
       dispatch({ action, id, ok: true });
+      if (subject.kind === "request" && action === "admit") {
+        // Dropped at once (after the event, which bubbles from the control);
+        // the re-read below may still list it (see above).
+        this.#admitted.set(subject.pubkey, Date.now() + ADMITTED_HOLD_MS);
+        for (const n of this.#nodes.get(subject) ?? []) {
+          n.parentNode?.removeChild(n);
+        }
+      }
       invalidateNode(node);
       await this.refresh();
     } catch (error) {

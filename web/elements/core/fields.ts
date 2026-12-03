@@ -55,6 +55,11 @@ export interface ItemContext {
   lang?: string;
   /** Profiles by hex pubkey. */
   profiles?: ReadonlyMap<string, ProfileFields>;
+  /**
+   * Base URL that relative links inside content resolve against (the
+   * element's `baseURI`); defaults to the document's.
+   */
+  base?: string;
 }
 
 /** Whether `kind` is addressable (30000–39999). */
@@ -147,21 +152,45 @@ export function eventUrl(
     : `${context.appBase}n/${event.ref}`;
 }
 
-/** Where references inside content point, for {@link renderContentHtml}. */
+/**
+ * Where references inside content point, for {@link renderContentHtml}
+ * (SITES.md 2.6 `content-html`). The `item-url`/`profile-url` patterns may be
+ * relative (`/post.html?id={ref}`); the sanitizer (2.17) keeps only http(s)
+ * URLs, so each link is resolved against `context.base` (else the document's
+ * base URL) and dropped unless the result is http(s).
+ */
 export function contentLinks(context: ItemContext): ContentLinks {
   if (!context.appBase && !context.itemUrl && !context.profileUrl) {
     return NO_LINKS;
   }
+  const absolute = (url: string | undefined): string | undefined => {
+    if (!url) return undefined;
+    try {
+      const resolved = new URL(
+        url,
+        context.base ?? globalThis.document?.baseURI,
+      );
+      return resolved.protocol === "http:" || resolved.protocol === "https:"
+        ? resolved.href
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   return {
     event: (id, author) =>
-      eventUrl({ id, pubkey: author, kind: 1, ref: toNote(id) }, context),
-    profile: (pubkey) => profileUrl(pubkey, context),
+      absolute(
+        eventUrl({ id, pubkey: author, kind: 1, ref: toNote(id) }, context),
+      ),
+    profile: (pubkey) => absolute(profileUrl(pubkey, context)),
     address: (naddr, kind) =>
-      context.itemUrl
-        ? fillPattern(context.itemUrl, { ref: naddr, id: "", npub: "" })
-        : context.appBase
-        ? `${context.appBase}${kind === 30023 ? "a" : "n"}/${naddr}`
-        : undefined,
+      absolute(
+        context.itemUrl
+          ? fillPattern(context.itemUrl, { ref: naddr, id: "", npub: "" })
+          : context.appBase
+          ? `${context.appBase}${kind === 30023 ? "a" : "n"}/${naddr}`
+          : undefined,
+      ),
   };
 }
 

@@ -434,25 +434,15 @@ Deno.test({
       },
     };
     await settled(element, "ready");
-    const done = nextAction(element);
-    click(element.querySelector('.ss-request [data-ss-action="admit"]')!);
-    assertEquals(await done, { action: "admit", id: OTHER, ok: true });
-    assertEquals(published.length, 1);
-    assertEquals(published[0].pubkey, VIEWER);
-    assertEquals(published[0].tags, [
-      ["d", "garden"],
-      ["title", "Mine"],
-      ["p", OWNER, "", "mara"],
-      ["p", OTHER],
-    ]);
 
     // A refusal of the relay is reported on the control.
-    element.memberSetIo.fetch = () => Promise.resolve([]);
-    element.memberSetIo.publish = (_relay, event) => {
+    const io = element.memberSetIo;
+    const { fetch: fetchSet, publish } = io;
+    io.fetch = () => Promise.resolve([]);
+    io.publish = (_relay, event) => {
       published.push(event);
       return Promise.resolve({ ok: false, message: "blocked: not now" });
     };
-    await tick();
     const failed = nextAction(element);
     const button = element.querySelector(
       '.ss-request [data-ss-action="admit"]',
@@ -466,11 +456,41 @@ Deno.test({
     });
     assertEquals(button.getAttribute("title"), "blocked: not now");
     // A new set is created with d and the community's name.
-    assertEquals(published[1].tags, [
+    assertEquals(published[0].tags, [
       ["d", "garden"],
       ["title", "Mara's garden"],
       ["p", OTHER],
     ]);
+    assert(element.querySelector(".ss-request"));
+
+    io.fetch = fetchSet;
+    io.publish = publish;
+    await tick();
+    const done = nextAction(element);
+    click(element.querySelector('.ss-request [data-ss-action="admit"]')!);
+    assertEquals(await done, { action: "admit", id: OTHER, ok: true });
+    assertEquals(published.length, 2);
+    assertEquals(published[1].pubkey, VIEWER);
+    assertEquals(published[1].tags, [
+      ["d", "garden"],
+      ["title", "Mine"],
+      ["p", OWNER, "", "mara"],
+      ["p", OTHER],
+    ]);
+    // 2.15/2.16: the admitted request is gone at once, and stays gone on the
+    // re-read although the node, recomputing roles a moment later, still
+    // lists it.
+    assertEquals(element.querySelector(".ss-request"), null);
+    await tick();
+    assertEquals(stand.requests.length, 1);
+    assertEquals(element.querySelector(".ss-request"), null);
+    // Once a read no longer lists it, a new request of the pubkey shows again.
+    const requests = stand.requests;
+    stand.requests = [];
+    await element.refresh();
+    stand.requests = requests;
+    await element.refresh();
+    assert(element.querySelector(".ss-request"));
   },
 });
 
