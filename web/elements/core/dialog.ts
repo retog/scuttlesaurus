@@ -1,0 +1,332 @@
+/**
+ * The sign-in dialog of the library: a `<dialog class="ss-dialog">` appended
+ * to `<body>`. Contract: `docs/SITES.md`, 2.8 and 2.17 ("The shared origin").
+ *
+ * Offered, in this order: a browser extension (NIP-07), a signer app (NIP-46,
+ * by `nostrconnect://` link and QR code, or a `bunker://` address), then,
+ * on-site only, a key kept in the browser with the warning that the site's
+ * scripts can read it, and read-only. Off-site there is no local key: nothing
+ * here creates or stores a secret key (the session refuses it as well, see
+ * `web/src/lib/session_policy.ts`).
+ *
+ * The relay that carries a `nostrconnect://` link is chosen by the person:
+ * offered are the page's home relays (`<meta name="ss-relays">`), the node's
+ * relay, and a relay they type. Nothing connects before they press "Connect".
+ *
+ * The markup uses the documented class names only; the page's stylesheet
+ * decides how it looks.
+ *
+ * @module
+ */
+import { renderSVG } from "uqr";
+import {
+  createIdentity,
+  hasExtension,
+  localKeysAllowed,
+  loginReadOnly,
+  loginWithExtension,
+  loginWithRemote,
+  loginWithSecretKey,
+} from "../../src/lib/session.ts";
+import {
+  chooseRelay,
+  connectBunker,
+  normalizeRelayInput,
+  type PendingConnection,
+  startNostrConnect,
+  SUGGESTED_RELAY,
+} from "../../src/lib/remote_signer.ts";
+import { h } from "./bind.ts";
+import { nodeStatus, pageNode, relayOf } from "./node.ts";
+import { ON_SITE } from "./policy.ts";
+
+/** Why the dialog opens. */
+export interface SignInOptions {
+  /** `sign`: an element needs a signature (read-only is then not offered). */
+  reason?: "sign" | "login";
+}
+
+let open: Promise<void> | undefined;
+
+/** Relay URLs of `<meta name="ss-relays">`, normalized. */
+export function metaRelays(doc: Document = globalThis.document): string[] {
+  const content = doc?.querySelector('meta[name="ss-relays"]')
+    ?.getAttribute("content") ?? "";
+  return content.split(/[\s,]+/).map((r) => normalizeRelayInput(r, undefined))
+    .filter((r): r is string => r !== undefined);
+}
+
+/** The relays offered for a `nostrconnect://` link, without duplicates. */
+async function signerRelayChoices(): Promise<string[]> {
+  const out = [...metaRelays()];
+  const node = pageNode();
+  if (node) {
+    try {
+      const status = await nodeStatus(node);
+      const choice = chooseRelay(
+        relayOf(node, status),
+        new URL(globalThis.location.href).host,
+      );
+      if (choice.relay) out.push(choice.relay);
+    } catch {
+      // no node relay to offer
+    }
+  }
+  return [...new Set(out)];
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Open the sign-in dialog (one at a time). Resolves when it closes, whether
+ * or not somebody signed in; the session tells which.
+ */
+export function openSignIn(options: SignInOptions = {}): Promise<void> {
+  if (open) return open;
+  open = new Promise<void>((resolve) => {
+    const doc = globalThis.document;
+    const dialog = buildDialog(doc, options, () => close());
+    let pending: PendingConnection | undefined;
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      pending?.cancel();
+      if (typeof dialog.close === "function" && dialog.open) dialog.close();
+      dialog.remove();
+      open = undefined;
+      resolve();
+    };
+    dialog.addEventListener("close", () => close());
+    dialog.addEventListener("ss-pending", (e) => {
+      pending = (e as CustomEvent<PendingConnection>).detail;
+    });
+    doc.body.append(dialog);
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+  });
+  return open;
+}
+
+function buildDialog(
+  doc: Document,
+  options: SignInOptions,
+  done: () => void,
+): HTMLDialogElement {
+  const dialog = doc.createElement("dialog");
+  dialog.className = "ss-dialog";
+  dialog.setAttribute("aria-label", "Sign in");
+  const status = h(doc, "p", { class: "ss-status", role: "status" });
+  const say = (text: string) => status.textContent = text;
+  const attempt = (action: () => Promise<unknown> | unknown) => async () => {
+    say("");
+    try {
+      await action();
+      done();
+    } catch (error) {
+      say(message(error));
+    }
+  };
+
+  const button = (label: string, onClick: () => void, extra = "") => {
+    const b = h(doc, "button", {
+      type: "button",
+      class: `ss-button${extra ? " " + extra : ""}`,
+    }, label);
+    b.addEventListener("click", onClick);
+    return b;
+  };
+
+  // 1. Browser extension (NIP-07)
+  const extension = h(
+    doc,
+    "section",
+    { class: "ss-dialog-section" },
+    h(doc, "h3", {}, "Browser extension"),
+    hasExtension()
+      ? button("Sign in with the extension", attempt(loginWithExtension))
+      : h(
+        doc,
+        "p",
+        { class: "ss-hint" },
+        "No Nostr extension (NIP-07) was found in this browser.",
+      ),
+  );
+
+  // 2. Signer app (NIP-46)
+  const relayInput = h(doc, "input", {
+    type: "text",
+    class: "ss-input",
+    list: "ss-signer-relays",
+    placeholder: SUGGESTED_RELAY,
+    "aria-label": "Relay for the signer app",
+  }) as HTMLInputElement;
+  const relayList = h(doc, "datalist", { id: "ss-signer-relays" });
+  void signerRelayChoices().then((relays) => {
+    for (const relay of relays) {
+      relayList.append(h(doc, "option", { value: relay }));
+    }
+    if (!relayInput.value && relays[0]) relayInput.value = relays[0];
+  });
+  const linkArea = h(doc, "div", { class: "ss-signer-link" });
+  const connect = button("Connect a signer app", () => {
+    say("");
+    const relay = normalizeRelayInput(relayInput.value || "", undefined);
+    if (!relay) {
+      say("Enter a relay that both this page and the signer app can reach.");
+      return;
+    }
+    const connection = startNostrConnect(relay);
+    dialog.dispatchEvent(new CustomEvent("ss-pending", { detail: connection }));
+    const svg = renderSVG(connection.uri, {
+      ecc: "L",
+      border: 4,
+      blackColor: "#000000",
+      whiteColor: "#ffffff",
+    });
+    const qr = h(doc, "img", {
+      class: "ss-qr",
+      alt: "QR code of the connection link",
+    });
+    // A data: URL of our own drawing, not a field value: set directly.
+    qr.setAttribute(
+      "src",
+      "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg),
+    );
+    const openLink = h(doc, "a", { class: "ss-button" }, "Open the signer app");
+    openLink.setAttribute("href", connection.uri);
+    linkArea.replaceChildren(openLink, qr);
+    say("Waiting for the signer app…");
+    connection.done.then((data) => {
+      // Connected: closing the dialog must not cancel it any more.
+      dialog.dispatchEvent(
+        new CustomEvent("ss-pending", { detail: undefined }),
+      );
+      loginWithRemote(data);
+      done();
+    }, (error) => say(message(error)));
+  });
+  const bunkerInput = h(doc, "input", {
+    type: "text",
+    class: "ss-input",
+    placeholder: "bunker://… or name@domain",
+    "aria-label": "Bunker address",
+  }) as HTMLInputElement;
+  const bunker = button(
+    "Connect",
+    attempt(async () => {
+      say("Connecting…");
+      loginWithRemote(await connectBunker(bunkerInput.value));
+    }),
+  );
+  const signer = h(
+    doc,
+    "section",
+    { class: "ss-dialog-section" },
+    h(doc, "h3", {}, "Signer app"),
+    h(
+      doc,
+      "p",
+      { class: "ss-hint" },
+      "Your key stays in an app such as Amber. Choose a relay both can reach.",
+    ),
+    relayInput,
+    relayList,
+    connect,
+    linkArea,
+    h(doc, "p", { class: "ss-hint" }, "Or paste a bunker address:"),
+    bunkerInput,
+    bunker,
+  );
+
+  const sections: HTMLElement[] = [extension, signer];
+
+  // 3. A key kept in the browser: on-site only, last, with the warning.
+  if (ON_SITE && localKeysAllowed()) {
+    const keyInput = h(doc, "input", {
+      type: "password",
+      class: "ss-input",
+      placeholder: "nsec1…",
+      autocomplete: "off",
+      "aria-label": "Secret key",
+    }) as HTMLInputElement;
+    const created = h(doc, "div", { class: "ss-created-key" });
+    sections.push(h(
+      doc,
+      "section",
+      { class: "ss-dialog-section ss-local-key" },
+      h(doc, "h3", {}, "Key kept in this browser"),
+      h(
+        doc,
+        "p",
+        { class: "ss-warning" },
+        "A key kept in this browser can be read by every script on this site. Use an extension or a signer app if you can.",
+      ),
+      keyInput,
+      button(
+        "Sign in with this key",
+        attempt(() => loginWithSecretKey(keyInput.value)),
+      ),
+      button("Create a new key", () => {
+        try {
+          const { nsec } = createIdentity();
+          created.replaceChildren(
+            h(
+              doc,
+              "p",
+              { class: "ss-warning" },
+              "Save this secret key now. It is shown only once:",
+            ),
+            h(doc, "input", {
+              type: "text",
+              class: "ss-input",
+              readonly: "",
+              value: nsec,
+              "aria-label": "Your new secret key",
+            }),
+            button("Done", done),
+          );
+        } catch (error) {
+          say(message(error));
+        }
+      }),
+      created,
+    ));
+  }
+
+  // 4. Read-only
+  if (options.reason !== "sign") {
+    const npubInput = h(doc, "input", {
+      type: "text",
+      class: "ss-input",
+      placeholder: "npub1…",
+      "aria-label": "Public key",
+    }) as HTMLInputElement;
+    sections.push(h(
+      doc,
+      "section",
+      { class: "ss-dialog-section" },
+      h(doc, "h3", {}, "Read only"),
+      npubInput,
+      button(
+        "Browse as this key",
+        attempt(() => loginReadOnly(npubInput.value)),
+      ),
+    ));
+  }
+
+  dialog.append(
+    h(
+      doc,
+      "header",
+      { class: "ss-dialog-header" },
+      h(doc, "h2", { class: "ss-dialog-title" }, "Sign in"),
+      button("Close", done, "ss-dialog-close"),
+    ),
+    ...sections,
+    status,
+  );
+  return dialog;
+}

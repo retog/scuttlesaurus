@@ -2,7 +2,11 @@
  * Builds the web client into `web/dist/`.
  *
  * - bundles `web/src/main.tsx` to `web/dist/assets/app.js` with `deno bundle`
- * - copies everything under `web/static/` to `web/dist/`
+ * - bundles the element library `web/elements/main.ts` to
+ *   `web/dist/scuttlesaurus.js`: one ES module without imports, loadable
+ *   from pages on other origins (`docs/SITES.md`, 2.4)
+ * - copies everything under `web/static/` to `web/dist/` (among them the
+ *   baseline stylesheet `scuttlesaurus.css`)
  *
  * Run with `deno task build`. `scripts/dev.ts` imports {@link build} too.
  *
@@ -32,6 +36,33 @@ export async function build(
   await ensureDir(join(dist, "assets"));
   await copy(join(web, "static"), dist, { overwrite: true });
 
+  const [app, library] = await Promise.all([
+    bundle(
+      join(web, "src", "main.tsx"),
+      join(dist, "assets", "app.js"),
+      minify,
+    ),
+    bundle(
+      join(web, "elements", "main.ts"),
+      join(dist, "scuttlesaurus.js"),
+      minify,
+    ),
+  ]);
+  const ms = Math.round(performance.now() - started);
+  if (!app || !library) return { ok: false, ms };
+  console.log(`built web/dist in ${ms} ms`);
+  return { ok: true, ms };
+}
+
+/**
+ * Bundle one entry point to one ES module with `deno bundle` (browser
+ * platform, linked source map). Returns whether it succeeded.
+ */
+export async function bundle(
+  entry: string,
+  output: string,
+  minify = true,
+): Promise<boolean> {
   const args = [
     "bundle",
     "--platform",
@@ -39,8 +70,8 @@ export async function build(
     ...(minify ? ["--minify"] : []),
     "--sourcemap=linked",
     "--output",
-    join(dist, "assets", "app.js"),
-    join(web, "src", "main.tsx"),
+    output,
+    entry,
   ];
   const { code, stderr } = await new Deno.Command(Deno.execPath(), {
     args,
@@ -50,13 +81,11 @@ export async function build(
   }).output();
   const text = new TextDecoder().decode(stderr).trim();
   if (text) console.error(text);
-  const ms = Math.round(performance.now() - started);
   if (code !== 0) {
-    console.error(`build failed (exit ${code})`);
-    return { ok: false, ms };
+    console.error(`bundling ${entry} failed (exit ${code})`);
+    return false;
   }
-  console.log(`built web/dist in ${ms} ms`);
-  return { ok: true, ms };
+  return true;
 }
 
 if (import.meta.main) {
