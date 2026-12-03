@@ -7,7 +7,7 @@
  * @module
  */
 import { validateEvent, verifyEvent } from "@nostr/tools/pure";
-import type { EventStore, NostrEvent } from "../types.ts";
+import type { EventStore, IngestGate, NostrEvent } from "../types.ts";
 import { describe } from "./connection.ts";
 
 /**
@@ -38,11 +38,17 @@ export type IngestOutcome =
 /** Verifies and stores events received from relays. */
 export class Ingest {
   readonly #events: EventStore;
+  readonly #gate: IngestGate | undefined;
   readonly #inFlight = new Map<string, Promise<IngestOutcome>>();
   readonly #running = new Set<Promise<unknown>>();
 
-  constructor(events: EventStore) {
+  /**
+   * @param gate Asked about every new, verified event before it is stored
+   *   (`docs/SITES.md`, 2.11); events it holds or drops count as `rejected`.
+   */
+  constructor(events: EventStore, gate?: IngestGate) {
     this.#events = events;
+    this.#gate = gate;
   }
 
   /**
@@ -96,6 +102,9 @@ export class Ingest {
   async #store(relay: string, event: NostrEvent): Promise<IngestOutcome> {
     try {
       if (!verifyEvent(event)) return "invalid";
+      if (this.#gate && await this.#gate(event, relay) !== "store") {
+        return "rejected";
+      }
       const result = await this.#events.add(event, {
         seenOn: relay,
         verified: true,
