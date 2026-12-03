@@ -7,6 +7,9 @@ import "./testing/install.ts";
 import { assert, assertEquals } from "@std/assert";
 import { eventIri, pubkeyIri } from "../../src/vocab.ts";
 import { invalidateNode } from "./core/node.ts";
+import { setProfileReader } from "./core/viewer.ts";
+import { toNpub } from "../src/lib/nostr.ts";
+import { loginWithExtension, logout } from "../src/lib/session.ts";
 import "./main.ts";
 
 const NODE = "https://n.example";
@@ -265,6 +268,52 @@ Deno.test("ss-feed: default markup of event items, counts, paging with the more 
   assertEquals(more.hidden, true);
 });
 
+Deno.test("ss-feed: a next page of a replaced query is dropped; a failed one keeps the items", async () => {
+  let release: (() => void) | undefined;
+  let failNext = false;
+  reset(
+    ((query: string) => {
+      if (query.includes("?at < ")) {
+        if (failNext) return new Response("busy", { status: 500 });
+        if (!release) {
+          return new Promise<void>((r) => release = r).then(() =>
+            feedSparql(query)
+          );
+        }
+      }
+      return feedSparql(query);
+    }) as Stand["sparql"],
+  );
+  const feed = mount(
+    `<ss-feed node="${NODE}" limit="2"><button data-ss-part="more">More</button></ss-feed>`,
+  );
+  await settled(feed, "ready", "error");
+  const more = feed.querySelector<HTMLElement>("[data-ss-part=more]")!;
+  more.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert(release, "the next page is asked for");
+  // A script changes the query while the next page is loading.
+  feed.setAttribute("kinds", "1 30023");
+  await new Promise((r) => setTimeout(r, 50));
+  release();
+  await new Promise((r) => setTimeout(r, 50));
+  assertEquals(feed.querySelectorAll("article.ss-note").length, 2);
+  assertEquals(more.hidden, false);
+
+  // The next page of the new query fails: the items stay, `more` too.
+  failNext = true;
+  more.click();
+  await new Promise((r) => setTimeout(r, 50));
+  assertEquals(feed.querySelectorAll("article.ss-note").length, 2);
+  assertEquals(feed.querySelector("p.ss-error"), null);
+  assertEquals(more.hidden, false);
+  // It can be tried again.
+  failNext = false;
+  more.click();
+  await new Promise((r) => setTimeout(r, 50));
+  assertEquals(feed.querySelectorAll("article.ss-note").length, 3);
+});
+
 Deno.test("ss-feed: templates get the counts", async () => {
   reset(feedSparql);
   const feed = mount(
@@ -294,4 +343,62 @@ Deno.test("ss-login: default parts, anonymous state", async () => {
     );
   assertEquals(parts, ["sign-in:false", "viewer:true", "sign-out:true"]);
   assertEquals(login.shadowRoot ?? null, null);
+});
+
+Deno.test("ss-event: a bare thread attribute gives the default depth (2.7)", async () => {
+  // IDS[1] replies to IDS[0], IDS[2] replies to IDS[1].
+  reset((query) => {
+    if (query.includes("SELECT ?r ?p WHERE")) {
+      const rows = [[IDS[1], IDS[0]], [IDS[2], IDS[1]]]
+        .filter(([, p]) => query.includes(eventIri(p)))
+        .map(([r, p]) => ({ r: iri(eventIri(r)), p: iri(eventIri(p)) }));
+      return select(["r", "p"], rows);
+    }
+    if (query.includes("SELECT ?e WHERE")) {
+      return select(
+        ["e"],
+        IDS.filter((id) => query.includes(eventIri(id)))
+          .map((id) => ({ e: iri(eventIri(id)) })),
+      );
+    }
+    return feedSparql(query);
+  });
+  const event = mount(
+    `<ss-event node="${NODE}" ref="${IDS[0]}" thread></ss-event>`,
+  );
+  assertEquals(await settled(event, "ready", "error", "empty"), "ready");
+  assertEquals(
+    Array.from(event.querySelectorAll("[data-ss-depth]"))
+      .map((a) => a.getAttribute("data-ss-depth")).sort(),
+    ["0", "1", "2"],
+  );
+});
+
+Deno.test("ss-login: the viewer part's url falls back to the node's web client (2.8)", async () => {
+  reset(() => select([], []));
+  const viewer = "e".repeat(64);
+  // deno-lint-ignore no-explicit-any
+  (globalThis.window as any).nostr = {
+    getPublicKey: () => Promise.resolve(viewer),
+  };
+  setProfileReader(() => Promise.resolve(undefined));
+  await loginWithExtension();
+  try {
+    const login = mount(
+      `<ss-login node="${NODE}"><span data-ss-part="viewer"><a data-ss-attr-href="url" data-ss="display-name"></a></span></ss-login>`,
+    );
+    await settled(login, "ready");
+    const deadline = Date.now() + 2000;
+    while (!login.querySelector("a")?.getAttribute("href")) {
+      if (Date.now() > deadline) throw new Error(login.innerHTML);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assertEquals(
+      login.querySelector("a")?.getAttribute("href"),
+      `${NODE}/app/p/${toNpub(viewer)}`,
+    );
+  } finally {
+    logout();
+    setProfileReader(undefined);
+  }
 });

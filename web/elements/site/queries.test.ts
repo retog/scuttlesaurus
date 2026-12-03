@@ -6,7 +6,9 @@ import {
   assertStringIncludes,
   assertThrows,
 } from "@std/assert";
-import { feedPageQuery, notRemoved } from "./queries.ts";
+import { feedPageQuery, membersOf, notRemoved } from "./queries.ts";
+import type { SparqlClient } from "../core/sparql.ts";
+import { pubkeyIri } from "../../../src/vocab.ts";
 import { MissingPlaceholder, queryForm, substitute } from "./query.ts";
 import { parseKinds } from "./feed.ts";
 import { refFrom } from "./event.ts";
@@ -111,5 +113,26 @@ Deno.test("members: owner, moderators, members, each by name", () => {
     "Zoe",
     "Al",
     "bea",
+  ]);
+});
+
+Deno.test("members (2.10): the mute list drops member-set pubkeys, not moderators", async () => {
+  const alice = "b".repeat(64), bob = "c".repeat(64), carol = "d".repeat(64);
+  const client = {
+    select: (query: string) =>
+      Promise.resolve(
+        query.includes("nostr:kind 10000")
+          ? [alice, bob].map((m) => ({ m: pubkeyIri(m) }))
+          : [bob, carol].map((member) => ({ member: pubkeyIri(member) })),
+      ),
+  } as unknown as SparqlClient;
+  const members = await membersOf(client, OWNER, {
+    id: "club",
+    moderators: [alice],
+  });
+  assertEquals(members, [
+    { pubkey: OWNER, role: "owner" },
+    { pubkey: alice, role: "moderator" },
+    { pubkey: carol, role: "member" },
   ]);
 });

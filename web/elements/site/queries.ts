@@ -157,8 +157,10 @@ export interface Member {
 
 /**
  * The members of 2.10: the moderators, and every pubkey of a member set,
- * except those on the owner's mute list. `community` is `null` without a
- * community: the owner is then the only member.
+ * except those on the owner's mute list. The mute list applies to member-set
+ * pubkeys only: a moderator the owner muted stays a moderator and a member,
+ * as the node computes roles. `community` is `null` without a community: the
+ * owner is then the only member.
  */
 export async function membersOf(
   client: SparqlClient,
@@ -177,7 +179,7 @@ export async function membersOf(
   const out: Member[] = [];
   const seen = new Set<string>();
   for (const pubkey of moderators) {
-    if (seen.has(pubkey) || (pubkey !== owner && muted.has(pubkey))) continue;
+    if (seen.has(pubkey)) continue;
     seen.add(pubkey);
     out.push({ pubkey, role: pubkey === owner ? "owner" : "moderator" });
   }

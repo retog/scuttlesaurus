@@ -193,3 +193,34 @@ Deno.test("profile item and markup (2.7)", () => {
     '<div class="ss-profile"><span class="ss-author-name">mara</span><p class="ss-about">Beans</p></div>',
   );
 });
+
+Deno.test("content-html (2.6): relative item-url/profile-url resolve against the base and survive sanitizing", () => {
+  const doc = documentWith("");
+  const item = eventItem({
+    ...note,
+    content: `see nostr:${toNote(ID)} by nostr:${toNpub(AUTHOR)}`,
+  }, {
+    itemUrl: "/post.html?id={ref}",
+    profileUrl: "who.html?p={npub}",
+    base: "https://site.example/blog/",
+  });
+  // The url field keeps the pattern's relative form.
+  assertEquals(item.url, `/post.html?id=${toNote(ID)}`);
+  const html = serializeSorted(sanitizeHtml(item["content-html"]!, {
+    external: false,
+    document: doc,
+  }));
+  assertStringIncludes(
+    html,
+    `<a href="https://site.example/post.html?id=${toNote(ID)}"`,
+  );
+  assertStringIncludes(
+    html,
+    `<a href="https://site.example/blog/who.html?p=${toNpub(AUTHOR)}"`,
+  );
+  // Without any base, relative links stay unresolved and are dropped.
+  const bare = eventItem({ ...note, content: `nostr:${toNote(ID)}` }, {
+    itemUrl: "/post.html?id={ref}",
+  });
+  assert(!bare["content-html"]!.includes("href"));
+});
