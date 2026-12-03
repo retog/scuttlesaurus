@@ -553,6 +553,29 @@ Deno.test("replication without publicUrl takes the origins the node was reached 
     );
   }));
 
+Deno.test("held and rejected comments keep their decision when the own origin is not known", () =>
+  withDiscussions(async ({ discussions, reopen }) => {
+    const relay = "wss://relay.example/";
+    // Over the relay the origin is known: both comments are held.
+    const held = pageComment(keyPair(), PAGE);
+    const rejected = pageComment(keyPair(), PAGE);
+    assertEquals((await discussions.submit(held, fromRelay)).verdict, "held");
+    assertEquals(
+      (await discussions.submit(rejected, fromRelay)).verdict,
+      "held",
+    );
+    assert(await discussions.reject(rejected.id, callBy(moderator)));
+    // After a restart without publicUrl the origin is unknown, and the page
+    // would not count as hosted; replication must still not store them.
+    const reopened = await reopen();
+    assertEquals(await reopened.gate(held, relay), "held");
+    assertEquals(await reopened.gate(rejected, relay), "drop");
+    assertEquals(
+      (await reopened.held()).map((entry) => entry.event.id),
+      [held.id],
+    );
+  }));
+
 Deno.test("held comments survive a restart and expire after pendingDays", () =>
   withDiscussions(async ({ discussions, clock, reopen, roles }) => {
     const comment = pageComment(keyPair(), PAGE);

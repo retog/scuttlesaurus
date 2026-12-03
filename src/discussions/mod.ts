@@ -214,6 +214,11 @@ class NodeDiscussions implements Discussions {
       return { verdict: "pass" };
     }
     if (this.#events.has(event.id)) return { verdict: "pass" };
+    // Admission is decided once (2.11), also when the hosting row cannot be
+    // found now: replication without publicUrl does not know the own origin
+    // after a restart, and must not store a comment that is held or rejected.
+    const decided = this.#decided(event);
+    if (decided !== undefined) return decided;
     const hosting = await this.#hosting(event, source.origin);
     if (hosting === undefined) {
       // Replication may not know the own origin. A muted author is refused in
@@ -227,15 +232,12 @@ class NodeDiscussions implements Discussions {
     // a held one stays held, even if its author has become trusted since.
     // From here on nothing is awaited until the comment is held, so that the
     // checks and the holding cannot interleave with another submission.
-    this.#pruneInMemory();
-    if (this.#store.rejected.has(event.id)) {
-      return { verdict: "refuse", message: REJECTED_MESSAGE };
-    }
+    // Asked again after the await above, which another submission of the
+    // same comment may have used to hold it.
+    const decidedMeanwhile = this.#decided(event);
+    if (decidedMeanwhile !== undefined) return decidedMeanwhile;
     if (this.#community.isMuted(event.pubkey)) {
       return { verdict: "refuse", message: MUTED_MESSAGE };
-    }
-    if (this.#store.held.has(event.id)) {
-      return { verdict: "held", message: DUPLICATE_MESSAGE };
     }
     if (hosting.trusted(event.pubkey)) return { verdict: "admit" };
     if (hosting.lane !== "moderated") {
@@ -257,6 +259,21 @@ class NodeDiscussions implements Discussions {
     });
     await this.#save();
     return { verdict: "held", message: HELD_MESSAGE };
+  }
+
+  /**
+   * The decision already taken on a comment, if any: rejected by a moderator,
+   * or held. Expired entries are pruned first.
+   */
+  #decided(event: NostrEvent): Submission | undefined {
+    this.#pruneInMemory();
+    if (this.#store.rejected.has(event.id)) {
+      return { verdict: "refuse", message: REJECTED_MESSAGE };
+    }
+    if (this.#store.held.has(event.id)) {
+      return { verdict: "held", message: DUPLICATE_MESSAGE };
+    }
+    return undefined;
   }
 
   /** The checks before holding, in the order of 2.11; a message or nothing. */
