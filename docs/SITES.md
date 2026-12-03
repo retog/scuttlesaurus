@@ -1,12 +1,23 @@
-# Websites and community sites
+# Websites, discussions and community sites
 
-**Status: proposal, version 0.2. Nothing described here is implemented yet.**
+**Status: proposal, version 0.3. Nothing described here is implemented yet.**
 This document is the plan to build from and the manual to read afterwards.
 
 A Scuttlesaurus node can serve a website of your own next to its relay. You
 start with plain HTML files. Where you want something from the node on a page (a
-feed, a profile, a form to post), you add an HTML tag. A community site is the
-same thing with three more tags and a member list.
+feed, a profile, comments, a form to post), you add an HTML tag. A community
+site is the same thing with a member list and a few more tags.
+
+Two ideas run through the document:
+
+- **The site hosts a moderated view of a discussion; it does not own the
+  discussion.** What your node stores and shows is your editorial decision. Who
+  may write about the same subject elsewhere, and what a visitor chooses to
+  read, is not.
+- **One way to read each thing.** What the site _is_ (your notes, articles,
+  profiles, members) is read from the node's graph with SPARQL. What the site
+  _takes part in_ (discussions) is read with the Nostr relay protocol, from your
+  relay and from any other.
 
 The document has two parts:
 
@@ -146,61 +157,73 @@ names:
 <ss-compose placeholder="What's growing?"></ss-compose>
 ```
 
-`<ss-login>` offers the same identities as the built-in client: a browser
-extension, a signer app, a key kept in the browser, or a new key. The session is
-shared with `/app/`. `<ss-compose>` publishes a note to the node's relay, which
-accepts it when the author is in the node's social graph.
+`<ss-login>` lets a visitor sign in with a browser extension or a signer app, or
+with a key kept in the browser. `<ss-compose>` publishes a note to the node's
+relay, which accepts it when the author is in the node's social graph.
 
-At this point your static site has become a small custom client. You can keep
-replacing links into `/app/` with pages of your own, one at a time.
+A key kept in the browser can be read by every script on your site. If you
+include scripts from elsewhere, they can read it too. The node therefore sends a
+header that allows scripts from your own site only; see [2.17](#217-security)
+before you change that.
 
-### 7. Add a community
+### 7. Comments under a page
 
-A community is a named group of people who may post to a shared feed on your
+```html
+<ss-comments></ss-comments>
+<ss-compose root="page"></ss-compose>
+```
+
+This is a discussion about the page it is on, identified by the page's address.
+People in your social graph can comment at once. For everybody else, choose in
+the settings:
+
+| Visitor comments | Effect                                                |
+| ---------------- | ----------------------------------------------------- |
+| off (default)    | Your relay refuses them                               |
+| moderated        | Each comment waits until you or a moderator admits it |
+
+Add `<ss-moderation></ss-moderation>` to any page: it shows you what is waiting,
+with buttons to admit and to reject, and shows everybody else nothing. A comment
+that was admitted stays until a moderator removes it.
+
+### 8. Add a community
+
+A community is a named group of people who may post to a shared space on your
 site, whether or not you follow them.
 
 1. In the built-in client's settings, create the community: give it an
-   identifier such as `garden`, a name, and optionally moderators. This
-   publishes the community's definition and tells the node which one is its own.
-2. Add the feed and the form to a page:
+   identifier such as `garden`, a name, and optionally moderators.
+2. Add the discussion and the form to a page:
 
    ```html
-   <ss-feed authors="community"></ss-feed>
-   <ss-compose community></ss-compose>
+   <ss-comments root="community"></ss-comments>
+   <ss-compose root="community"></ss-compose>
    ```
 
-3. Decide what visitors may do, in the settings:
+3. Decide what people who are not members may do, in the settings:
 
-   | Setting       | Effect                                                               |
-   | ------------- | -------------------------------------------------------------------- |
-   | Join requests | Visitors can ask to become members. A moderator approves or rejects. |
-   | Visitor posts | Visitors can post. Each post waits until a moderator approves it.    |
+   | Setting       | Effect                                                              |
+   | ------------- | ------------------------------------------------------------------- |
+   | Join requests | Visitors can ask to become members. A moderator accepts or rejects. |
+   | Visitor posts | Visitors can post. Each post waits until a moderator admits it.     |
 
-   Both are off by default: then only people you add may post.
+   Both are off by default: then only members may post.
 
 4. Add the tags for those lanes:
 
    ```html
    <ss-join></ss-join>
-   <ss-moderation></ss-moderation>
    <ss-members></ss-members>
    ```
 
-   `<ss-join>` shows visitors a form to request membership, and members nothing.
-   `<ss-moderation>` shows moderators what is waiting, with buttons to approve
-   and reject, and everybody else nothing.
-
 To add a member directly, open their profile in the built-in client and add them
-to the community.
+to the community. Removing a member stops their future posts; what they posted
+before stays unless a moderator removes it.
 
-What happens underneath: members are a list signed by you or a moderator; an
-approval is an event signed by a moderator. Anyone can verify both, and other
-Nostr clients can read the community's posts from your relay.
-
-### 8. Let visitors bring their own relays
+### 9. Let visitors bring their own relays
 
 Your relay decides what your site stores and shows by default. It does not
-decide who may take part in a discussion. Add the relay settings to a page:
+decide who may take part. Add the relay settings to a page:
 
 ```html
 <ss-relays></ss-relays>
@@ -215,19 +238,32 @@ relay list. From then on, for that visitor:
    moderation, or refuses it if visitor posts are off.
 3. Lin sees the reply in the thread, marked as not on this site, and sees
    replies others made on those relays the same way.
-4. If a moderator approves it, it becomes part of your site for everyone. If
-   not, it remains on Lin's relays, and people who read those relays still see
-   it.
+4. If a moderator admits it, it becomes part of your site for everyone. If not,
+   it remains on Lin's relays, and people who read those relays still see it.
 
-Visitors without relays of their own see exactly what your site accepted. To
-keep one feed strictly to your site for everybody, write `relays="site"` on it.
+A visitor can also choose not to send to your relay at all. Visitors without
+relays of their own see exactly what your site admitted. To keep one discussion
+strictly to your relay for everybody, write `viewer-relays="off"` on it.
 
-### 9. Publish the same site elsewhere (optional)
+### 10. Comments on a page that is not on your node
 
-The site folder is static files, so it can also be published as an nsite
-(NIP-5A) and served by any nsite gateway. Load the library from your node
-(`<script type="module" src="https://your.host/scuttlesaurus.js">`): the
-elements then talk to your node from wherever the page is served.
+The library also works on a page served from anywhere else: a static host, an
+nsite gateway (NIP-5A), another website. There, nothing is assumed. You name the
+relays the discussion lives on:
+
+```html
+<script type="module" src="https://your.host/scuttlesaurus.js"></script>
+<meta name="ss-relays" content="wss://relay.example.com/">
+
+<ss-comments></ss-comments>
+<ss-compose root="page"></ss-compose>
+```
+
+Your node is not used as a relay there merely because the script comes from it.
+If you want your node to hold these comments, name its relay in `ss-relays` and
+add the page's origin to the node's discussion origins in the settings. If you
+also want feeds and profiles from your node on that page, name the node:
+`<meta name="ss-node" content="https://your.host">`.
 
 ## Part 2: Specification
 
@@ -239,28 +275,38 @@ elements then talk to your node from wherever the page is served.
 - **Site**: the files under `site.dir`.
 - **Library**: the ES module served at `/scuttlesaurus.js`.
 - **Viewer**: the identity signed in to the library in a browser, if any.
+- **On-site**: a page whose origin is the origin the library was loaded from.
+  Any other page is **off-site**.
+- **Comment**: a kind 1111 event (NIP-22). **Discussion**: the comments that
+  share a root ([2.9](#29-discussions)).
+- **Own origin**: the origin of `publicUrl`, else of the request at hand.
 - **Community address**: `34550:<owner hex>:<community.id>`.
-- **Moderator**, **member**, **visitor**: defined in [2.9](#29-community-roles).
+- **Moderator**, **member**, **visitor**: defined in [2.10](#210-roles).
 
 ### 2.2 Configuration
 
 Added to the table in
-[ARCHITECTURE.md](ARCHITECTURE.md#configuration-srcconfigts). All `community.*`
-settings are changeable through `PUT /api/config` unless locked by their
-environment variable. `site.dir` is set by the environment only.
+[ARCHITECTURE.md](ARCHITECTURE.md#configuration-srcconfigts). The
+`discussions.*` and `community.*` settings are changeable through
+`PUT /api/config` unless locked by their environment variable. The `site.*`
+settings are set by the environment only.
 
-| Environment variable      | Setting                  | Default | Values              |
-| ------------------------- | ------------------------ | ------- | ------------------- |
-| `SITE_DIR`                | `site.dir`               | none    | A directory path    |
-| `COMMUNITY`               | `community.id`           | none    | `^[a-z0-9-]{1,32}$` |
-| `COMMUNITY_JOIN_REQUESTS` | `community.joinRequests` | `off`   | `off`, `moderated`  |
-| `COMMUNITY_VISITOR_POSTS` | `community.visitorPosts` | `off`   | `off`, `moderated`  |
-| `COMMUNITY_POW_BITS`      | `community.powBits`      | `0`     | 0 to 32             |
-| `COMMUNITY_PENDING_DAYS`  | `community.pendingDays`  | `14`    | 1 to 90             |
+| Environment variable      | Setting                   | Default                   | Values                                           |
+| ------------------------- | ------------------------- | ------------------------- | ------------------------------------------------ |
+| `SITE_DIR`                | `site.dir`                | none                      | A directory path                                 |
+| `SITE_CSP`                | `site.csp`                | see [2.17](#217-security) | A header value, or `off`                         |
+| `DISCUSSION_ORIGINS`      | `discussions.origins`     | none                      | Origins, comma separated, besides the own origin |
+| `DISCUSSION_VISITORS`     | `discussions.visitors`    | `off`                     | `off`, `moderated`                               |
+| `DISCUSSION_POW_BITS`     | `discussions.powBits`     | `0`                       | 0 to 32                                          |
+| `DISCUSSION_PENDING_DAYS` | `discussions.pendingDays` | `14`                      | 1 to 90                                          |
+| `COMMUNITY`               | `community.id`            | none                      | `^[a-z0-9-]{1,32}$`                              |
+| `COMMUNITY_JOIN_REQUESTS` | `community.joinRequests`  | `off`                     | `off`, `moderated`                               |
+| `COMMUNITY_VISITOR_POSTS` | `community.visitorPosts`  | `off`                     | `off`, `moderated`                               |
 
 The node has a community when `community.id` is set and the node has an owner.
-`GET /api/status` gains `site: boolean` and `community: string | null` (the
-community address).
+`GET /api/status` gains `site: boolean`, `community: string | null` (the
+community address) and `discussions: { origins: string[], visitors }`, where
+`origins` starts with the own origin.
 
 ### 2.3 Serving the site
 
@@ -296,7 +342,8 @@ that file exists, else with the node's plain 404. These are the fallback rules
 of NIP-5A, so a site behaves the same on an nsite gateway.
 
 Site responses carry `Cache-Control: no-cache` and the CORS headers of every
-response. The node MUST NOT follow a symbolic link that leaves `site.dir`.
+response; HTML responses also carry the header of [2.17](#217-security). The
+node MUST NOT follow a symbolic link that leaves `site.dir`.
 
 The web client under `/app/`: its routes are those of
 [ARCHITECTURE.md](ARCHITECTURE.md#web-client-web) prefixed with `/app`. Its
@@ -307,14 +354,28 @@ an owner the site is served as usual and the setup runs at `/app/`.
 ### 2.4 The library
 
 `/scuttlesaurus.js` is one ES module without imports from other origins. Loading
-it defines the custom elements of this document and exports nothing a page
-depends on. It MUST be loadable from a page on another origin.
+it defines the custom elements of this document. It MUST be loadable from a page
+on another origin.
+
+**The node of an element.** On-site it is the origin the library was loaded
+from. Off-site it is the element's `node` attribute, else the content of
+`<meta name="ss-node">`, else there is none. The library MUST NOT use the origin
+it was loaded from as the node of an off-site page.
+
+**Two classes of element, one read path each.**
+
+| Class        | Elements                                                      | Reads with                                             | Without a node |
+| ------------ | ------------------------------------------------------------- | ------------------------------------------------------ | -------------- |
+| Site content | `ss-feed`, `ss-event`, `ss-profile`, `ss-members`, `ss-query` | SPARQL (`/sparql`) of the node                         | State `error`  |
+| Discussion   | `ss-comments`, `ss-compose`, `ss-login`, `ss-relays`          | The relay protocol ([2.13](#213-reading-a-discussion)) | Works          |
+| Moderation   | `ss-moderation`, `ss-join`                                    | The node's API                                         | Render nothing |
+
+An implementation MUST NOT read the same result by both paths. A discussion
+element reads the node's relay as it reads any other relay. If `publicSparql` is
+false, site content elements are in state `error` for everybody but the owner.
 
 Rules common to all elements:
 
-- **Node.** An element talks to the node named by its `node` attribute (an
-  absolute base URL). Without it, the node is the origin the library was loaded
-  from (`import.meta.url`).
 - **Light DOM.** Elements render into their own children. They MUST NOT attach a
   shadow root and MUST NOT inject styles.
 - **State.** An element reflects its state in the attribute `data-ss-state`:
@@ -323,22 +384,17 @@ Rules common to all elements:
   `detail: { state, error? }`.
 - **Viewer role.** While the library is loaded, `<html>` carries
   `data-ss-viewer`: `anonymous`, `visitor`, `member`, `moderator` or `owner`.
-  Without a community, a signed-in viewer other than the owner is `visitor`.
-- **Session.** The library and the web client share one session when on one
-  origin: same storage keys, same four identity modes
-  ([ARCHITECTURE.md](ARCHITECTURE.md#web-client-web)). An element that needs a
-  signature and has no viewer opens the sign-in dialog of `<ss-login>`.
-- **Reading and writing.** Elements read with SPARQL (`/sparql`) and with relay
-  subscriptions, and write by publishing signed events to the node's relay. If
-  `publicSparql` is false, reading elements are in state `error` for everybody
-  but the owner. Discussion elements also read from and write to the relays of
-  the viewer ([2.15](#215-relays-of-the-viewer)).
+  Without a node, a signed-in viewer is `visitor`.
+- **Session.** On-site, the library and the web client share one session: same
+  storage keys, same identity modes
+  ([ARCHITECTURE.md](ARCHITECTURE.md#web-client-web)). Off-site the library has
+  a session of its own, limited as [2.17](#217-security) says. An element that
+  needs a signature and has no viewer opens the sign-in dialog of `<ss-login>`.
 
 ### 2.5 Templates and fields
 
-Elements that render data ("list elements": `ss-feed`, `ss-event`, `ss-profile`,
-`ss-members`, `ss-query`, `ss-moderation`) produce **items**, each a map from
-field names to string values.
+Elements that render data produce **items**, each a map from field names to
+string values.
 
 - The **item template** is the first descendant `<template>` that has neither
   `data-ss-empty` nor `data-ss-error` nor a `data-ss-for` the element does not
@@ -363,45 +419,37 @@ Binding a clone, for every element in it:
 | `data-ss-if="f"`        | The element is removed when `f` is absent or empty                              |
 | `data-ss-unless="f"`    | The element is removed when `f` is present and not empty                        |
 
-Security rules, all MUST:
+How values may enter the page is restricted by [2.17](#217-security).
 
-- Field values enter the page only through `textContent`, `setAttribute` or, for
-  `…-html` fields, through an HTML sanitizer that removes scripts, event handler
-  attributes and non-`http(s)` URLs.
-- `data-ss-attr-NAME` is ignored for names starting with `on` and for `style`
-  and `srcdoc`.
-- For `href`, `src`, `poster` and `action`, a value that is not a relative URL
-  or an absolute `http:` or `https:` URL removes the attribute.
-
-Interactive elements (`ss-login`, `ss-compose`, `ss-join`, `ss-moderation`) find
-their controls by `data-ss-part="name"`. If the element has no element children
-when connected, it renders default markup containing all its parts; otherwise it
-uses the parts it finds and tolerates missing optional ones.
+Interactive elements find their controls by `data-ss-part="name"`. If the
+element has no element children when connected, it renders default markup
+containing all its parts; otherwise it uses the parts it finds and tolerates
+missing optional ones.
 
 ### 2.6 Event fields
 
 Items that stand for an event have these fields. Absent values are absent
 fields.
 
-| Field                                           | Value                                                                                                             |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `id`                                            | Event id, hex                                                                                                     |
-| `ref`                                           | `note1…`, or `naddr1…` for addressable kinds                                                                      |
-| `kind`                                          | Kind number                                                                                                       |
-| `url`                                           | Permalink: the `item-url` pattern of the element, else `/app/n/<ref>` (`/app/a/<ref>` for kind 30023) on the node |
-| `content`                                       | Content as plain text                                                                                             |
-| `content-html`                                  | Content rendered as the web client renders it (Markdown for kind 30023)                                           |
-| `created`                                       | Creation time, formatted for the document's language                                                              |
-| `created-iso`                                   | Creation time, ISO 8601 UTC                                                                                       |
-| `author-npub`                                   | Author, `npub1…`                                                                                                  |
-| `author-name`                                   | Display name, else name, else a shortened npub                                                                    |
-| `author-picture`                                | Profile picture URL                                                                                               |
-| `author-url`                                    | `profile-url` pattern of the element, else `/app/p/<npub>` on the node                                            |
-| `title`, `summary`, `image`                     | The NIP-23 tags, kind 30023 only                                                                                  |
-| `reply-count`, `reaction-count`, `repost-count` | Counts of events not deleted                                                                                      |
-| `status`                                        | The viewer's own post on the site relay: `published`, `pending` or `refused`                                      |
-| `source`                                        | `site`, or `external` for an event not served by the node ([2.15](#215-relays-of-the-viewer))                     |
-| `relays`                                        | The viewer relays the event was received from or accepted by, separated by spaces                                 |
+| Field                       | Value                                                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `id`                        | Event id, hex                                                                                                             |
+| `ref`                       | `note1…`, or `naddr1…` for addressable kinds                                                                              |
+| `kind`                      | Kind number                                                                                                               |
+| `url`                       | Permalink: the `item-url` pattern of the element; else, with a node, `/app/n/<ref>` (`/app/a/<ref>` for kind 30023) on it |
+| `content`                   | Content as plain text                                                                                                     |
+| `content-html`              | Content rendered as the web client renders it (Markdown for kind 30023)                                                   |
+| `created`                   | Creation time, formatted for the document's language                                                                      |
+| `created-iso`               | Creation time, ISO 8601 UTC                                                                                               |
+| `author-npub`               | Author, `npub1…`                                                                                                          |
+| `author-name`               | Display name, else name, else a shortened npub                                                                            |
+| `author-picture`            | Profile picture URL                                                                                                       |
+| `author-url`                | `profile-url` pattern of the element; else, with a node, `/app/p/<npub>` on it                                            |
+| `title`, `summary`, `image` | The NIP-23 tags, kind 30023 only                                                                                          |
+
+Site content elements add `reply-count`, `reaction-count` and `repost-count`
+(counts of events not deleted). Discussion elements add the fields of
+[2.13](#213-reading-a-discussion).
 
 `item-url` and `profile-url` are attributes holding a URL pattern in which
 `{ref}`, `{id}` and `{npub}` are replaced, e.g.
@@ -425,36 +473,36 @@ Default markup of an event item:
 </article>
 ```
 
-`img.ss-avatar` is omitted without a picture, `h3.ss-title` without a title.
+`img.ss-avatar` is omitted without a picture, `h3.ss-title` without a title, and
+an `<a>` without a URL becomes a `<span>`.
 
-### 2.7 Elements for any site
+### 2.7 Site content elements
 
 #### `<ss-feed>`
 
-| Attribute | Values                                                                               | Default     |
-| --------- | ------------------------------------------------------------------------------------ | ----------- |
-| `authors` | `owner`, `following`, `network`, `community`, or npubs separated by spaces           | `owner`     |
-| `kinds`   | Kind numbers separated by spaces                                                     | `1`         |
-| `limit`   | Page size, 1 to 100                                                                  | `20`        |
-| `replies` | `exclude`, `include`                                                                 | `exclude`   |
-| `tag`     | A hashtag without `#`; only events with that `t` tag                                 | none        |
-| `pinned`  | Boolean: only events on the kind 10001 list of each author                           | off         |
-| `live`    | Boolean: new events are inserted at the top as they arrive                           | off         |
-| `scope`   | With `authors="community"`: `addressed`, `members` ([2.13](#213-community-elements)) | `addressed` |
-| `relays`  | `viewer`, `site` ([2.15](#215-relays-of-the-viewer))                                 | `viewer`    |
+| Attribute | Values                                                                   | Default   |
+| --------- | ------------------------------------------------------------------------ | --------- |
+| `authors` | `owner`, `following`, `network`, `members`, or npubs separated by spaces | `owner`   |
+| `kinds`   | Kind numbers separated by spaces                                         | `1`       |
+| `limit`   | Page size, 1 to 100                                                      | `20`      |
+| `replies` | `exclude`, `include`                                                     | `exclude` |
+| `tag`     | A hashtag without `#`; only events with that `t` tag                     | none      |
+| `pinned`  | Boolean: only events on the kind 10001 list of each author               | off       |
+| `live`    | Boolean: new events are inserted at the top as they arrive               | off       |
 
 `following` is the authors the owner follows plus the owner; `network` is every
-graph author. Items are event items, newest first, without deleted events and
-superseded versions. A descendant with `data-ss-part="more"` loads the next page
-when activated and is hidden when there is none.
+graph author; `members` is the members of the community. Items are event items,
+newest first, without deleted and removed events and superseded versions. A
+descendant with `data-ss-part="more"` loads the next page when activated and is
+hidden when there is none. `live` is the one use of the relay by a site content
+element: a subscription that tells it to run its query again.
 
 #### `<ss-event>`
 
 One event item. `ref` is a `note1…`, `nevent1…` or `naddr1…`. Without `ref`, the
 value is taken from the page URL's query parameter named by `param` (default
-`id`). With `thread`, the items are the event followed by its replies, oldest
-first, each with the field `depth` (0 for the event). The attribute `relays` is
-as for `<ss-feed>`.
+`id`). With `thread`, the items are the event followed by the replies the node
+holds, oldest first, each with the field `depth` (0 for the event).
 
 #### `<ss-profile>`
 
@@ -469,6 +517,11 @@ the viewer). Fields: `npub`, `name`, `display-name`, `about`, `picture`,
   <p class="ss-about">ABOUT</p>
 </div>
 ```
+
+#### `<ss-members>`
+
+One item per member, with the profile fields and `role` (`owner`, `moderator` or
+`member`); moderators first, then by name. Attribute `role` restricts the list.
 
 #### `<ss-query>`
 
@@ -486,96 +539,43 @@ lexical form of literals and the IRI of IRIs. With `refresh="N"` the query is
 repeated every `N` seconds (`N` ≥ 10). The default markup is a `<table>` with
 one column per variable.
 
+### 2.8 Sign-in
+
 #### `<ss-login>`
 
 Parts: `sign-in` (a button, shown without a viewer), `viewer` (shown with one;
 may contain bindings to the profile fields of the viewer), `sign-out` (a
 button). The sign-in dialog is a `<dialog class="ss-dialog">` appended to
-`<body>`. States: `anonymous`, `ready`. It dispatches `ss-viewer` on `document`
-with `detail: { pubkey, role }` whenever the viewer or role changes.
+`<body>`; the identity modes it offers are limited by [2.17](#217-security).
+States: `anonymous`, `ready`. It dispatches `ss-viewer` on `document` with
+`detail: { pubkey, role }` whenever the viewer or role changes. The viewer's
+profile is read from the relays of [2.12](#212-relays-of-a-discussion-element).
 
-#### `<ss-compose>`
+### 2.9 Discussions
 
-| Attribute     | Meaning                                                               |
-| ------------- | --------------------------------------------------------------------- |
-| `reply-to`    | A `note1…` or `nevent1…`: the post is a reply to it                   |
-| `community`   | Boolean: the post is a community post ([2.10](#210-community-events)) |
-| `placeholder` | Placeholder of the text part                                          |
+A discussion is identified by its **root**. All comments of a discussion, at any
+depth, carry the root in upper-case tags, as NIP-22 requires. No new event kind
+is defined.
 
-Parts: `text` (a `<textarea>`), `submit` (a button), `status` (receives a
-message), `sign-in` (shown instead of the form without a viewer). Without
-`community` it publishes a kind 1 note (a NIP-10 reply with `reply-to`). After
-the relay's `OK` it dispatches `ss-publish` with `detail: { event, status }`,
-where `status` is `published`, `pending` or `refused`, and clears the text. An
-`OK false` puts the relay's message in `status` and the element in state
-`error`. With `community`, the element is in state `closed`, with the form
-disabled, when the viewer may not post ([2.13](#213-community-elements)). With
-viewer relays the event is sent to them as well, and these rules change as
-[2.15](#215-relays-of-the-viewer) says.
+| Root      | Root tags of every comment                                                        | A top-level comment also has          |
+| --------- | --------------------------------------------------------------------------------- | ------------------------------------- |
+| Page      | `["I", "<page URL>"]`, `["K", "web"]`                                             | `["i", "<page URL>"]`, `["k", "web"]` |
+| Event     | `["E", "<id>", "<relay>", "<author>"]`, `["K", "<kind>"]`, `["P", "<author>"]`    | the same in lower case                |
+| Address   | `["A", "<kind>:<pubkey>:<d>", "<relay>"]`, `["K", "<kind>"]`, `["P", "<pubkey>"]` | the same in lower case                |
+| Community | An address root with the community address and `K` = `34550`                      | the same in lower case                |
 
-### 2.8 Publishing a site as an nsite
-
-Nothing in the node is needed for this. A page served from another origin MUST
-load the library from the node or set `node` on each element. The node's CORS
-headers already allow it.
-
-### 2.9 Community roles
-
-For a node with a community:
-
-- The **moderators** are the owner and every pubkey in a `p` tag marked
-  `moderator` of the current community definition
-  ([2.10](#210-community-events)). Without a stored definition the owner is the
-  only moderator.
-- A **member set** is a current (not superseded, not deleted) kind 30000 event
-  (NIP-51 follow set) whose author is a moderator and whose `d` tag equals
-  `community.id`.
-- The **members** are the moderators and every valid pubkey in a `p` tag of a
-  member set, except pubkeys on the owner's public mute list (kind 10000).
-- A **visitor** is any other pubkey.
-
-A moderator adds a member by publishing a new version of their own member set
-with one more `p` tag, and removes one by publishing a version without it. A
-pubkey is a member as long as any member set lists it.
-
-Roles are recomputed when a community definition of the owner, a member set of a
-moderator, or the owner's mute list is stored, and when the configuration
-changes.
-
-Effects on the node:
-
-- The relay accepts events from members as from graph authors. So does Blossom
-  for uploads.
-- A member who is not a graph author is replicated with the kinds of an author
-  at distance 1, has no distance, and does not extend the graph: their follows
-  are not candidates for further hops.
-- For moderators the node additionally fetches kinds 30000 and 4550, and for the
-  owner, as today, every kind.
-
-### 2.10 Community events
-
-No new event kinds are defined. The formats are those of NIP-72 and NIP-22.
-NIP-72 is marked `unrecommended` in favour of NIP-29; it is used here only for
-its event formats, because it keeps posts ordinary events that any relay can
-carry, where NIP-29 needs a relay that signs and enforces group state.
-
-**Definition.** Kind 34550, signed by the owner, `d` = `community.id`:
+A reply has the root tags and its parent in lower case:
 
 ```json
-{
-  "kind": 34550,
-  "tags": [
-    ["d", "garden"],
-    ["name", "Mara's garden"],
-    ["description", "Beans, bees and compost."],
-    ["image", "https://your.host/<sha256>.png"],
-    ["p", "<moderator pubkey hex>", "", "moderator"]
-  ],
-  "content": ""
-}
+["e", "<parent id>", "<relay>", "<parent author hex>"],
+["k", "1111"],
+["p", "<parent author hex>"]
 ```
 
-**Top-level post.** Kind 1111, content plain text:
+A comment is **top-level** when it has no `e` tag. A comment is **well-formed**
+when it has exactly one root (one of `I`, `E`, `A`), a `K` tag and a `k` tag.
+
+A top-level post in a community, complete:
 
 ```json
 {
@@ -592,104 +592,376 @@ carry, where NIP-29 needs a relay that signs and enforces group state.
 }
 ```
 
-**Reply.** Kind 1111 with the same `A`, `P` and `K` tags, and the parent in
-lower case:
+**The URL of a page root.** NIP-73 asks for a normalized URL without fragment
+and says no more, so this document fixes it. The page URL is, in this order: the
+element's `root` attribute if it is a URL; the `href` of the page's
+`<link rel="canonical">`, resolved; the page's location without its query
+string. It is then normalized: scheme and host in lower case, a default port
+removed, the fragment removed, an empty path written as `/`. Nothing else is
+changed: a trailing slash and the case of the path are significant.
 
-```json
-["e", "<parent id>", "wss://your.host/", "<parent author hex>"],
-["p", "<parent author hex>"],
-["k", "1111"]
-```
-
-A **community post** is a kind 1111 event with exactly one `A` tag whose value
-is the community address. It is top-level when it has no `e` tag.
-
-**Approval.** Kind 4550, signed by a moderator. `content` is the approved event
-as JSON:
+**The community definition.** Kind 34550 (NIP-72), signed by the owner, `d` =
+`community.id`:
 
 ```json
 {
-  "kind": 4550,
+  "kind": 34550,
   "tags": [
-    ["a", "34550:<owner hex>:garden", "wss://your.host/"],
-    ["e", "<post id>", "wss://your.host/"],
-    ["p", "<post author hex>"],
-    ["k", "1111"]
+    ["d", "garden"],
+    ["name", "Mara's garden"],
+    ["description", "Beans, bees and compost."],
+    ["image", "https://your.host/<sha256>.png"],
+    ["p", "<moderator pubkey hex>", "", "moderator"]
   ],
-  "content": "{\"id\":\"…\",\"pubkey\":\"…\",\"kind\":1111,…}"
+  "content": ""
 }
 ```
 
-A community post is **visible** when its author is a member, or when a kind 4550
-event exists that is not deleted, is signed by a current moderator, and has the
-community address in an `a` tag and the post's id in an `e` tag. A moderator
-withdraws an approval by deleting it (kind 5, NIP-09).
+NIP-72 is marked `unrecommended` in favour of NIP-29. Only its definition event
+and its form of a post are used here, because they keep posts ordinary events
+that any relay can carry, where NIP-29 needs a relay that signs and enforces
+group state. Its approval event (kind 4550) is not used: admission is the node's
+own record ([2.11](#211-admission-and-removal)).
 
-Consequences to be aware of: a removed member's posts stop being visible unless
-approved, and approvals of a removed moderator stop counting.
+### 2.10 Roles
 
-### 2.11 The relay and the pending store
+- The **moderators** are the owner and, with a community, every pubkey in a `p`
+  tag marked `moderator` of the current community definition.
+- A **member set** is a current (not superseded, not deleted) kind 30000 event
+  (NIP-51 follow set) whose author is a moderator and whose `d` tag equals
+  `community.id`.
+- The **members** are the moderators and every valid pubkey in a `p` tag of a
+  member set, except pubkeys on the owner's public mute list (kind 10000).
+  Without a community only the owner is a member.
+- A **visitor** is any other pubkey.
 
-For an `EVENT` whose author is neither a graph author nor a member, the relay
-applies the first matching rule:
+A moderator adds a member by publishing a new version of their own member set
+with one more `p` tag, and removes one by publishing a version without it. A
+pubkey is a member as long as any member set lists it.
 
-1. Kind 24133 as today.
-2. The author is on the owner's mute list: `OK false`, `blocked: …`.
-3. The event is a community post and `community.visitorPosts` is `moderated`: it
-   is checked as below and, if it passes, put in the pending store and answered
-   with `["OK", <id>, true, "pending: held for moderation"]`. It is not written
-   to the graph and not sent to subscriptions.
-4. Otherwise `OK false`, `blocked: …`, as today.
+Roles are recomputed when a community definition of the owner, a member set of a
+moderator, or the owner's mute list is stored, and when the configuration
+changes. **A change of roles has no effect on events already stored**: what a
+member posted and what a moderator admitted stays as it is.
 
-Checks for a held post, each failing with `OK false` and the given prefix:
+Effects on the node:
 
-| Check                                                                     | Prefix          |
-| ------------------------------------------------------------------------- | --------------- |
-| Serialized event at most 16 KiB                                           | `invalid:`      |
-| `created_at` within one hour of the node's clock                          | `invalid:`      |
-| With `community.powBits` > 0: NIP-13 difficulty and committed target ≥ it | `pow:`          |
-| Fewer than 3 pending posts by this pubkey                                 | `rate-limited:` |
-| Fewer than 10 held posts from this client address in the last hour        | `rate-limited:` |
-| Fewer than 200 pending posts in all                                       | `rate-limited:` |
+- The relay accepts events from members as from graph authors. So does Blossom
+  for uploads.
+- A member who is not a graph author is replicated with the kinds of an author
+  at distance 1, has no distance, and does not extend the graph.
+- For moderators the node additionally fetches kind 30000.
 
-An event already pending is answered with `OK true`, `duplicate: …`.
+### 2.11 Admission and removal
 
-The **pending store** is `<dataDir>/pending.json`, outside the graph because the
-graph only grows and rejected submissions must be erasable. It holds pending
-posts (the full event and the time received) and pending join requests
-([2.12](#212-community-api)). An entry is erased when it is approved, when it is
-rejected, when it is older than `community.pendingDays`, when its NIP-40
-expiration has passed, and when its author is muted by the owner.
+Admission is decided once, when a comment reaches the node, and is not evaluated
+again. The graph holds a comment of a hosted discussion only if it was admitted.
+This is the node's editorial record; it is not a statement about the discussion
+elsewhere.
 
-**Approving.** When the relay stores a kind 4550 event that is signed by a
-moderator and has the community address in an `a` tag, then for each `e` tag:
+**Hosted discussions.** A well-formed comment belongs to a discussion hosted by
+the node, and has a set of trusted authors, by the first matching row:
 
-1. If a post with that id is pending, it is written to the graph, sent to
-   matching subscriptions, and erased from the pending store.
-2. Otherwise, if no event with that id is stored and `content` is a valid signed
-   community post with that id, that event is written to the graph.
+| Root                                                                              | Trusted authors           | Lane for others          |
+| --------------------------------------------------------------------------------- | ------------------------- | ------------------------ |
+| The community address                                                             | Members                   | `community.visitorPosts` |
+| A page URL whose origin is the own origin or in `discussions.origins`             | Graph authors and members | `discussions.visitors`   |
+| An event or address that is stored and whose author is a graph author or a member | Graph authors and members | `discussions.visitors`   |
 
-When roles are recomputed, pending join requests of pubkeys that are now members
-are erased.
+Any other comment is not hosted and is treated as events are today: accepted
+from graph authors and members, refused from others.
 
-The NIP-11 document lists NIP-13 when `community.powBits` > 0, and NIP-72.
+**Deciding.** For a hosted comment that is not stored yet, from the relay or
+from replication alike:
 
-### 2.12 Community API
+1. The author is on the owner's mute list: refused.
+2. The author is trusted: admitted, that is, written to the graph.
+3. The lane is `moderated`: checked as below and held in the moderation store.
+4. Otherwise: refused.
+
+Over the relay, admitted is `OK true`; held is
+`["OK", <id>, true, "pending: held for moderation"]` (`pending:` is a prefix of
+this node, not of NIP-01); refused is `OK false` with `blocked:`. A held comment
+is not sent to subscriptions. In replication, refused comments are dropped
+silently and the per-address check does not apply.
+
+Checks before holding, each failing with `OK false` and the given prefix:
+
+| Check                                                                       | Prefix          |
+| --------------------------------------------------------------------------- | --------------- |
+| Serialized event at most 16 KiB                                             | `invalid:`      |
+| `created_at` within one hour of the node's clock (relay only)               | `invalid:`      |
+| With `discussions.powBits` > 0: NIP-13 difficulty and committed target ≥ it | `pow:`          |
+| Fewer than 3 held comments by this pubkey                                   | `rate-limited:` |
+| Fewer than 10 held comments from this client address in the last hour       | `rate-limited:` |
+| Fewer than 500 held comments in all                                         | `rate-limited:` |
+
+A comment already held is answered with `OK true`, `duplicate: …`.
+
+**The moderation store** is `<dataDir>/moderation.json`, outside the graph
+because the graph only grows and rejected submissions must be erasable. It holds
+held comments (the full event and the time received) and join requests
+([2.15](#215-api)). An entry is erased when it is admitted, when it is rejected,
+when it is older than `discussions.pendingDays`, when its NIP-40 expiration has
+passed, and when its author is muted by the owner.
+
+**Acts of a moderator**, through the API of [2.15](#215-api):
+
+- _Admit_ a comment, given as the full event. If it is held, it is written to
+  the graph, sent to matching subscriptions and erased from the moderation
+  store. If it is not held and not stored, it is written to the graph provided
+  it is a validly signed, well-formed comment of a hosted discussion. This is
+  how a comment seen on another relay becomes part of the site.
+- _Reject_ a held comment: it is erased.
+- _Remove_ a stored comment of a hosted discussion: the store adds
+  `<comment> nostr:removedAt <unix time>`. A removed comment stays in the graph,
+  as a deleted one does; the relay never serves it and the elements never show
+  it. Removal cannot be undone in this version.
+
+`nostr:removedAt` on an event is added to the vocabulary
+([DATA-MODEL.md](DATA-MODEL.md#bookkeeping-added-by-the-store)); queries exclude
+it with `MINUS { ?e nostr:removedAt ?removed }`.
+
+Comments stored before this specification is implemented count as admitted. The
+NIP-11 document lists NIP-13 when `discussions.powBits` > 0, and NIP-73.
+
+### 2.12 Relays of a discussion element
+
+A discussion element reads and writes two groups of relays.
+
+**Home relays** are chosen by the page:
+
+- The element's `relays` attribute (relay URLs separated by spaces), else the
+  content of `<meta name="ss-relays">`.
+- Else, on-site only, the relay of the node.
+- Else there are none. An off-site page has no default relay; in particular the
+  node the library came from, or a node named with `ss-node`, is not one unless
+  it is listed.
+
+**Viewer relays** are chosen by the viewer and kept in the browser, in
+`localStorage` under `ss-relays`, per origin:
+
+```ts
+interface ViewerRelays {
+  home: boolean; // publish to the home relays as well; default true
+  nip65: boolean; // take relays from the viewer's kind 10002 list
+  read: string[]; // relay URLs added by hand
+  write: string[];
+}
+```
+
+- The default is `{ home: true, nip65: false, read: [], write: [] }`. The
+  library MUST NOT contact a relay that is neither a home relay nor a viewer
+  relay.
+- With `nip65`, the library reads the viewer's current kind 10002 event from the
+  home relays and from the relays added by hand. `r` tags without a marker or
+  marked `read` are read relays; those without a marker or marked `write` are
+  write relays.
+- The effective lists are the union of both sources, normalized as relay IRIs
+  are ([DATA-MODEL.md](DATA-MODEL.md#iris)), without the home relays, and cut to
+  the first 8 read and 8 write relays. Only `wss:` URLs are used, and `ws:` when
+  the page itself is not served over HTTPS.
+- An element with `viewer-relays="off"` ignores the viewer relays for reading.
+
+With neither a home relay nor a viewer relay to read, a discussion element is in
+state `no-relays`.
+
+|                     | Home relays                                                  | Viewer relays                 |
+| ------------------- | ------------------------------------------------------------ | ----------------------------- |
+| Chosen by           | The page                                                     | The viewer                    |
+| Accept              | By their rules; a node by [2.11](#211-admission-and-removal) | By their rules                |
+| Read by default     | Always                                                       | Only once the viewer adds one |
+| Held for moderation | On a node, yes                                               | Not known to the page         |
+
+#### `<ss-relays>`
+
+The viewer's settings. One item per relay, home relays included, with fields
+`url`, `group` (`home`, `manual` or `nip65`), `read` and `write` (`true` or
+absent) and `state` (`connected`, `connecting`, `failed`). Parts: `url` (an
+input), `add`, `nip65` and `home` (checkboxes), and inside an item `remove`,
+`read` and `write` (checkboxes; fixed except for `manual` entries). It is usable
+without a viewer, except for the `nip65` part. A change takes effect in all
+elements of the page at once and dispatches `ss-relays` on `document` with
+`detail: ViewerRelays`.
+
+### 2.13 Reading a discussion
+
+#### `<ss-comments>`
+
+| Attribute       | Values                                                             | Default  |
+| --------------- | ------------------------------------------------------------------ | -------- |
+| `root`          | `page`, a URL, `community`, or a `note1…`, `nevent1…` or `naddr1…` | `page`   |
+| `limit`         | Page size per relay, 1 to 200                                      | `50`     |
+| `order`         | `newest`, `oldest`: the order of top-level comments                | `newest` |
+| `live`          | Boolean: stay subscribed and insert comments as they arrive        | off      |
+| `relays`        | Home relays ([2.12](#212-relays-of-a-discussion-element))          |          |
+| `viewer-relays` | `on`, `off`                                                        | `on`     |
+
+`root="community"` needs a node; `root` naming an event needs a relay hint in
+the `nevent1…` or `naddr1…`, or a node, to learn the root's kind and author.
+
+**The request.** The whole discussion is one filter, because every comment
+carries the root: `{"kinds":[1111],"#I":["<url>"]}`, `"#E":["<id>"]` or
+`"#A":["<address>"]`, with `limit`. It is sent to every home relay and every
+viewer read relay.
+
+**Each event received** is handled the same way whatever relay sent it:
+
+1. The id and the signature MUST be verified; the event is dropped if either
+   fails, if it is larger than 64 KiB, or if it is not a well-formed comment
+   with the requested root.
+2. It is merged with the others by event id.
+3. `source` is `home` if a home relay delivered it, else `external`. `relays`
+   lists the relays that delivered it.
+
+**Pages.** Each relay has its own cursor, the lowest `created_at` it has
+delivered. The next page asks each relay that is not exhausted for the same
+filter with `until` set to its cursor (to the cursor minus one if the last page
+consisted of one timestamp only). A relay is exhausted when it delivers fewer
+events than `limit` before `EOSE`. A relay that sends no `EOSE` within 5 seconds
+has failed for that page: it is not exhausted and is asked again with the next
+page. The `more` part is hidden when every relay is exhausted. An element holds
+at most 2000 items.
+
+**Parents.** A reply whose parent is not among the items is completed by asking
+the relays for `{"ids":[…]}`, in batches of at most 100 ids, for at most 3
+rounds per page. A reply whose parent is still missing is shown as a top-level
+item with the field `orphan` = `true`.
+
+**Deletions.** After each page the library asks every relay it read for
+`{"kinds":[5],"#e":[…]}` with the ids of the new items, in batches of at most
+100. A deletion counts only if it is verified and signed by the author of the
+event it names; that item is removed. With `live`, the same filter with `since`
+set to now stays subscribed for the newest 500 items.
+
+**Profiles.** Authors' kind 0 events are requested as
+`{"kinds":[0],"authors":[…]}`, in batches of at most 100, from the home relays
+and then the viewer relays. The newest per author is used.
+
+**Hiding.** An item is not shown if its author is on the viewer's own mute list
+(kind 10000), when the library has that list. The mute list of a node's owner is
+applied by that node's relay, not by the library.
+
+**Items** are event items ([2.6](#26-event-fields)) with these fields added:
+
+| Field         | Value                                                                |
+| ------------- | -------------------------------------------------------------------- |
+| `source`      | `home` or `external`                                                 |
+| `relays`      | The relays that delivered or accepted the event, separated by spaces |
+| `parent`      | Id of the parent comment; absent for top-level comments              |
+| `depth`       | 0 for top-level comments, the parent's depth plus 1 otherwise        |
+| `orphan`      | `true` for a reply shown without its parent                          |
+| `reply-count` | The number of loaded replies below the item                          |
+| `status`      | For the viewer's own comments: the status of [2.14](#214-publishing) |
+
+Top-level comments are ordered by `order`; replies follow their parent, oldest
+first. In the default markup an item carries `data-ss-source` and
+`data-ss-depth`; with a template, every top-level element of the clone gets
+them. Inside an item, an element with `data-ss-action="reply"` dispatches
+`ss-reply` on `document` with `detail: { event }`.
+
+Because a node's relay serves only what the node admitted and has not removed, a
+page whose only relay is a node shows the moderated view without any rule in the
+library. With other relays, a viewer can see comments the node did not admit,
+and the replies to them.
+
+**Isolation.** The library MUST NOT send an event it received from one relay to
+another relay or to a node's API. An external comment enters a node's graph in
+two ways only: its author publishes it there and it is admitted, or a moderator
+admits it ([2.11](#211-admission-and-removal)).
+
+### 2.14 Publishing
+
+#### `<ss-compose>`
+
+| Attribute     | Meaning                                                           |
+| ------------- | ----------------------------------------------------------------- |
+| `root`        | As for `<ss-comments>`: the event is a comment of that discussion |
+| `reply-to`    | A `note1…` or `nevent1…`: the event is a reply to it              |
+| `relays`      | Home relays ([2.12](#212-relays-of-a-discussion-element))         |
+| `placeholder` | Placeholder of the text part                                      |
+
+Without `root` the element publishes a kind 1 note (a NIP-10 reply with
+`reply-to`). With `root` it publishes a comment; an `ss-reply` event for a
+comment of the same root sets its reply target, shown in the part `replying-to`
+and cleared by the part `cancel`.
+
+Parts: `text` (a `<textarea>`), `submit`, `status` (receives a message),
+`sign-in` (shown instead of the form without a viewer), `replying-to`, `cancel`,
+`retry`.
+
+**Targets.** The event is signed once. The targets are the home relays, unless
+the viewer has set `home` to false, and the viewer write relays. Without a
+target the element is in state `no-relays` with the form disabled. With a node
+whose `discussions.powBits` is greater than 0 among the home relays, the event
+is mined to that difficulty before it is signed. Relay hints in the tags name
+the first home relay, else the first viewer write relay.
+
+**Outcomes.** Each target has one outcome at a time:
+
+| Outcome       | When                                                           |
+| ------------- | -------------------------------------------------------------- |
+| `sending`     | Sent, no answer yet                                            |
+| `accepted`    | `OK true`                                                      |
+| `pending`     | `OK true` with a message starting with `pending:`              |
+| `refused`     | `OK false`; the relay's message is kept                        |
+| `timeout`     | No `OK` within 10 seconds of sending                           |
+| `unreachable` | The connection could not be opened or closed before the answer |
+
+An answer that arrives after `timeout` replaces it. Every change of an outcome
+dispatches `ss-relay` with `detail: { event, url, home, outcome, message }`.
+When no target is `sending` any more, and at the latest 10 seconds after
+signing, the element dispatches `ss-publish` once with
+`detail: { event, status, outcomes }`.
+
+**Status** of the event as a whole, the first that applies:
+
+| Status      | When                                                           |
+| ----------- | -------------------------------------------------------------- |
+| `published` | A home relay accepted it                                       |
+| `pending`   | A home relay holds it                                          |
+| `elsewhere` | No home relay accepted or holds it, a viewer relay accepted it |
+| `failed`    | No relay accepted or holds it                                  |
+
+With `failed` the element is in state `error`, the text is kept, and the part
+`retry` sends the same signed event again to the targets with outcome `timeout`
+or `unreachable`. In every other case the text is cleared.
+
+**The outbox.** The viewer's own events whose status is not `published` are kept
+in `localStorage` under `ss-outbox`, with their outcomes, at most 50 and for at
+most 30 days. `<ss-comments>` shows the entries of its root as items with their
+`status`. When a page is loaded, for each entry:
+
+- If a home relay delivers the event, the entry is removed.
+- Otherwise, for a `pending` entry whose home relay is a node, the library asks
+  `GET /api/discussions/status/<id>` ([2.15](#215-api)): `published` removes the
+  entry, `pending` keeps it, `removed` and `unknown` set the status to
+  `rejected`, which is shown until the viewer dismisses the item (an element
+  with `data-ss-action="dismiss"`).
+
+**Whether the viewer may post** is not decided by the element: it submits, and
+the relays answer. With a node, the element may show beforehand that a post will
+be held or refused, from `GET /api/status` and the viewer's role.
+
+### 2.15 API
 
 Added to the Node API. "Moderator" means NIP-98 authorization (kind 27235 in
 `Authorization: Nostr <base64>`) signed by a current moderator; "caller" means
 NIP-98 signed by anybody, the signer being the subject of the request. For
-requests with a body the `payload` tag is REQUIRED. Without a community every
-endpoint answers 404.
+requests with a body the `payload` tag is REQUIRED.
 
-| Endpoint                                  | Auth      | Answer                                                                     |
+| Endpoint                                  | Auth      | Purpose                                                                    |
 | ----------------------------------------- | --------- | -------------------------------------------------------------------------- |
-| `GET /api/community`                      | none      | `Community`                                                                |
+| `GET /api/discussions/pending`            | moderator | `{ "comments": [{ event, receivedAt }] }`                                  |
+| `GET /api/discussions/status/<event id>`  | none      | `{ "status": "published" \| "pending" \| "removed" \| "unknown" }`         |
+| `POST /api/discussions/admit`             | moderator | Body `{ "event": NostrEvent }`; `204`, or `422` if it cannot be admitted   |
+| `POST /api/discussions/reject`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not held                          |
+| `POST /api/discussions/remove`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not a stored hosted comment       |
+| `GET /api/community`                      | none      | `Community`; `404` without a community                                     |
 | `GET /api/community/role/<pubkey hex>`    | none      | `{ "role": "owner" \| "moderator" \| "member" \| "pending" \| "visitor" }` |
 | `POST /api/community/requests`            | caller    | Body `{ "message": string }`, at most 500 characters                       |
-| `GET /api/community/pending`              | moderator | `Pending`                                                                  |
+| `GET /api/community/requests`             | moderator | `{ "requests": [{ pubkey, message, receivedAt }] }`                        |
 | `DELETE /api/community/requests/<pubkey>` | moderator | `204`; rejects a join request                                              |
-| `DELETE /api/community/posts/<event id>`  | moderator | `204`; rejects a pending post                                              |
 
 ```ts
 interface Community {
@@ -701,12 +973,6 @@ interface Community {
   name: string; // the definition's name tag, else id
   joinRequests: "off" | "moderated";
   visitorPosts: "off" | "moderated";
-  powBits: number;
-}
-
-interface Pending {
-  posts: { event: NostrEvent; receivedAt: number }[];
-  requests: { pubkey: string; message: string; receivedAt: number }[];
 }
 ```
 
@@ -720,27 +986,46 @@ interface Pending {
 | `429`  | error, `Retry-After`      | More than 5 requests from this client address in the last hour, or 200 pending requests in all |
 
 `role` is `pending` for a visitor with a pending join request. A join request is
-not a Nostr event: NIP-43 defines one, but its events carry the protected tag of
-NIP-70, which needs relay authentication (NIP-42), and its lists are signed by a
-key of the relay; the node has neither.
+accepted by a moderator adding the pubkey to their member set; when roles are
+recomputed, requests of pubkeys that are now members are erased.
 
-### 2.13 Community elements
+A join request is not a Nostr event. NIP-43 defines one, but its events carry
+the protected tag of NIP-70, which a relay may accept only after authenticating
+the client (NIP-42), and its lists are signed by a key of the relay; the node
+has neither.
 
-#### `<ss-feed authors="community">`
+### 2.16 Moderation and community elements
 
-- `scope="addressed"`: the visible top-level community posts.
-- `scope="members"`: the top-level kind 1 notes of the members.
+Both need a node and render nothing without one.
 
-In both scopes the viewer's own pending posts are included, with the field
-`status` = `pending`, taken from the `ss-publish` events of this page load.
+#### `<ss-moderation>`
 
-#### `<ss-compose community>`
+Renders nothing unless the viewer is a moderator. Items come from
+`GET /api/discussions/pending` and `GET /api/community/requests`, read again
+every 60 seconds and after each action. Two item templates, chosen by
+`data-ss-for`:
 
-Publishes a community post; with `reply-to`, a reply. The viewer may post when
-they are a member, or when `visitorPosts` is `moderated`, or when they have a
-write relay of their own ([2.15](#215-relays-of-the-viewer)). Otherwise the
-state is `closed`. An `OK true` whose message starts with `pending:` gives the
-status `pending`.
+- `<template data-ss-for="comment">`: an event item of the held comment, with
+  the field `root` (the page URL, the community's name, or the `ref` of the root
+  event).
+- `<template data-ss-for="request">`: the profile fields of the requester, plus
+  `message`, `received` and `received-iso`.
+
+Inside an item, an element with `data-ss-action` acts on it when activated:
+
+| Item    | `admit`                                                                                                                                                        | `reject`                                  |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| comment | `POST /api/discussions/admit`                                                                                                                                  | `POST /api/discussions/reject`            |
+| request | Sign and publish the viewer's member set with the pubkey added; if the viewer has none, create it with `d` = `community.id` and `title` = the community's name | `DELETE /api/community/requests/<pubkey>` |
+
+Before publishing a member set the element MUST read the viewer's current one
+from the node and keep all its tags.
+
+For moderators, items of `<ss-comments>` accept two more actions:
+`data-ss-action="remove"` on a `home` item of a node
+(`POST /api/discussions/remove`) and `data-ss-action="admit"` on an `external`
+item (`POST /api/discussions/admit` with the event). Elements carrying these
+actions are removed from the item for everybody else.
 
 #### `<ss-join>`
 
@@ -756,45 +1041,71 @@ Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`. States:
 
 `submit` sends `POST /api/community/requests`.
 
-#### `<ss-moderation>`
-
-Renders nothing unless the viewer is a moderator. Items come from
-`GET /api/community/pending`, read again every 60 seconds and after each action.
-Two item templates, chosen by `data-ss-for`:
-
-- `<template data-ss-for="post">`: an event item of the pending post.
-- `<template data-ss-for="request">`: the profile fields of the requester, plus
-  `message`, `received` and `received-iso`.
-
-Inside an item, an element with `data-ss-action="approve"` or `"reject"` acts on
-it when activated:
-
-| Item    | Approve                                                                                                                                                        | Reject                                    |
-| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| post    | Sign and publish the kind 4550 approval of [2.10](#210-community-events)                                                                                       | `DELETE /api/community/posts/<id>`        |
-| request | Sign and publish the viewer's member set with the pubkey added; if the viewer has none, create it with `d` = `community.id` and `title` = the community's name | `DELETE /api/community/requests/<pubkey>` |
-
-Before publishing a member set the element MUST read the viewer's current one
-from the node and keep all its tags.
-
-#### `<ss-members>`
-
-One item per member, with the profile fields and `role` (`owner`, `moderator` or
-`member`); moderators first, then by name. Attribute `role` restricts the list.
-
 #### In the web client
 
-The settings page gains a community section for the owner: it sets the
-`community.*` settings and signs the community definition (identifier, name,
-description, image, moderators). A profile page shows moderators a control that
-adds the person to, or removes them from, the viewer's member set, under the
-rule on keeping tags above.
+The settings page gains sections for the owner: discussions (origins, visitor
+comments, proof of work) and community (the `community.*` settings and the
+community definition: identifier, name, description, image, moderators). A
+profile page shows moderators a control that adds the person to, or removes them
+from, the viewer's member set, under the rule on keeping tags above.
 
-### 2.14 Reading the community with SPARQL
+### 2.17 Security
 
-No vocabulary is added; the generic mapping of [DATA-MODEL.md](DATA-MODEL.md)
-covers these kinds. The members listed by member sets (moderators are implied
-members and are not returned unless listed):
+**The shared origin.** A browser gives every script of an origin the same
+storage. The session of the library, including a secret key in `local` mode and
+the connection key of a signer app, is readable by every script on that origin.
+On-site, that is the site's own scripts and any script the site includes from
+elsewhere. Therefore:
+
+- With `site.dir`, the node sends on HTML responses of the site
+  `Content-Security-Policy: script-src 'self'; object-src 'none'; base-uri 'self'`.
+  `site.csp` replaces the value; `off` removes the header. This blocks inline
+  scripts and scripts from other origins; the query of `<ss-query>` is a data
+  block and is not affected.
+- Off-site, the library MUST NOT offer the `local` identity mode and MUST NOT
+  create or store a secret key. It offers a browser extension (NIP-07), a signer
+  app (NIP-46) and read-only.
+- The sign-in dialog SHOULD present the extension and the signer app before the
+  local key, and say of the local key that the site's scripts can read it.
+- A site author SHOULD NOT include scripts from other origins on pages that load
+  the library.
+
+**Values entering the page**, all MUST:
+
+- Field values enter only through `textContent`, `setAttribute` or, for `…-html`
+  fields, through the sanitizer below.
+- `data-ss-attr-NAME` is ignored for names starting with `on` and for `style`
+  and `srcdoc`.
+- For `href`, `src`, `poster` and `action`, a value that is not a relative URL
+  or an absolute `http:` or `https:` URL removes the attribute.
+
+**The sanitizer** works by allowlist: anything not listed is removed, elements
+with their content where marked.
+
+- Elements: `a`, `p`, `br`, `hr`, `strong`, `em`, `del`, `code`, `pre`,
+  `blockquote`, `ul`, `ol`, `li`, `h1` to `h6`, `table`, `thead`, `tbody`, `tr`,
+  `th`, `td`, `span`, `img`, `video`, `audio`, `source`. Removed with their
+  content: `script`, `style`, `iframe`, `object`, `embed`, `template`, `svg`,
+  `math`, `form` and form controls.
+- Attributes: `href` on `a`; `src`, `alt`, `title`, `width`, `height` on media;
+  `controls`, `poster` on `video` and `audio`; `colspan`, `rowspan` on cells;
+  `class` with values starting with `ss-`. No others.
+- URLs: `http:` and `https:` only.
+- Every `a` gets `rel="noopener noreferrer nofollow ugc"`.
+- In items with `source` = `external`, `img`, `video`, `audio` and `source` are
+  replaced by a link to their URL, so that content no home relay accepted is not
+  loaded without an action of the viewer.
+
+**Relays.** Events from every relay are verified before use
+([2.13](#213-reading-a-discussion)). Connecting to a relay shows it the viewer's
+address; the library connects only to relays the page or the viewer named
+([2.12](#212-relays-of-a-discussion-element)).
+
+### 2.18 Reading with SPARQL
+
+The generic mapping of [DATA-MODEL.md](DATA-MODEL.md) covers the kinds used
+here. The members listed by member sets (moderators are members without being
+listed):
 
 ```sparql
 PREFIX nostr: <nostr:ontology:>
@@ -807,7 +1118,8 @@ SELECT DISTINCT ?member WHERE {
 ```
 
 This returns the sets of every author; restrict `nostr:author` to the
-moderators. The top-level community posts, newest first:
+moderators. The top-level posts of the community the node admitted, newest
+first:
 
 ```sparql
 PREFIX nostr: <nostr:ontology:>
@@ -817,130 +1129,24 @@ SELECT ?post ?author ?content ?created WHERE {
         nostr:createdAt ?created .
   MINUS { ?post nostr:replyTo ?parent }
   MINUS { ?post nostr:deletedBy ?deletion }
+  MINUS { ?post nostr:removedAt ?removed }
 }
 ORDER BY DESC(?created) LIMIT 20
 ```
 
-Visibility ([2.10](#210-community-events)) is not part of this query: join it
-with the members, or with kind 4550 events through `nostr:references`.
+The comments on a page are found through the tag index:
+`?comment tag:I "https://your.host/beans/"`.
 
-### 2.15 Relays of the viewer
-
-The site hosts a moderated view of a discussion; it does not own the discussion.
-Admission to the node's relay and moderation ([2.9](#29-community-roles) to
-[2.11](#211-the-relay-and-the-pending-store)) decide what the node stores and
-what every visitor sees by default. They do not decide who may publish an event
-about the same subject elsewhere, or what a visitor chooses to read. Nothing in
-this section changes the node: it is behaviour of the library in one browser.
-
-**The two kinds of relay.**
-
-|                     | Site relay                   | Viewer relays                 |
-| ------------------- | ---------------------------- | ----------------------------- |
-| Chosen by           | The site: the node's relay   | The viewer                    |
-| Accepts             | By the rules of 2.9 and 2.11 | By each relay's own rules     |
-| Read by default     | Always                       | Only once the viewer adds one |
-| Held for moderation | Yes                          | Not known to the site         |
-| Stored in           | The node's graph             | That relay                    |
-
-**Configuration.** The viewer's relays are kept in the browser, in
-`localStorage` under `ss-relays`, per origin, as:
-
-```ts
-interface ViewerRelays {
-  nip65: boolean; // take the relays from the viewer's kind 10002 list
-  read: string[]; // relay URLs added by hand
-  write: string[];
-}
-```
-
-- The default is `{ nip65: false, read: [], write: [] }`: no viewer relays. The
-  library MUST NOT contact any relay but the site relay until the viewer has
-  changed this.
-- With `nip65`, the library reads the viewer's current kind 10002 event from the
-  site relay and from the relays added by hand. `r` tags without a marker or
-  marked `read` are read relays; those without a marker or marked `write` are
-  write relays.
-- The effective lists are the union of both sources, normalized as relay IRIs
-  are ([DATA-MODEL.md](DATA-MODEL.md#iris)), without the site relay, and cut to
-  the first 8 read and 8 write relays. Only `wss:` URLs are used, and `ws:` when
-  the page itself is not served over HTTPS.
-
-**Discussion elements** are `<ss-feed authors="community" scope="addressed">`,
-`<ss-event thread>` and `<ss-compose>`. A feed or thread with `relays="site"`
-ignores the viewer relays. Other elements never use them.
-
-**Reading.** A discussion element shows what the node serves, as specified
-above, and additionally subscribes on each viewer read relay with:
-
-| Element                     | Filter                                                       |
-| --------------------------- | ------------------------------------------------------------ |
-| Community feed              | `{"kinds":[1111],"#A":["<community address>"]}`              |
-| Thread of a kind 1111 event | `{"kinds":[1111],"#e":["<id>"]}`, repeated for replies found |
-| Thread of a kind 1 event    | `{"kinds":[1],"#e":["<id>"]}`                                |
-
-with the element's `limit`. For each event received from a viewer relay the
-library:
-
-1. MUST verify the id and the signature and drop the event if either fails.
-2. MUST drop it unless it has the form the element shows (for the community
-   feed: a top-level community post).
-3. Drops it if a kind 5 event by the same author, received from any relay, names
-   it, or if its author is on the viewer's own mute list (kind 10000), when the
-   library has that list.
-4. Merges it with the other items by event id. An event the node serves has
-   `source` = `site`, whatever else delivered it; any other has `source` =
-   `external`. `relays` lists the viewer relays that delivered it.
-
-Items keep the element's order (by `created_at`). In the default markup an event
-item carries `data-ss-source="site"` or `"external"`; with a template, every
-top-level element of the clone gets that attribute. The owner's mute list and
-the visibility rule of [2.10](#210-community-events) apply to `site` items only:
-a viewer can therefore see a post the site has not approved, and the replies to
-it.
-
-**Publishing.** `<ss-compose>` signs one event and sends that same event to the
-site relay and to every viewer write relay at the same time. The outcomes are
-independent:
-
-- `ss-publish` is dispatched once the site relay has answered or five seconds
-  have passed, with `detail: { event, status, relays: [{ url, ok, message }] }`.
-  `status` is the site relay's outcome: `published`, `pending`, or `refused` (an
-  `OK false` or no answer). `relays` has one entry per viewer write relay that
-  has answered. A later answer dispatches `ss-relay` with
-  `detail: { event, url, ok, message }`.
-- The element is in state `error` only when no relay at all accepted the event.
-  A `refused` on the site relay with an acceptance elsewhere is state `ready`,
-  with the outcome in the `status` part.
-- `<ss-compose community>` is `closed` only when the viewer may not post on the
-  site and has no write relay.
-- With `community.powBits` > 0 the event is mined before it is signed, so the
-  same event is valid for the site.
-- Relay hints in the event's tags name the site relay.
-
-**Isolation.** The library MUST NOT send an event it received from a viewer
-relay to the site relay or to the node's API. An external event enters the
-node's graph in two ways only: its author publishes it to the site relay and
-passes admission, or a moderator approves it (rule 2 of "Approving" in
-[2.11](#211-the-relay-and-the-pending-store)), which is an editorial act with a
-signature. External content is rendered under the security rules of
-[2.5](#25-templates-and-fields).
-
-#### `<ss-relays>`
-
-The viewer's settings for this section. One item per relay, fields `url`, `read`
-and `write` (`true` or absent), `from` (`manual` or `nip65`) and `state`
-(`connected`, `connecting`, `failed`). Parts: `url` (an input), `add`, `nip65`
-(a checkbox), and inside an item `remove`, `read` and `write` (checkboxes; fixed
-for `nip65` entries). It is usable without a viewer, except for the `nip65`
-part. A change takes effect in all elements of the page at once and dispatches
-`ss-relays` on `document` with `detail: ViewerRelays`.
-
-### 2.16 Not specified here
+### 2.19 Not specified here
 
 - Rendering the elements on the server, for readers without JavaScript and for
   link previews. The tags are designed so that a later version can expand them
   in the node without changing a page.
+- Undoing the removal of a comment, and removing all comments of one author at
+  once.
+- Reading kind 1 threads (NIP-10) from viewer relays: `<ss-event thread>` shows
+  what the node holds.
+- Reactions on comments.
 - Serving nsites of other authors from the node (a NIP-5A gateway).
 - Wiki pages (NIP-54).
 - Several communities on one node.
