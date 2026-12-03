@@ -6,6 +6,7 @@ import { createEventStore } from "../../../src/store/event_store.ts";
 import { config, identities, sign } from "../../../src/store/test_util.ts";
 import { MemoryTripleStore } from "../../../src/testing/mod.ts";
 import {
+  IdentityChangedError,
   missingSeenRelays,
   nextCreatedAt,
   normalizeRelayUrl,
@@ -302,4 +303,24 @@ Deno.test("relay list: seen relays count only events that still exist", async ()
   } finally {
     await store.close();
   }
+});
+
+Deno.test("relay list save: nothing is published for an identity that changed", async () => {
+  const base = listEvent("old", 100, [["r", "wss://nos.lol/"]]);
+  const node = fakeNode(ME, base);
+  let signedIn: string | undefined = ME;
+  const deps: SaveRelayListDeps = {
+    ...node.deps,
+    pubkey: () => signedIn,
+    load: async (pubkey) => {
+      const current = await node.deps.load(pubkey);
+      signedIn = "b".repeat(64); // signed out and in as somebody else
+      return current;
+    },
+  };
+  await assertRejects(
+    () => saveRelayList(parseRelayList(base), base, deps),
+    IdentityChangedError,
+  );
+  assertEquals(node.published, []);
 });

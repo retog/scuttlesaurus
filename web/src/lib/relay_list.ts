@@ -186,6 +186,19 @@ export class RelayListChangedError extends Error {
   }
 }
 
+/**
+ * Thrown by {@link saveRelayList} when the signed-in identity changed while
+ * the save was under way: the list is not published for somebody else.
+ */
+export class IdentityChangedError extends Error {
+  constructor() {
+    super(
+      "You signed in as somebody else while the relay list was being saved, so it was not published.",
+    );
+    this.name = "IdentityChangedError";
+  }
+}
+
 /** Name of the lock that serializes relay list saves (Web Locks API). */
 export const RELAY_LIST_LOCK = "scuttlesaurus.relayList";
 
@@ -259,6 +272,10 @@ export function saveRelayList(
     if ((current?.id ?? null) !== (base?.id ?? null)) {
       throw new RelayListChangedError();
     }
+    // The session may have changed while this waited for the lock or the
+    // node. `publish` signs as the session at the time of the call, so check
+    // it right before, with no `await` in between.
+    if (deps.pubkey() !== me) throw new IdentityChangedError();
     return await deps.publish({
       kind: RELAY_LIST_KIND,
       created_at: nextCreatedAt(current ?? base),
