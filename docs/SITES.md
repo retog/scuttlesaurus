@@ -1,6 +1,6 @@
 # Websites, discussions and community sites
 
-**Status: proposal, version 0.3. Nothing described here is implemented yet.**
+**Status: proposal, version 0.4. Nothing described here is implemented yet.**
 This document is the plan to build from and the manual to read afterwards.
 
 A Scuttlesaurus node can serve a website of your own next to its relay. You
@@ -184,7 +184,13 @@ the settings:
 
 Add `<ss-moderation></ss-moderation>` to any page: it shows you what is waiting,
 with buttons to admit and to reject, and shows everybody else nothing. A comment
-that was admitted stays until a moderator removes it.
+that was admitted stays until a moderator removes it, and a removed one can be
+restored.
+
+A comment that is waiting is kept apart from the node's graph and disappears
+completely when it is rejected. Who admitted, rejected, removed or restored what
+is written to a log that only you and your moderators can read, that is never
+published, and that you can erase.
 
 ### 8. Add a community
 
@@ -280,7 +286,7 @@ also want feeds and profiles from your node on that page, name the node:
 - **Comment**: a kind 1111 event (NIP-22). **Discussion**: the comments that
   share a root ([2.9](#29-discussions)).
 - **Own origin**: the origin of `publicUrl`, else of the request at hand.
-- **Community address**: `34550:<owner hex>:<community.id>`.
+- **Community address**: `30000:<owner hex>:<community.id>`.
 - **Moderator**, **member**, **visitor**: defined in [2.10](#210-roles).
 
 ### 2.2 Configuration
@@ -299,7 +305,8 @@ settings are set by the environment only.
 | `DISCUSSION_VISITORS`     | `discussions.visitors`    | `off`                     | `off`, `moderated`                               |
 | `DISCUSSION_POW_BITS`     | `discussions.powBits`     | `0`                       | 0 to 32                                          |
 | `DISCUSSION_PENDING_DAYS` | `discussions.pendingDays` | `14`                      | 1 to 90                                          |
-| `COMMUNITY`               | `community.id`            | none                      | `^[a-z0-9-]{1,32}$`                              |
+| `DISCUSSION_LOG_DAYS`     | `discussions.logDays`     | `365`                     | 0 to 3650; 0 keeps no log                        |
+| `COMMUNITY`               | `community.id`            | none                      | `^[a-z0-9-]{1,32}$`, not ending in `-moderators` |
 | `COMMUNITY_JOIN_REQUESTS` | `community.joinRequests`  | `off`                     | `off`, `moderated`                               |
 | `COMMUNITY_VISITOR_POSTS` | `community.visitorPosts`  | `off`                     | `off`, `moderated`                               |
 
@@ -562,7 +569,7 @@ is defined.
 | Page      | `["I", "<page URL>"]`, `["K", "web"]`                                             | `["i", "<page URL>"]`, `["k", "web"]` |
 | Event     | `["E", "<id>", "<relay>", "<author>"]`, `["K", "<kind>"]`, `["P", "<author>"]`    | the same in lower case                |
 | Address   | `["A", "<kind>:<pubkey>:<d>", "<relay>"]`, `["K", "<kind>"]`, `["P", "<pubkey>"]` | the same in lower case                |
-| Community | An address root with the community address and `K` = `34550`                      | the same in lower case                |
+| Community | An address root with the community address and `K` = `30000`                      | the same in lower case                |
 
 A reply has the root tags and its parent in lower case:
 
@@ -581,12 +588,12 @@ A top-level post in a community, complete:
 {
   "kind": 1111,
   "tags": [
-    ["A", "34550:<owner hex>:garden", "wss://your.host/"],
-    ["a", "34550:<owner hex>:garden", "wss://your.host/"],
+    ["A", "30000:<owner hex>:garden", "wss://your.host/"],
+    ["a", "30000:<owner hex>:garden", "wss://your.host/"],
     ["P", "<owner hex>"],
     ["p", "<owner hex>"],
-    ["K", "34550"],
-    ["k", "34550"]
+    ["K", "30000"],
+    ["k", "30000"]
   ],
   "content": "The first runner beans are up."
 }
@@ -600,33 +607,39 @@ string. It is then normalized: scheme and host in lower case, a default port
 removed, the fragment removed, an empty path written as `/`. Nothing else is
 changed: a trailing slash and the case of the path are significant.
 
-**The community definition.** Kind 34550 (NIP-72), signed by the owner, `d` =
-`community.id`:
+**The community** is defined by two NIP-51 follow sets (kind 30000) signed by
+the owner. The first, with `d` = `community.id`, names the community and is the
+owner's member set; its address is the community address:
 
 ```json
 {
-  "kind": 34550,
+  "kind": 30000,
   "tags": [
     ["d", "garden"],
-    ["name", "Mara's garden"],
+    ["title", "Mara's garden"],
     ["description", "Beans, bees and compost."],
     ["image", "https://your.host/<sha256>.png"],
-    ["p", "<moderator pubkey hex>", "", "moderator"]
+    ["p", "<member pubkey hex>"]
   ],
   "content": ""
 }
 ```
 
-NIP-72 is marked `unrecommended` in favour of NIP-29. Only its definition event
-and its form of a post are used here, because they keep posts ordinary events
-that any relay can carry, where NIP-29 needs a relay that signs and enforces
-group state. Its approval event (kind 4550) is not used: admission is the node's
-own record ([2.11](#211-admission-and-removal)).
+The second, with `d` = `<community.id>-moderators`, lists the moderators in `p`
+tags. Either may be missing: the community then has the identifier as its name,
+and the owner as its only moderator. The community address identifies the
+discussion whether or not the first set exists.
+
+NIP-72 (kind 34550 communities and kind 4550 approvals) is not used: it is
+marked `unrecommended` in favour of NIP-29, which needs a relay that signs and
+enforces group state. Admission is the node's own record
+([2.11](#211-admission-and-removal)).
 
 ### 2.10 Roles
 
-- The **moderators** are the owner and, with a community, every pubkey in a `p`
-  tag marked `moderator` of the current community definition.
+- The **moderators** are the owner and, with a community, every valid pubkey in
+  a `p` tag of the owner's current kind 30000 set with `d` =
+  `<community.id>-moderators`.
 - A **member set** is a current (not superseded, not deleted) kind 30000 event
   (NIP-51 follow set) whose author is a moderator and whose `d` tag equals
   `community.id`.
@@ -639,7 +652,7 @@ A moderator adds a member by publishing a new version of their own member set
 with one more `p` tag, and removes one by publishing a version without it. A
 pubkey is a member as long as any member set lists it.
 
-Roles are recomputed when a community definition of the owner, a member set of a
+Roles are recomputed when the moderator set of the owner, a member set of a
 moderator, or the owner's mute list is stored, and when the configuration
 changes. **A change of roles has no effect on events already stored**: what a
 member posted and what a moderator admitted stays as it is.
@@ -712,15 +725,51 @@ passed, and when its author is muted by the owner.
   store. If it is not held and not stored, it is written to the graph provided
   it is a validly signed, well-formed comment of a hosted discussion. This is
   how a comment seen on another relay becomes part of the site.
-- _Reject_ a held comment: it is erased.
-- _Remove_ a stored comment of a hosted discussion: the store adds
-  `<comment> nostr:removedAt <unix time>`. A removed comment stays in the graph,
-  as a deleted one does; the relay never serves it and the elements never show
-  it. Removal cannot be undone in this version.
+- _Reject_ a held comment: it is erased, and nothing of it reaches the graph.
+- _Remove_ a stored comment of a hosted discussion that is not removed: the
+  store adds `<comment> nostr:removedAt <unix time>`.
+- _Restore_ a removed comment: the store adds
+  `<comment> nostr:restoredAt <unix time>`.
 
-`nostr:removedAt` on an event is added to the vocabulary
+A comment is **removed** when it has a `nostr:removedAt` value and no
+`nostr:restoredAt` value that is equal or greater. A removed comment stays in
+the graph, as a deleted one does; the relay never serves it and the elements
+never show it. Both markers are anonymous: the graph does not say who acted.
+They are added to the vocabulary
 ([DATA-MODEL.md](DATA-MODEL.md#bookkeeping-added-by-the-store)); queries exclude
-it with `MINUS { ?e nostr:removedAt ?removed }`.
+removed comments with:
+
+```sparql
+FILTER NOT EXISTS {
+  ?comment nostr:removedAt ?removed .
+  FILTER NOT EXISTS {
+    ?comment nostr:restoredAt ?restored . FILTER(?restored >= ?removed)
+  }
+}
+```
+
+**The moderation log.** The node MUST record every call of [2.15](#215-api) that
+needs a moderator and changes something (admit, reject, remove, restore,
+rejecting a join request), after it has succeeded, as:
+
+```ts
+interface LogEntry {
+  at: number; // unix seconds, the node's clock
+  action: "admit" | "reject" | "remove" | "restore" | "reject-request";
+  target: string; // event id, or pubkey for "reject-request"; hex
+  moderator: string; // hex
+  authorization: NostrEvent; // the NIP-98 event of the call
+  body: string | null; // the request body, verbatim
+}
+```
+
+The authorization event is signed by the moderator and carries the URL, the
+method and the hash of the body, so an entry proves who asked for what. The log
+is part of the moderation store. The node MUST NOT write it, or anything derived
+from it, to the graph, and MUST NOT serve it over the relay or `/sparql`.
+Entries older than `discussions.logDays` are erased; with `0` none are kept. The
+owner can erase entries at any time. Accepting a join request is not a call but
+a member set, which is in the graph as every list is.
 
 Comments stored before this specification is implemented count as admitted. The
 NIP-11 document lists NIP-13 when `discussions.powBits` > 0, and NIP-73.
@@ -948,29 +997,32 @@ be held or refused, from `GET /api/status` and the viewer's role.
 Added to the Node API. "Moderator" means NIP-98 authorization (kind 27235 in
 `Authorization: Nostr <base64>`) signed by a current moderator; "caller" means
 NIP-98 signed by anybody, the signer being the subject of the request. For
-requests with a body the `payload` tag is REQUIRED.
+requests with a body the `payload` tag is REQUIRED, and the node MUST verify it.
 
-| Endpoint                                  | Auth      | Purpose                                                                    |
-| ----------------------------------------- | --------- | -------------------------------------------------------------------------- |
-| `GET /api/discussions/pending`            | moderator | `{ "comments": [{ event, receivedAt }] }`                                  |
-| `GET /api/discussions/status/<event id>`  | none      | `{ "status": "published" \| "pending" \| "removed" \| "unknown" }`         |
-| `POST /api/discussions/admit`             | moderator | Body `{ "event": NostrEvent }`; `204`, or `422` if it cannot be admitted   |
-| `POST /api/discussions/reject`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not held                          |
-| `POST /api/discussions/remove`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not a stored hosted comment       |
-| `GET /api/community`                      | none      | `Community`; `404` without a community                                     |
-| `GET /api/community/role/<pubkey hex>`    | none      | `{ "role": "owner" \| "moderator" \| "member" \| "pending" \| "visitor" }` |
-| `POST /api/community/requests`            | caller    | Body `{ "message": string }`, at most 500 characters                       |
-| `GET /api/community/requests`             | moderator | `{ "requests": [{ pubkey, message, receivedAt }] }`                        |
-| `DELETE /api/community/requests/<pubkey>` | moderator | `204`; rejects a join request                                              |
+| Endpoint                                  | Auth      | Purpose                                                                                                |
+| ----------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
+| `GET /api/discussions/pending`            | moderator | `{ "comments": [{ event, receivedAt }] }`                                                              |
+| `GET /api/discussions/status/<event id>`  | none      | `{ "status": "published" \| "pending" \| "removed" \| "unknown" }`                                     |
+| `POST /api/discussions/admit`             | moderator | Body `{ "event": NostrEvent }`; `204`, or `422` if it cannot be admitted                               |
+| `POST /api/discussions/reject`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not held                                                      |
+| `POST /api/discussions/remove`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not a stored hosted comment that is shown                     |
+| `POST /api/discussions/restore`           | moderator | Body `{ "id": hex }`; `204`, or `404` if not a removed comment                                         |
+| `GET /api/discussions/log`                | moderator | `{ "entries": LogEntry[] }`, newest first; `?before=<unix>` and `?limit=<n>` (default 50, at most 200) |
+| `DELETE /api/discussions/log`             | owner     | `204`; erases all entries, or with `?before=<unix>` the older ones                                     |
+| `GET /api/community`                      | none      | `Community`; `404` without a community                                                                 |
+| `GET /api/community/role/<pubkey hex>`    | none      | `{ "role": "owner" \| "moderator" \| "member" \| "pending" \| "visitor" }`                             |
+| `POST /api/community/requests`            | caller    | Body `{ "message": string }`, at most 500 characters                                                   |
+| `GET /api/community/requests`             | moderator | `{ "requests": [{ pubkey, message, receivedAt }] }`                                                    |
+| `DELETE /api/community/requests/<pubkey>` | moderator | `204`; rejects a join request                                                                          |
 
 ```ts
 interface Community {
   id: string;
-  address: string; // "34550:<owner hex>:<id>"
+  address: string; // "30000:<owner hex>:<id>"
   owner: string; // hex
   moderators: string[]; // hex, owner first
   members: number;
-  name: string; // the definition's name tag, else id
+  name: string; // the title tag of the owner's set, else id
   joinRequests: "off" | "moderated";
   visitorPosts: "off" | "moderated";
 }
@@ -1001,15 +1053,19 @@ Both need a node and render nothing without one.
 #### `<ss-moderation>`
 
 Renders nothing unless the viewer is a moderator. Items come from
-`GET /api/discussions/pending` and `GET /api/community/requests`, read again
-every 60 seconds and after each action. Two item templates, chosen by
-`data-ss-for`:
+`GET /api/discussions/pending`, `GET /api/community/requests` and, if the
+element has a log template, `GET /api/discussions/log`, read again every 60
+seconds and after each action. Three item templates, chosen by `data-ss-for`:
 
 - `<template data-ss-for="comment">`: an event item of the held comment, with
   the field `root` (the page URL, the community's name, or the `ref` of the root
   event).
 - `<template data-ss-for="request">`: the profile fields of the requester, plus
   `message`, `received` and `received-iso`.
+- `<template data-ss-for="log">`: a log entry, with the fields `action`,
+  `target`, `at`, `at-iso`, `moderator-name` and `moderator-npub`, and
+  `restorable` (`true` for a `remove` entry whose comment is still removed).
+  There is no default markup for the log: without this template it is not read.
 
 Inside an item, an element with `data-ss-action` acts on it when activated:
 
@@ -1020,6 +1076,9 @@ Inside an item, an element with `data-ss-action` acts on it when activated:
 
 Before publishing a member set the element MUST read the viewer's current one
 from the node and keep all its tags.
+
+In a log item, `data-ss-action="restore"` sends `POST /api/discussions/restore`
+for the entry's comment.
 
 For moderators, items of `<ss-comments>` accept two more actions:
 `data-ss-action="remove"` on a `home` item of a node
@@ -1044,10 +1103,11 @@ Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`. States:
 #### In the web client
 
 The settings page gains sections for the owner: discussions (origins, visitor
-comments, proof of work) and community (the `community.*` settings and the
-community definition: identifier, name, description, image, moderators). A
-profile page shows moderators a control that adds the person to, or removes them
-from, the viewer's member set, under the rule on keeping tags above.
+comments, proof of work, how long the log is kept, erasing the log) and
+community (the `community.*` settings and the two sets that define the
+community: identifier, name, description, image, moderators). A profile page
+shows moderators a control that adds the person to, or removes them from, the
+viewer's member set, under the rule on keeping tags above.
 
 ### 2.17 Security
 
@@ -1129,12 +1189,14 @@ SELECT ?post ?author ?content ?created WHERE {
         nostr:createdAt ?created .
   MINUS { ?post nostr:replyTo ?parent }
   MINUS { ?post nostr:deletedBy ?deletion }
-  MINUS { ?post nostr:removedAt ?removed }
+  MINUS { ?post nostr:removedAt ?removed }  # see below
 }
 ORDER BY DESC(?created) LIMIT 20
 ```
 
-The comments on a page are found through the tag index:
+The `MINUS` on `nostr:removedAt` also hides comments that were restored; use the
+filter of [2.11](#211-admission-and-removal) to include those. The comments on a
+page are found through the tag index:
 `?comment tag:I "https://your.host/beans/"`.
 
 ### 2.19 Not specified here
@@ -1142,8 +1204,9 @@ The comments on a page are found through the tag index:
 - Rendering the elements on the server, for readers without JavaScript and for
   link previews. The tags are designed so that a later version can expand them
   in the node without changing a page.
-- Undoing the removal of a comment, and removing all comments of one author at
-  once.
+- Removing all comments of one author at once.
+- Publishing moderation decisions as signed events, for moderation that others
+  can verify. The log cannot be turned into such events later.
 - Reading kind 1 threads (NIP-10) from viewer relays: `<ss-event thread>` shows
   what the node holds.
 - Reactions on comments.
