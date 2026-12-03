@@ -1,6 +1,6 @@
 /*
  * scuttlesaurus.css: a small, neutral starting point for the markup of the
- * element library (docs/SITES.md, 2.4 to 2.8). The library itself injects no
+ * element library (docs/SITES.md, 2.4 to 2.8 and 2.16). The library itself injects no
  * styles; link this file if you want it, and override what you like. It uses
  * the page's fonts and colours (currentColor), and only the documented class
  * names and attributes.
@@ -187,4 +187,28 @@
 }
 .ss-status:empty {
   display: none;
+}
+
+/* Moderation and community elements (2.16) */
+.ss-request {
+  padding: 0.75rem 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+.ss-root,
+.ss-message {
+  margin: 0.4rem 0 0;
+  overflow-wrap: anywhere;
+}
+.ss-root {
+  font-size: 0.9em;
+  opacity: 0.8;
+}
+.ss-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+[data-ss-action][data-ss-busy] {
+  opacity: 0.6;
 }
