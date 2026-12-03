@@ -1,10 +1,13 @@
 /**
  * The node API under `/api/`: status, social graph, first-run setup and the
- * owner's settings. Contract: `docs/ARCHITECTURE.md`, "Node API".
+ * owner's settings. Contract: `docs/ARCHITECTURE.md`, "Node API"; the
+ * `discussions` and `community` settings: `docs/SITES.md`, 2.2.
  * @module
  */
 import type {
+  CommunityConfig,
   ConfigPatch,
+  DiscussionsConfig,
   Node,
   ReplicationConfig,
   StoreStats,
@@ -171,6 +174,12 @@ function configDocument(context: ApiContext): unknown {
       description: config.description,
       publicUrl: config.publicUrl ?? null,
       replication: config.replication,
+      discussions: config.discussions,
+      community: {
+        id: config.community.id ?? null,
+        joinRequests: config.community.joinRequests,
+        visitorPosts: config.community.visitorPosts,
+      },
     },
     locked: [...configManager.locked].sort(),
   };
@@ -199,6 +208,26 @@ function toPatch(source: Record<string, unknown>): ConfigPatch {
     }
     // Each field is checked by the configuration when the patch is applied.
     patch.replication = replication as Partial<ReplicationConfig>;
+  }
+  const discussions = source.discussions;
+  if (discussions !== undefined) {
+    if (!isRecord(discussions)) {
+      throw new HttpError(400, "discussions must be an object");
+    }
+    patch.discussions = discussions as Partial<DiscussionsConfig>;
+  }
+  const community = source.community;
+  if (community !== undefined) {
+    if (!isRecord(community)) {
+      throw new HttpError(400, "community must be an object");
+    }
+    const { id, ...rest } = community;
+    if (id !== undefined && id !== null && typeof id !== "string") {
+      throw new HttpError(400, "community.id must be a string or null");
+    }
+    patch.community = rest as Partial<CommunityConfig>;
+    // null and "" both remove the community.
+    if (id !== undefined) patch.community.id = id ?? "";
   }
   return patch;
 }

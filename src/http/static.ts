@@ -1,6 +1,12 @@
 /**
  * The web client: files from `web/dist/`, and `index.html` for the client's
- * own routes. Contract: `docs/ARCHITECTURE.md`, "HTTP surface".
+ * own routes; and the element library with its stylesheet. Contract:
+ * `docs/ARCHITECTURE.md`, "HTTP surface", and `docs/SITES.md`, 2.3.
+ *
+ * Without a site the client is served at `/`. With a site it is served at
+ * `/app/`: the prefix is removed before a file is looked up, and the
+ * `<base href="/">` of `index.html` is rewritten to `<base href="/app/">`, so
+ * that the client's relative URLs resolve below `/app/`.
  * @module
  */
 import { serveDir, serveFile } from "@std/http/file-server";
@@ -12,6 +18,15 @@ export const DEFAULT_WEB_DIR = fromFileUrl(
   new URL("../../web/dist", import.meta.url),
 );
 
+/** The paths of the element library and its baseline stylesheet. */
+export const LIBRARY_PATHS: ReadonlySet<string> = new Set([
+  "/scuttlesaurus.js",
+  "/scuttlesaurus.css",
+]);
+
+/** The `<base>` element that `index.html` is built with. */
+const BUILT_BASE = '<base href="/">';
+
 /** The message for a node whose web client has not been built. */
 const NOT_BUILT = "The web client has not been built. Run `deno task build`.";
 
@@ -22,18 +37,28 @@ const NOT_BUILT = "The web client has not been built. Run `deno task build`.";
  * the build does not fingerprint their names.
  *
  * @param webDir The directory with the built client.
+ * @param base The path the client is served at: `/`, or `/app/` with a site.
+ *   The request's path starts with it, or equals it without the final slash.
  */
 export async function serveWebClient(
   request: Request,
   webDir: string,
+  base = "/",
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return errorResponse(404, "not found");
   }
-  const pathname = new URL(request.url).pathname;
+  const url = new URL(request.url);
+  const pathname = url.pathname.slice(base.length - 1) || "/";
 
-  if (!pathname.endsWith("/") && isSafePath(pathname)) {
-    const file = await serveDir(request, {
+  // index.html itself always goes through the rewriting below.
+  if (
+    !pathname.endsWith("/") && pathname !== "/index.html" &&
+    isSafePath(pathname)
+  ) {
+    const inner = new URL(url);
+    inner.pathname = pathname;
+    const file = await serveDir(new Request(inner, request), {
       fsRoot: webDir,
       quiet: true,
       showDirListing: false,
@@ -43,12 +68,54 @@ export async function serveWebClient(
     await file.body?.cancel();
   }
 
-  if (looksLikeFile(pathname) || !acceptsHtml(request)) {
+  if (
+    pathname !== "/index.html" &&
+    (looksLikeFile(pathname) || !acceptsHtml(request))
+  ) {
     return errorResponse(404, "not found");
   }
   const index = join(webDir, "index.html");
   if (!(await isFile(index))) return plainText(503, NOT_BUILT);
-  return noCache(await serveFile(request, index));
+  if (base === "/") return noCache(await serveFile(request, index));
+  return await rebasedIndex(request, index, base);
+}
+
+/**
+ * Serve `/scuttlesaurus.js` or `/scuttlesaurus.css` from the root of the web
+ * directory, with or without a site. A missing file is a 404.
+ */
+export async function serveLibrary(
+  request: Request,
+  webDir: string,
+): Promise<Response> {
+  const name = new URL(request.url).pathname.slice(1);
+  const path = join(webDir, name);
+  if (!(await isFile(path))) return errorResponse(404, "not found");
+  return noCache(await serveFile(request, path));
+}
+
+/**
+ * `index.html` with its `<base href="/">` replaced by `<base href="BASE">`.
+ * The body differs from the file, so it is sent whole, without validators.
+ */
+async function rebasedIndex(
+  request: Request,
+  index: string,
+  base: string,
+): Promise<Response> {
+  const html = (await Deno.readTextFile(index)).replace(
+    BUILT_BASE,
+    `<base href="${base}">`,
+  );
+  const body = new TextEncoder().encode(html);
+  return new Response(request.method === "HEAD" ? null : body, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=UTF-8",
+      "Content-Length": String(body.byteLength),
+      "Cache-Control": "no-cache",
+    },
+  });
 }
 
 /**
