@@ -207,22 +207,34 @@ export async function resolveRoot(
           author: request.author,
         };
       }
-      const relays: string[] = [];
-      const add = (url: string | undefined) => {
-        if (url && !relays.includes(url)) relays.push(url);
+      // The home relays and the node first: a hint names a relay nobody on
+      // this page chose (2.12), so it is asked only when they have no answer
+      // or there are none (2.13: a relay hint, or a node).
+      const chosen: string[] = [];
+      const add = (list: string[], url: string | undefined) => {
+        if (url && !list.includes(url)) list.push(url);
       };
-      for (const hint of request.relays) add(normalizeRelayUrl(hint));
-      for (const url of context.home) add(url);
+      for (const url of context.home) add(chosen, url);
       if (context.node) {
         const status = await nodeStatus(context.node).catch(() => undefined);
-        add(normalizeRelayUrl(relayOf(context.node, status)));
+        add(chosen, normalizeRelayUrl(relayOf(context.node, status)));
       }
-      if (relays.length === 0) {
+      const hints: string[] = [];
+      for (const hint of request.relays) {
+        const url = normalizeRelayUrl(hint);
+        if (url && !chosen.includes(url)) add(hints, url);
+      }
+      if (chosen.length === 0 && hints.length === 0) {
         throw new RootError(
           "The root event needs a relay hint (nevent1…) or a node",
         );
       }
-      const event = await context.findEvent(request.id, relays);
+      let event = chosen.length > 0
+        ? await context.findEvent(request.id, chosen)
+        : undefined;
+      if (!event && hints.length > 0) {
+        event = await context.findEvent(request.id, hints);
+      }
       if (!event) throw new RootError("The root event was not found");
       return {
         type: "event",

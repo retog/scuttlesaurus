@@ -160,7 +160,8 @@ export async function commentStatus(
     headers: { accept: "application/json" },
   });
   if (!response.ok) {
-    await response.body?.cancel();
+    // Read to the end: cancelling shows a successful call as aborted.
+    await response.arrayBuffer().catch(() => undefined);
     return "unknown";
   }
   const answer = await response.json() as { status?: CommentStatus };

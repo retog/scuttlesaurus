@@ -114,7 +114,36 @@ Deno.test("resolveRoot: event roots learn kind and author from nevent, hints or 
     },
   );
   assertEquals(root, { type: "event", id: ID, kind: 1, author: B });
-  assertEquals(asked, [["wss://hint.example/", "wss://home.example/"]]);
+  // The home relays answered, so the hint was never contacted (2.12).
+  assertEquals(asked, [["wss://home.example/"]]);
+
+  // A hint is asked only when the home relays do not have the event.
+  const second: string[][] = [];
+  const hinted = await resolveRoot(
+    toNevent(ID, { relays: ["wss://hint.example"] }),
+    {
+      ...noLookup,
+      home: ["wss://home.example/"],
+      findEvent: (id, relays) => {
+        second.push([...relays]);
+        return Promise.resolve(
+          relays.includes("wss://hint.example/")
+            ? {
+              id,
+              pubkey: B,
+              kind: 1,
+              created_at: 1,
+              tags: [],
+              content: "",
+              sig: "",
+            }
+            : undefined,
+        );
+      },
+    },
+  );
+  assertEquals(hinted, { type: "event", id: ID, kind: 1, author: B });
+  assertEquals(second, [["wss://home.example/"], ["wss://hint.example/"]]);
   await assertRejects(() => resolveRoot(toNote(ID), noLookup), RootError);
   await assertRejects(() => resolveRoot("community", noLookup), RootError);
 });

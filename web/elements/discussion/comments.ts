@@ -589,6 +589,9 @@ export class SsComments extends SsElement {
     const entry = this.#thread?.get(id);
     if (!entry) return;
     entry.home = true;
+    // The node accepted it (2.13: `relays` lists the relays that delivered
+    // or accepted the event), so a moderator can remove it again at once.
+    if (this.#nodeRelay) entry.relays.add(this.#nodeRelay);
     this.#render();
   }
 

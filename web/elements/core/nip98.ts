@@ -103,7 +103,8 @@ export async function nodeCall<T = unknown>(
     throw new NodeCallError(await errorMessage(response), response.status);
   }
   if (response.status === 204) {
-    await response.body?.cancel();
+    // Read to the end: cancelling shows a successful call as aborted.
+    await response.arrayBuffer().catch(() => undefined);
     return null;
   }
   const text = await response.text();
