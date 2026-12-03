@@ -45,6 +45,8 @@ Deno.test({
           "ss-comments",
           "ss-compose",
           "ss-relays",
+          "ss-moderation",
+          "ss-join",
         ]
       ) {
         assert(code.includes(`"${name}"`), name);

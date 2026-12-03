@@ -532,6 +532,26 @@ export class SsComments extends SsElement {
     }, 50);
   }
 
+  /**
+   * After a moderator removed a comment of the node (2.16): it is no longer
+   * shown.
+   */
+  forget(id: string): void {
+    this.#thread?.remove(id);
+    this.#render();
+  }
+
+  /**
+   * After a moderator admitted an external comment (2.16): it is part of the
+   * node's view now and is shown as a `home` item.
+   */
+  markHome(id: string): void {
+    const entry = this.#thread?.get(id);
+    if (!entry) return;
+    entry.home = true;
+    this.#render();
+  }
+
   /** The items of the thread, in display order (2.13). */
   items(): Item[] {
     const thread = this.#thread;

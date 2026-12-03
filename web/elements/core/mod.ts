@@ -58,8 +58,16 @@
  *   {@link signEvent} (opens the sign-in dialog when nobody can sign),
  *   {@link requireSigner}, {@link refreshViewer} (after a join request, for
  *   example), {@link openSignIn}. NIP-98 for the node's API:
- *   `getAuthorization(absoluteUrl, method, body)` of
- *   `web/src/lib/auth.ts` signs with the same session.
+ *   {@link nodeRequest}`(node, path, { method, json })` (`core/nip98.ts`)
+ *   signs as the viewer, opening the sign-in dialog when nobody can sign,
+ *   and always adds the `payload` tag for a body; {@link nodeCall} also
+ *   throws on a refusal. `getAuthorization` of `web/src/lib/auth.ts` signs
+ *   only when the session already can.
+ * - **Moderator actions** (2.16): `<ss-comments>` calls
+ *   `applyModeratorActions(itemRoot, { event, source, nodeRelay }, { node })`
+ *   of `web/elements/moderation/actions.ts` for each item; it wires
+ *   `data-ss-action="remove"` and `"admit"` for moderators and removes those
+ *   elements for everybody else.
  * - **Viewer profile** (2.8): {@link setProfileReader} installs how the
  *   viewer's profile is read; the discussion workstream installs a reader of
  *   the relays of 2.12. Without one, on-site, the node's relay is read.
@@ -141,6 +149,13 @@ export {
   sanitizeHtml,
   templateAttributeAllowed,
 } from "./sanitize.ts";
+export {
+  authorizationHeader,
+  authorizationTemplate,
+  nodeCall,
+  NodeCallError,
+  nodeRequest,
+} from "./nip98.ts";
 export { RelaySocket, relaySocket } from "./socket.ts";
 export { SparqlClient, SparqlError, sparqlFor } from "./sparql.ts";
 export {
