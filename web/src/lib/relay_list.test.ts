@@ -1,13 +1,18 @@
 /// <reference lib="deno.ns" />
 /** Reading and writing a NIP-65 relay list without dropping anything. */
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertInstanceOf, assertRejects } from "@std/assert";
+import type { Event, EventTemplate } from "@nostr/tools/core";
 import {
   missingSeenRelays,
   nextCreatedAt,
   normalizeRelayUrl,
   parseRelayList,
+  RelayListChangedError,
   relayListTags,
   sameRelayList,
+  saveRelayList,
+  type SaveRelayListDeps,
+  withRelayListLock,
 } from "./relay_list.ts";
 
 Deno.test("relay list: normalizes URLs and adds wss:// to a bare host", () => {
@@ -109,4 +114,164 @@ Deno.test("relay list: a new list is newer than the one it replaces", () => {
   const fresh = nextCreatedAt({ created_at: 1 });
   assertEquals(fresh >= now, true);
   assertEquals(nextCreatedAt() >= now, true);
+});
+
+// --- Saving ----------------------------------------------------------------------
+
+/**
+ * A node holding one relay list per person, as a relay keeps a replaceable
+ * event: the newest wins. Loading and publishing take a moment, so that
+ * concurrent saves interleave as they would over a WebSocket.
+ */
+function fakeNode(me: string, initial?: Event) {
+  let current = initial;
+  let counter = 0;
+  const published: Event[] = [];
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const deps: SaveRelayListDeps = {
+    pubkey: () => me,
+    load: async () => {
+      await tick();
+      return current;
+    },
+    publish: async (template: EventTemplate) => {
+      await tick();
+      const event: Event = {
+        ...template,
+        pubkey: me,
+        id: `id${++counter}`,
+        sig: "s",
+      };
+      published.push(event);
+      if (!current || event.created_at >= current.created_at) current = event;
+      return event;
+    },
+    lock: withRelayListLock,
+  };
+  return {
+    deps,
+    published,
+    current: () => current,
+    replace: (event: Event) => (current = event),
+  };
+}
+
+const ME = "a".repeat(64);
+const listEvent = (
+  id: string,
+  created_at: number,
+  tags: string[][],
+): Event => ({
+  id,
+  pubkey: ME,
+  kind: 10002,
+  content: "",
+  created_at,
+  tags,
+  sig: "s",
+});
+
+Deno.test("relay list save: an unchanged list is replaced by a newer one", async () => {
+  const future = Math.floor(Date.now() / 1000) + 1000;
+  const base = listEvent("old", future, [["r", "wss://nos.lol/"], [
+    "alt",
+    "x",
+  ]]);
+  const node = fakeNode(ME, base);
+  const event = await saveRelayList(
+    [...parseRelayList(base), {
+      url: "wss://relay.nostr.net",
+      read: false,
+      write: true,
+    }],
+    base,
+    node.deps,
+  );
+  assertEquals(event.kind, 10002);
+  assertEquals(event.created_at, future + 1);
+  assertEquals(event.tags, [
+    ["r", "wss://nos.lol/"],
+    ["r", "wss://relay.nostr.net/", "write"],
+    ["alt", "x"],
+  ]);
+  assertEquals(node.current()?.id, event.id);
+});
+
+Deno.test("relay list save: a list changed elsewhere is not overwritten", async () => {
+  const base = listEvent("old", 100, [["r", "wss://nos.lol/"]]);
+  const node = fakeNode(ME, base);
+  node.replace(listEvent("other", 200, [["r", "wss://nostr.mom/"]]));
+  await assertRejects(
+    () => saveRelayList(parseRelayList(base), base, node.deps),
+    RelayListChangedError,
+  );
+  assertEquals(node.published, []);
+  assertEquals(node.current()?.id, "other");
+});
+
+Deno.test("relay list save: a first list is refused once one appeared", async () => {
+  const node = fakeNode(ME);
+  node.replace(listEvent("other", 200, [["r", "wss://nostr.mom/"]]));
+  await assertRejects(
+    () =>
+      saveRelayList(
+        [{ url: "wss://nos.lol", read: true, write: true }],
+        undefined,
+        node.deps,
+      ),
+    RelayListChangedError,
+  );
+  assertEquals(node.published, []);
+});
+
+Deno.test("relay list save: of two saves from the same list, one wins", async () => {
+  const base = listEvent("old", 100, [["r", "wss://nos.lol/"]]);
+  const node = fakeNode(ME, base);
+  const results = await Promise.allSettled([
+    saveRelayList(
+      [{ url: "wss://a.example", read: true, write: true }],
+      base,
+      node.deps,
+    ),
+    saveRelayList(
+      [{ url: "wss://b.example", read: true, write: true }],
+      base,
+      node.deps,
+    ),
+  ]);
+  assertEquals(results.map((r) => r.status), ["fulfilled", "rejected"]);
+  assertInstanceOf(
+    (results[1] as PromiseRejectedResult).reason,
+    RelayListChangedError,
+  );
+  assertEquals(node.published.length, 1);
+  assertEquals(node.current()?.tags, [["r", "wss://a.example/"]]);
+});
+
+Deno.test("relay list save: nothing is published without a relay or a key", async () => {
+  const node = fakeNode(ME);
+  await assertRejects(
+    () =>
+      saveRelayList(
+        [{ url: "wss://nos.lol", read: false, write: false }],
+        undefined,
+        node.deps,
+      ),
+    Error,
+    "at least one relay",
+  );
+  await assertRejects(
+    () =>
+      saveRelayList(
+        [{ url: "wss://nos.lol", read: true, write: true }],
+        undefined,
+        {
+          ...node.deps,
+          pubkey: () => undefined,
+        },
+      ),
+    Error,
+    "Sign in",
+  );
+  assertEquals(node.published, []);
 });

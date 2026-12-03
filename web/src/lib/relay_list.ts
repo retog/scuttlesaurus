@@ -6,15 +6,17 @@
  *
  * A new kind 10002 replaces the old one entirely, so a save always starts
  * from the list it was edited from, keeps the tags this editor does not know,
- * and refuses when the list changed elsewhere in the meantime.
+ * and refuses when the list changed elsewhere in the meantime. Nostr has no
+ * conditional write for replaceable events, so that check cannot be atomic on
+ * the node; saves from this browser (all its tabs) are serialized instead, see
+ * {@link saveRelayList}.
  *
  * @module
  */
-import type { Event } from "@nostr/tools/core";
+import type { Event, EventTemplate } from "@nostr/tools/core";
 import { normalizeURL } from "@nostr/tools/utils";
 import { fetchEvents } from "./relay.ts";
-import { session } from "./session.ts";
-import { publish } from "./session.ts";
+import { publish, session } from "./session.ts";
 import { pubkeyTerm, select } from "./sparql.ts";
 
 /** Kind of a NIP-65 relay list. */
@@ -184,34 +186,85 @@ export class RelayListChangedError extends Error {
   }
 }
 
+/** Name of the lock that serializes relay list saves (Web Locks API). */
+export const RELAY_LIST_LOCK = "scuttlesaurus.relayList";
+
+let localQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Run `task` while holding {@link RELAY_LIST_LOCK}: exclusive across all tabs
+ * of this browser where the Web Locks API is available, else within this page.
+ */
+export function withRelayListLock<T>(task: () => Promise<T>): Promise<T> {
+  const locks = (globalThis.navigator as Navigator | undefined)?.locks;
+  if (locks?.request) {
+    return locks.request(RELAY_LIST_LOCK, task) as Promise<T>;
+  }
+  const run = localQueue.then(task, task);
+  localQueue = run.catch(() => {});
+  return run;
+}
+
+/** What {@link saveRelayList} needs from the outside; replaced in tests. */
+export interface SaveRelayListDeps {
+  /** Hex public key of the signed-in person, if any. */
+  pubkey: () => string | undefined;
+  /** The node's current kind 10002 of `pubkey`. */
+  load: (pubkey: string) => Promise<Event | undefined>;
+  /** Sign and publish; resolves once the node accepted the event. */
+  publish: (template: EventTemplate) => Promise<Event>;
+  /** Serialize the check and the publication (see {@link withRelayListLock}). */
+  lock: <T>(task: () => Promise<T>) => Promise<T>;
+}
+
+const defaultDeps: SaveRelayListDeps = {
+  pubkey: () => session.value?.pubkey,
+  load: loadRelayList,
+  publish,
+  lock: withRelayListLock,
+};
+
 /**
  * Publish a new kind 10002 for the signed-in person with `entries`, replacing
  * `base` (the list the editor started from, `undefined` when there was none).
- * Refuses, publishing nothing, when the node now holds a different list than
- * `base`, so that a list saved from another client is not silently dropped.
+ * Refuses with {@link RelayListChangedError}, publishing nothing, when the
+ * node now holds a different list than `base`, so that a list saved elsewhere
+ * is not silently dropped.
+ *
+ * The check and the publication run under a lock, so two tabs of this browser
+ * that edited the same list cannot both pass the check: the second sees the
+ * first one's list. A client on another device can still publish between the
+ * check and the publication; Nostr offers no conditional write to prevent it.
  */
-export async function saveRelayList(
+export function saveRelayList(
   entries: readonly RelayEntry[],
   base: Event | undefined,
+  deps: SaveRelayListDeps = defaultDeps,
 ): Promise<Event> {
-  const me = session.value?.pubkey;
-  if (!me) throw new Error("Sign in to change your relay list");
-  if (base && base.pubkey !== me) {
-    throw new Error("This relay list belongs to somebody else");
+  const me = deps.pubkey();
+  if (!me) {
+    return Promise.reject(new Error("Sign in to change your relay list"));
   }
-  const current = await loadRelayList(me);
-  if ((current?.id ?? null) !== (base?.id ?? null)) {
-    throw new RelayListChangedError();
+  if (base && base.pubkey !== me) {
+    return Promise.reject(
+      new Error("This relay list belongs to somebody else"),
+    );
   }
   const tags = relayListTags(entries, base);
   if (!tags.some((t) => t[0] === "r")) {
-    throw new Error("Keep at least one relay in the list");
+    return Promise.reject(new Error("Keep at least one relay in the list"));
   }
-  return await publish({
-    kind: RELAY_LIST_KIND,
-    created_at: nextCreatedAt(current ?? base),
-    content: "",
-    tags,
+  return deps.lock(async () => {
+    const current = await deps.load(me);
+    if ((current?.id ?? null) !== (base?.id ?? null)) {
+      throw new RelayListChangedError();
+    }
+    return await deps.publish({
+      kind: RELAY_LIST_KIND,
+      created_at: nextCreatedAt(current ?? base),
+      content: "",
+      tags,
+    });
   });
 }
 
