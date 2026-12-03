@@ -34,7 +34,7 @@ import { dateOnly, readingTime } from "../lib/format.ts";
 import { useAsync, useDocumentTitle } from "../lib/hooks.ts";
 import { status } from "../lib/node.ts";
 import { articlePath, decodeNip19 } from "../lib/nostr.ts";
-import { Link, navigate, useRoute } from "../lib/router.tsx";
+import { appHref, Link, navigate, useRoute } from "../lib/router.tsx";
 import { canSign, session } from "../lib/session.ts";
 import { openLogin } from "../lib/ui.ts";
 import { articleItem } from "../lib/read_aloud.ts";
@@ -118,8 +118,9 @@ export default function ArticleView() {
   };
 
   const copyLink = async () => {
-    const url = new URL(articlePath(data.naddr), globalThis.location.origin)
-      .href;
+    const url =
+      new URL(appHref(articlePath(data.naddr)), globalThis.location.origin)
+        .href;
     try {
       await navigator.clipboard.writeText(url);
       toast("Link copied", "success");

@@ -587,6 +587,37 @@ fieldset {
   min-width: 0;
 }
 
+/* Discussions and community settings (docs/SITES.md 2.16) */
+.settings-list__who {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 0.875rem;
+}
+
+.settings-address {
+  overflow-wrap: anywhere;
+}
+
+.settings-site {
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+
+.settings-log {
+  margin-top: var(--s-5);
+}
+
+.settings-log .settings-section__title {
+  margin: 0 0 var(--s-2);
+  font-size: 1rem;
+}
+
 .settings-radios {
   display: flex;
   flex-direction: column;

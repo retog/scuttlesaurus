@@ -15,6 +15,7 @@ import { hopLabel } from "./HopBadge.tsx";
 import { copyText } from "./LoginDialog.tsx";
 import { EditProfileDialog } from "./EditProfileDialog.tsx";
 import { FollowButton } from "./FollowButton.tsx";
+import { CommunityMemberButton } from "./CommunityMemberButton.tsx";
 import { Avatar, gradientFor } from "./Avatar.tsx";
 import { Button, IconButton } from "./Button.tsx";
 import { NoteContent } from "./NoteContent.tsx";
@@ -162,11 +163,14 @@ export function ProfileHeader(props: ProfileHeaderProps) {
                 </Button>
               )
               : (
-                <FollowButton
-                  pubkey={pubkey}
-                  name={name}
-                  onChanged={props.onChanged}
-                />
+                <>
+                  <CommunityMemberButton pubkey={pubkey} name={name} />
+                  <FollowButton
+                    pubkey={pubkey}
+                    name={name}
+                    onChanged={props.onChanged}
+                  />
+                </>
               )}
           </div>
         </div>

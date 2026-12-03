@@ -4,34 +4,43 @@
  * - keeps the app shell (index.html, the bundle, styles and icons) so the
  *   installed app opens without a network; the network always wins when it
  *   answers, because the build does not fingerprint file names,
- * - answers `POST /share`, the share target of the manifest: the files of a
- *   share go to the `scuttlesaurus-share` cache, where the `/share` view picks
- *   them up, and the browser is redirected to `/share?title=…&text=…&url=…`,
+ * - answers `POST <scope>share`, the share target of the manifest: the files
+ *   of a share go to the `scuttlesaurus-share` cache, where the share view
+ *   picks them up, and the browser is redirected to
+ *   `<scope>share?title=…&text=…&url=…`,
  * - leaves everything else alone: the relay, the API, SPARQL and Blossom are
  *   never answered from a cache.
+ *
+ * The client is served at `/`, or at `/app/` when the node serves a site
+ * (docs/SITES.md, 2.3). It is registered with its base path as scope, and
+ * every path here is derived from that scope.
  */
 
-const SHELL_CACHE = "scuttlesaurus-shell-v1";
+const SHELL_CACHE = "scuttlesaurus-shell-v2";
 const SHARE_CACHE = "scuttlesaurus-share";
-const INDEX = "/index.html";
+/** The base path of the client: `/` or `/app/`. */
+const SCOPE = new URL(self.registration.scope).pathname;
+const INDEX = `${SCOPE}index.html`;
 
-/** Files of the shell, kept at install so the first offline start works. */
-const SHELL = [
-  INDEX,
-  "/assets/app.js",
-  "/assets/tokens.css",
-  "/assets/base.css",
-  "/assets/layout.css",
-  "/assets/components.css",
-  "/assets/prose.css",
-  "/assets/views-notes.css",
-  "/assets/views-reads.css",
-  "/assets/views-node.css",
-  "/assets/views-profile.css",
-  "/favicon.svg",
-  "/manifest.webmanifest",
-  "/icons/icon-192.png",
+/** Files of the shell, relative to the scope. */
+const SHELL_FILES = [
+  "assets/app.js",
+  "assets/tokens.css",
+  "assets/base.css",
+  "assets/layout.css",
+  "assets/components.css",
+  "assets/prose.css",
+  "assets/views-notes.css",
+  "assets/views-reads.css",
+  "assets/views-node.css",
+  "assets/views-profile.css",
+  "favicon.svg",
+  "manifest.webmanifest",
+  "icons/icon-192.png",
 ];
+
+/** Paths of the shell, kept at install so the first offline start works. */
+const SHELL = [INDEX, ...SHELL_FILES.map((file) => SCOPE + file)];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -62,7 +71,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  if (request.method === "POST" && url.pathname === "/share") {
+  if (request.method === "POST" && url.pathname === `${SCOPE}share`) {
     event.respondWith(receiveShare(request));
     return;
   }
@@ -78,8 +87,10 @@ self.addEventListener("fetch", (event) => {
 
 /** Whether a path is a static file of the client (never data). */
 function isShellFile(pathname) {
-  return pathname.startsWith("/assets/") || pathname.startsWith("/icons/") ||
-    pathname === "/favicon.svg" || pathname === "/manifest.webmanifest";
+  if (!pathname.startsWith(SCOPE)) return false;
+  const file = pathname.slice(SCOPE.length);
+  return file.startsWith("assets/") || file.startsWith("icons/") ||
+    file === "favicon.svg" || file === "manifest.webmanifest";
 }
 
 /**
@@ -119,7 +130,7 @@ async function networkFirst(request, key) {
 }
 
 /**
- * The share target: keep the shared files for the `/share` view and redirect
+ * The share target: keep the shared files for the share view and redirect
  * there with the text fields in the query.
  */
 async function receiveShare(request) {
@@ -140,7 +151,7 @@ async function receiveShare(request) {
       const cache = await caches.open(SHARE_CACHE);
       await Promise.all(files.map((file, i) =>
         cache.put(
-          `/share-inbox/${i}`,
+          `${SCOPE}share-inbox/${i}`,
           new Response(file, {
             headers: {
               "content-type": file.type || "application/octet-stream",
@@ -154,6 +165,7 @@ async function receiveShare(request) {
   } catch {
     target.set("files", "dropped");
   }
-  const query = target.toString();
-  return Response.redirect(`/share${query ? `?${query}` : ""}`, 303);
+  const redirect = new URL(`${SCOPE}share`, self.location.origin);
+  redirect.search = target.toString();
+  return Response.redirect(redirect.href, 303);
 }
