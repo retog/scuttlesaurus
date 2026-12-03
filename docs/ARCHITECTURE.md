@@ -636,12 +636,16 @@ from the node first and published with all its other tags kept
 worker `web/static/sw.js` (registered by `lib/pwa.ts`, only in a secure context)
 make the client installable. The manifest's URLs are relative and the worker is
 registered with the base path as its scope, so with a site the installed app is
-`/app/` and its share target `/app/share`. The service worker keeps the shell
-(index.html, bundle, styles, icons) network-first, so the installed app opens
-offline; relay, API, SPARQL and Blossom requests never touch it. The manifest
-declares a share target: `POST /share` with `title`, `text`, `url` and image or
-video `files`. The service worker answers it, puts the files in the
-`scuttlesaurus-share` cache and redirects to
+`/app/` and its share target `/app/share`. A worker of the client found under
+another scope (the root worker of a node from before its site) is unregistered;
+the client tells its own workers from a site's by asking them
+(`scuttlesaurus:who`), and an old root worker that cannot answer only when
+`/sw.js` is gone, so a site's own `/sw.js` keeps its worker. The service worker
+keeps the shell (index.html, bundle, styles, icons) network-first, so the
+installed app opens offline; relay, API, SPARQL and Blossom requests never touch
+it. The manifest declares a share target: `POST /share` with `title`, `text`,
+`url` and image or video `files`. The service worker answers it, puts the files
+in the `scuttlesaurus-share` cache and redirects to
 `/share?title=…&text=…&url=…&files=<n>`; the view (`lib/share.ts`) turns title,
 text and link into the draft (a link in the text, as several Android apps send
 it, counts as the link), offers to open a shared Nostr reference (`npub…`,

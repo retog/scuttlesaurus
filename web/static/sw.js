@@ -42,6 +42,15 @@ const SHELL_FILES = [
 /** Paths of the shell, kept at install so the first offline start works. */
 const SHELL = [INDEX, ...SHELL_FILES.map((file) => SCOPE + file)];
 
+/**
+ * Says that this worker is the web client's, so that the client can tell it
+ * from a service worker of the site on the same origin (`lib/pwa.ts`).
+ */
+self.addEventListener("message", (event) => {
+  if (event.data?.type !== "scuttlesaurus:who") return;
+  event.ports[0]?.postMessage({ app: "scuttlesaurus-web-client" });
+});
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(SHELL_CACHE)
