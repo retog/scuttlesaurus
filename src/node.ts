@@ -8,6 +8,7 @@ import { loadConfig } from "./config.ts";
 import { openEventStore, openTripleStore } from "./store/mod.ts";
 import { createSocialGraph } from "./social/mod.ts";
 import { createCommunityRoles } from "./community/mod.ts";
+import { openDiscussions } from "./discussions/mod.ts";
 import { createReplicator } from "./replication/mod.ts";
 import { createRelayServer } from "./relay/mod.ts";
 import { createBlossomServer } from "./blossom/mod.ts";
@@ -15,6 +16,7 @@ import { createHttpHandler } from "./http/mod.ts";
 import type {
   Config,
   ConfigManager,
+  Discussions,
   EventStore,
   Node,
   NostrEvent,
@@ -56,6 +58,7 @@ export async function startNode(
   }
 
   let graph: SocialGraph | undefined;
+  let discussions: Discussions | undefined;
   let replicator: Replicator | undefined;
   let relay: Node["relay"] | undefined;
   let server: Deno.HttpServer | undefined;
@@ -66,12 +69,19 @@ export async function startNode(
     const community = createCommunityRoles(events, config);
     await community.recompute();
 
-    replicator = createReplicator(events, graph, config);
+    discussions = await openDiscussions({ events, graph, community, config });
+
+    replicator = createReplicator(events, graph, config, undefined, {
+      community,
+      gate: discussions.gate,
+    });
     const replicating = replicator;
     relay = createRelayServer({
       events,
       graph,
       config,
+      community,
+      discussions,
       onAccepted: (event) => forward(replicating, config, event),
     });
     const blossom = createBlossomServer({ triples, graph, config });
@@ -80,6 +90,7 @@ export async function startNode(
       events,
       graph,
       community,
+      discussions,
       replicator,
       relay,
       blossom,
@@ -92,7 +103,15 @@ export async function startNode(
     reactions = reactToChanges(configManager, graph, replicator);
     replicator.start();
 
-    const parts = { server, reactions, replicator, relay, graph, events };
+    const parts = {
+      server,
+      reactions,
+      replicator,
+      relay,
+      discussions,
+      graph,
+      events,
+    };
     const address = server.addr;
     if (address.transport !== "tcp") {
       throw new Error("the node must listen on a TCP port");
@@ -106,7 +125,15 @@ export async function startNode(
       close: () => (closing ??= shutdown(parts)),
     };
   } catch (error) {
-    await shutdown({ server, reactions, replicator, relay, graph, events });
+    await shutdown({
+      server,
+      reactions,
+      replicator,
+      relay,
+      discussions,
+      graph,
+      events,
+    });
     throw error;
   }
 }
@@ -117,6 +144,7 @@ interface Parts {
   reactions?: { stop(): Promise<void> };
   replicator?: Replicator;
   relay?: Node["relay"];
+  discussions?: Discussions;
   graph?: SocialGraph;
   events?: EventStore;
 }
@@ -132,6 +160,7 @@ async function shutdown(parts: Parts): Promise<void> {
     ["configuration listener", () => parts.reactions?.stop()],
     ["replicator", () => parts.replicator?.stop()],
     ["relay", () => parts.relay?.close()],
+    ["moderation store", () => parts.discussions?.close()],
     ["social graph", () => parts.graph?.close()],
     ["event store", () => parts.events?.close()],
   ];

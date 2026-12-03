@@ -1,4 +1,6 @@
-import { assertEquals, assertStringIncludes } from "@std/assert";
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { testConfig } from "../testing/mod.ts";
+import { authorizeSigner } from "./nip98.ts";
 import {
   makeFixture,
   newSigner,
@@ -270,4 +272,46 @@ Deno.test("the configured public URL is accepted for the signed URL", async () =
   } finally {
     await fixture.close();
   }
+});
+
+Deno.test("authorizeSigner: any signer, then the role; a required payload tag", async () => {
+  const url = `${BASE}/api/discussions/reject`;
+  const signer = newSigner();
+  const config = testConfig();
+  const body = new TextEncoder().encode("");
+  const request = (payload?: string) =>
+    new Request(url, {
+      method: "POST",
+      headers: {
+        Authorization: nip98Header(
+          nip98Event(signer, { url, method: "POST", payload }),
+        ),
+      },
+    });
+
+  // An empty body needs no payload tag, unless the endpoint requires one.
+  const plain = await authorizeSigner(request(), config, body);
+  assert(!(plain instanceof Response));
+  assertEquals(plain.pubkey, signer.pubkey);
+  assertEquals(plain.event.kind, 27235);
+  const required = await authorizeSigner(request(), config, body, {
+    requirePayload: true,
+  });
+  assert(required instanceof Response);
+  assertEquals(required.status, 401);
+  const covered = await authorizeSigner(
+    request(await sha256Hex(body)),
+    config,
+    body,
+    { requirePayload: true },
+  );
+  assert(!(covered instanceof Response));
+
+  const refused = await authorizeSigner(request(), config, body, {
+    allowed: () => false,
+    refusal: "only a moderator of this node may do that",
+  });
+  assert(refused instanceof Response);
+  assertEquals(refused.status, 403);
+  assertStringIncludes((await refused.json()).error, "moderator");
 });

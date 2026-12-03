@@ -799,3 +799,37 @@ Deno.test("embedded store: every replica matches the primary after inserts, also
     }
   });
 });
+
+Deno.test("embedded store: removed comments are hidden, restored ones shown, across a restart", async () => {
+  await withDir(async (dir) => {
+    const config = testConfig({ dataDir: dir });
+    const root = sign(alice, 1, { content: "root" });
+    const comment = sign(alice, 1111, {
+      content: "comment",
+      tags: [["E", root.id], ["K", "1"], ["e", root.id], ["k", "1"]],
+    });
+    const byRoot = [{ kinds: [1111], "#E": [root.id] }];
+    let events = await openEventStore(await openTripleStore(config), config);
+    try {
+      await events.add(root);
+      await events.add(comment);
+      await events.markRemoved(comment.id, Math.floor(Date.now() / 1000));
+      assertEquals(await events.query(byRoot), []);
+      assertEquals(await events.count(byRoot), 0);
+    } finally {
+      await events.close();
+    }
+    events = await openEventStore(await openTripleStore(config), config);
+    try {
+      assertEquals(await events.removal(comment.id), "removed");
+      assertEquals(await events.query(byRoot), []);
+      await events.markRestored(comment.id, Math.floor(Date.now() / 1000));
+      assertEquals(
+        (await events.query(byRoot)).map((event) => event.id),
+        [comment.id],
+      );
+    } finally {
+      await events.close();
+    }
+  });
+});

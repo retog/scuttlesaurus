@@ -17,7 +17,15 @@ import { ownerOnlyRoles } from "../community/mod.ts";
 import { createRelayServer } from "../relay/mod.ts";
 import { createBlossomServer } from "../blossom/mod.ts";
 import { MemoryTripleStore, staticGraph } from "../testing/mod.ts";
-import type { EventStore, Node, NostrEvent, Replicator } from "../types.ts";
+import type {
+  CommunityRoles,
+  Config,
+  EventStore,
+  Node,
+  NostrEvent,
+  Replicator,
+} from "../types.ts";
+import { openDiscussions } from "../discussions/mod.ts";
 import { createHttpHandler } from "./mod.ts";
 
 /** A running test node with its handler and the directories it uses. */
@@ -39,6 +47,8 @@ export interface FixtureOptions {
   distances?: Record<string, number>;
   /** Whether the web directory holds a built client; default true. */
   built?: boolean;
+  /** The roles; by default the owner is the only member. */
+  community?: (config: Config) => CommunityRoles;
 }
 
 /** A key pair for signing. */
@@ -84,12 +94,26 @@ export async function makeFixture(
     }),
     publish: () => Promise.resolve([]),
   };
-  const relay = createRelayServer({ events, graph, config });
+  const community = options.community?.(config) ?? ownerOnlyRoles(config);
+  const discussions = await openDiscussions({
+    events,
+    graph,
+    community,
+    config,
+  });
+  const relay = createRelayServer({
+    events,
+    graph,
+    config,
+    community,
+    discussions,
+  });
   const node: Node = {
     configManager,
     events,
     graph,
-    community: ownerOnlyRoles(config),
+    community,
+    discussions,
     replicator,
     relay,
     blossom: createBlossomServer({ triples, graph, config }),
@@ -101,6 +125,7 @@ export async function makeFixture(
     root,
     async close() {
       relay.close();
+      await discussions.close();
       await events.close();
       await Deno.remove(root, { recursive: true });
     },

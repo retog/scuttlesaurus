@@ -7,6 +7,7 @@
  */
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { createBlossomServer } from "../../src/blossom/mod.ts";
+import { ownerOnlyRoles } from "../../src/community/mod.ts";
 import { createRelayServer } from "../../src/relay/mod.ts";
 import { openEventStore } from "../../src/store/mod.ts";
 import { MemoryTripleStore, testConfig } from "../../src/testing/mod.ts";
@@ -87,7 +88,14 @@ async function startNode(
   const triples = new MemoryTripleStore();
   const events = await openEventStore(triples, config);
   const graph = new TestGraph();
-  const relay = createRelayServer({ events, graph, config });
+  const relay = createRelayServer({
+    events,
+    graph,
+    config,
+    // No members: what the relay accepts is decided by the stub graph alone,
+    // which leaves out a preset owner it was not told about.
+    community: ownerOnlyRoles({ ...config, owner: undefined }),
+  });
   const blossom = createBlossomServer({ triples, graph, config });
   const statusDocument = () => ({
     owner: config.owner ?? null,

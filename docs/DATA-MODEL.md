@@ -190,6 +190,13 @@ value mapped to an IRI is written only if it is an absolute `http:`, `https:`,
 | -------------------- | ------------------------------------------------------------- |
 | `nostr:supersededBy` | Older event → the event that replaced it                      |
 | `nostr:deletedBy`    | Event → the kind 5 event by the same author that retracted it |
+| `nostr:removedAt`    | Comment → unix seconds when a moderator removed it            |
+| `nostr:restoredAt`   | Comment → unix seconds when a moderator restored it           |
+
+A comment of a hosted discussion is **removed** while it has a `nostr:removedAt`
+and no `nostr:restoredAt` that is equal or greater
+([SITES.md](SITES.md#211-admission-and-removal)). The event store never returns
+a removed comment; the markers say nothing about who acted.
 
 **Replaceable events** are kinds 0, 3 and 10000–19999, keyed by (kind, pubkey).
 **Addressable events** are kinds 30000–39999, keyed by (kind, pubkey, `d`). For

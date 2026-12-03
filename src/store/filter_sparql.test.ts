@@ -20,6 +20,8 @@ VALUES ?tv0 { "${key(1)}" }
 FILTER(?kind = "1"^^<http://www.w3.org/2001/XMLSchema#integer>)
 MINUS { ?e nostr:deletedBy ?deletion }
 MINUS { ?e nostr:supersededBy ?newer }
+MINUS { ?e nostr:removedAt ?removed .
+  FILTER NOT EXISTS { ?e nostr:restoredAt ?restored . FILTER(?restored >= ?removed) } }
 }
 ORDER BY DESC(?createdAt) ?e LIMIT 10`,
   );

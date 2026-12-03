@@ -5,7 +5,13 @@
  * Contract: `docs/ARCHITECTURE.md`, "Replication".
  * @module
  */
-import type { Config, EventStore, RelayStatus, SocialGraph } from "../types.ts";
+import type {
+  Config,
+  EventStore,
+  IngestGate,
+  RelayStatus,
+  SocialGraph,
+} from "../types.ts";
 import { coalesce } from "./coalesce.ts";
 import { describe, type RelayConnection } from "./connection.ts";
 import { RelayFeed } from "./feed.ts";
@@ -24,6 +30,8 @@ export interface RunDependencies {
   graph: SocialGraph;
   config: Config;
   options: ResolvedOptions;
+  /** Admission of comments of hosted discussions (`docs/SITES.md`, 2.11). */
+  gate?: IngestGate;
 }
 
 /** A relay that was left out of the plan after repeated failures. */
@@ -61,7 +69,7 @@ export class Run {
 
   constructor(deps: RunDependencies) {
     this.#deps = deps;
-    this.#ingest = new Ingest(deps.events);
+    this.#ingest = new Ingest(deps.events, deps.gate);
     this.#replan = coalesce(() => this.#planAndApply());
   }
 

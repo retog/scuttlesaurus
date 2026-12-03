@@ -117,6 +117,15 @@ function pubkeyLinks(
   });
 }
 
+/**
+ * Excludes comments a moderator removed and did not restore
+ * (`docs/SITES.md`, 2.11): a `removedAt` without a `restoredAt` that is equal
+ * or greater. A `MINUS`, as the other exclusions (see `docs/DATA-MODEL.md`,
+ * "Query idioms"); the inner filter only looks at the few removed events.
+ */
+export const REMOVED = `MINUS { ?e nostr:removedAt ?removed .
+  FILTER NOT EXISTS { ?e nostr:restoredAt ?restored . FILTER(?restored >= ?removed) } }`;
+
 /** Options of {@link buildQuery}. */
 export interface QueryOptions {
   /** Restrict to events of these UTC days (`YYYY-MM-DD`), via `nostr:date`. */
@@ -131,7 +140,8 @@ export interface QueryOptions {
 }
 
 /**
- * SPARQL for one parsed filter. Superseded and retracted events are excluded.
+ * SPARQL for one parsed filter. Superseded, retracted and removed events are
+ * excluded.
  * Rows are sorted newest first when a limit is given; the sort within one
  * `created_at` is by IRI and is fixed up by the caller.
  */
@@ -200,6 +210,7 @@ export function buildQuery(
   }
   lines.push("MINUS { ?e nostr:deletedBy ?deletion }");
   lines.push("MINUS { ?e nostr:supersededBy ?newer }");
+  lines.push(REMOVED);
 
   const select = options.projection === "events"
     ? "SELECT DISTINCT ?e ?author ?kind ?createdAt ?content ?tags ?sig"

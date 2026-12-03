@@ -1,6 +1,8 @@
 /**
  * The node API under `/api/`: status, social graph, first-run setup and the
- * owner's settings. Contract: `docs/ARCHITECTURE.md`, "Node API".
+ * owner's settings. Contract: `docs/ARCHITECTURE.md`, "Node API". The
+ * endpoints of discussions and the community are in `discussions_api.ts`
+ * (contract: `docs/SITES.md`, 2.15).
  * @module
  */
 import type {
@@ -10,6 +12,7 @@ import type {
   StoreStats,
 } from "../types.ts";
 import { authorizeOwner } from "./nip98.ts";
+import { handleDiscussionsApi } from "./discussions_api.ts";
 import {
   isRecord,
   MAX_JSON_BODY,
@@ -71,7 +74,9 @@ export function handleApi(
 ): Promise<Response> {
   const methods = ENDPOINTS.get(path);
   if (methods === undefined) {
-    return Promise.resolve(errorResponse(404, "no such API endpoint"));
+    // Discussions and the community (docs/SITES.md, 2.15).
+    return handleDiscussionsApi(context.node, request, path) ??
+      Promise.resolve(errorResponse(404, "no such API endpoint"));
   }
   const endpoint = methods[request.method];
   if (endpoint === undefined) {
