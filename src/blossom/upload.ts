@@ -30,7 +30,8 @@ import {
 
 const TOO_LARGE = "blob exceeds maxBlobSize";
 const NOT_COVERED = "authorization does not name this blob";
-const OUTSIDE_GRAPH = "not within the social graph of this server's owner";
+const OUTSIDE_GRAPH =
+  "not within the social graph or the community of this server's owner";
 
 /**
  * `PUT /upload` (BUD-02). The body is streamed to a temporary file while it is
@@ -107,8 +108,15 @@ export function checkUpload(
   return new Response(null, { status: 200 });
 }
 
+/**
+ * Uploads are taken from graph authors and from members of the community
+ * (`docs/SITES.md`, 2.10).
+ */
 function assertMember(ctx: Context, pubkey: string): void {
-  if (ctx.graph.distance(pubkey) === undefined) {
+  if (
+    ctx.graph.distance(pubkey) === undefined &&
+    !ctx.community?.isMember(pubkey)
+  ) {
     throw new BlossomError(403, OUTSIDE_GRAPH);
   }
 }

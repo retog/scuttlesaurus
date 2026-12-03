@@ -824,3 +824,99 @@ Deno.test("old versions of a follow list are not paged through", async () => {
     assert(listPages.length <= 1, `${listPages.length} pages of a's kind 3`);
   });
 });
+
+Deno.test("community members are replicated with distance-1 kinds, moderators' sets too", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, moderator, member, friendOfMember, stranger] = people(5);
+    const upstream = await startUpstream();
+    cleanup(() => upstream.close());
+
+    const moderatorSet = sign(owner, 30000, {
+      tags: [["d", "garden-moderators"], ["p", moderator.pubkey]],
+    });
+    const memberSet = sign(moderator, 30000, {
+      tags: [["d", "garden"], ["p", member.pubkey]],
+    });
+    const wanted: NostrEvent[] = [
+      sign(moderator, 1, { content: "moderator note" }),
+      sign(member, 0, { content: '{"name":"member"}' }),
+      sign(member, 1, { content: "member note" }),
+      sign(member, 7, { tags: [["e", "f".repeat(64)]] }),
+      follows(member, [friendOfMember]),
+    ];
+    const unwanted: NostrEvent[] = [
+      // Beyond the horizon of distance 1.
+      sign(member, 1, { content: "member old", created_at: secondsAgo(200) }),
+      // Members do not extend the graph.
+      sign(friendOfMember, 1, { content: "friend of a member" }),
+      // Only moderators' follow sets are fetched.
+      sign(member, 30000, { tags: [["d", "garden"], ["p", stranger.pubkey]] }),
+      sign(stranger, 1, { content: "stranger" }),
+    ];
+    await upstream.add(
+      moderatorSet,
+      memberSet,
+      ...wanted,
+      ...unwanted,
+    );
+
+    const node = await startDownstream(owner, [upstream.url], {
+      community: "garden",
+    });
+    cleanup(() => node.close());
+
+    await eventually(
+      () => held(node.events, wanted).length === wanted.length,
+      "the members' events to arrive",
+    );
+    assert(node.events.has(moderatorSet.id), "the owner's moderator set");
+    assert(node.events.has(memberSet.id), "the moderator's member set");
+    assert(node.community?.isMember(member.pubkey));
+    await waitIdle(node);
+    await delay(100);
+    assertEquals(held(node.events, unwanted), [], "nothing out of range");
+    for (const person of [moderator, member, friendOfMember]) {
+      assertEquals(
+        node.graph.distance(person.pubkey),
+        undefined,
+        "members get no distance",
+      );
+    }
+    assertEquals(node.replicator.status().authorsByHop, [1]);
+  });
+});
+
+Deno.test("a member added by a moderator later is replicated after a replan", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, moderator, newcomer] = people(3);
+    const upstream = await startUpstream();
+    cleanup(() => upstream.close());
+    await upstream.add(
+      sign(owner, 30000, {
+        tags: [["d", "garden-moderators"], ["p", moderator.pubkey]],
+      }),
+    );
+    const note = sign(newcomer, 1, { content: "hello garden" });
+    await upstream.add(note);
+
+    const node = await startDownstream(owner, [upstream.url], {
+      community: "garden",
+    });
+    cleanup(() => node.close());
+    await eventually(
+      () => node.community?.isModerator(moderator.pubkey) ?? false,
+      "the moderator",
+    );
+    await waitIdle(node);
+    assert(!node.events.has(note.id), "not a member yet");
+
+    // Arrives over the moderator's live subscription, which asks for sets.
+    await upstream.add(sign(moderator, 30000, {
+      tags: [["d", "garden"], ["p", newcomer.pubkey]],
+    }));
+    await eventually(
+      () => node.events.has(note.id),
+      "the newcomer's note",
+    );
+  });
+});

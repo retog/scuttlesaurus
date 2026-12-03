@@ -1,9 +1,11 @@
 /**
  * Relay selection for the outbox model (NIP-65). A pure function: given who is
  * in range and where they say they publish, choose a small set of relays that
- * covers everybody. Contract: `docs/ARCHITECTURE.md`, "Planning".
+ * covers everybody. Contract: `docs/ARCHITECTURE.md`, "Planning"; members of
+ * the community: `docs/SITES.md`, 2.10.
  * @module
  */
+import type { CommunityRoles } from "../types.ts";
 import { isPublicRelayUrl } from "./public_relay.ts";
 import { relayUrls } from "./urls.ts";
 
@@ -11,6 +13,27 @@ import { relayUrls } from "./urls.ts";
 export const WRITE_RELAYS_CONSIDERED = 4;
 /** Every author should be covered by up to this many relays. */
 export const COVERAGE = 2;
+
+/** The distance whose kinds and horizon members outside the graph get. */
+export const MEMBER_DISTANCE = 1;
+
+/**
+ * The authors to replicate: those in range with their distance, and the
+ * members of the community who are not, at {@link MEMBER_DISTANCE}
+ * (`docs/SITES.md`, 2.10). The distance given to a member here only selects
+ * what is fetched; it is not a distance in the social graph, and nothing here
+ * feeds back into the graph.
+ */
+export function replicatedAuthors(
+  inRange: ReadonlyMap<string, number>,
+  community: CommunityRoles | undefined,
+): Map<string, number> {
+  const authors = new Map(inRange);
+  for (const member of community?.members() ?? []) {
+    if (!authors.has(member)) authors.set(member, MEMBER_DISTANCE);
+  }
+  return authors;
+}
 
 /** Everything {@link planRelays} decides from. */
 export interface PlanInput {

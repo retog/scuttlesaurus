@@ -4,8 +4,10 @@
  */
 import { assertEquals, assertMatch } from "@std/assert";
 import { join } from "@std/path";
-import type { TripleStore } from "../types.ts";
+import type { CommunityRoles, TripleStore } from "../types.ts";
 import { PREFIXES, pubkeyIri } from "../vocab.ts";
+import { ownerOnlyRoles } from "../community/mod.ts";
+import { testConfig } from "../testing/mod.ts";
 import {
   authorization,
   blobDirEntries,
@@ -20,6 +22,12 @@ const ALICE = newSigner();
 const BOB = newSigner();
 const OUTSIDER = newSigner();
 const MEMBERS = { [ALICE.pubkey]: 1, [BOB.pubkey]: 2 };
+/** A member of the community who is not in the social graph. */
+const MEMBER = newSigner();
+const COMMUNITY: CommunityRoles = {
+  ...ownerOnlyRoles(testConfig()),
+  isMember: (pubkey) => pubkey === MEMBER.pubkey,
+};
 const BASE = "http://localhost";
 
 function put(
@@ -153,10 +161,49 @@ Deno.test("an uploader outside the social graph is 403", () =>
     assertEquals(response?.status, 403);
     assertEquals(
       response?.headers.get("X-Reason"),
-      "not within the social graph of this server's owner",
+      "not within the social graph or the community of this server's owner",
     );
     assertEquals(await blobDirEntries(dataDir), []);
   }));
+
+Deno.test("a member of the community outside the graph may upload", () =>
+  withFixture(
+    MEMBERS,
+    async ({ server, triples }) => {
+      const response = await server.handle(put(uploadHeaders(
+        authorization(MEMBER, "upload", { hashes: [HASH] }),
+      )));
+      assertEquals(response?.status, 200);
+      assertEquals((await receiptsOf(triples, MEMBER.pubkey)).length, 1);
+      const outsider = await server.handle(put(uploadHeaders(
+        authorization(OUTSIDER, "upload", { hashes: [HASH] }),
+      )));
+      assertEquals(outsider?.status, 403);
+    },
+    {},
+    COMMUNITY,
+  ));
+
+Deno.test("HEAD /upload is 200 for a member of the community", () =>
+  withFixture(
+    MEMBERS,
+    async ({ server }) => {
+      const response = await server.handle(
+        new Request(`${BASE}/upload`, {
+          method: "HEAD",
+          headers: {
+            Authorization: authorization(MEMBER, "upload", { hashes: [HASH] }),
+            "X-SHA-256": HASH,
+            "X-Content-Length": "5",
+            "X-Content-Type": "text/plain",
+          },
+        }),
+      );
+      assertEquals(response?.status, 200);
+    },
+    {},
+    COMMUNITY,
+  ));
 
 Deno.test("a Content-Length above the limit is 413 before reading", () =>
   withFixture(MEMBERS, async ({ server, dataDir }) => {

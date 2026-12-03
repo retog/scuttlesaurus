@@ -7,6 +7,7 @@
  */
 import type {
   BlossomServer,
+  CommunityRoles,
   Config,
   SocialGraph,
   TripleStore,
@@ -23,6 +24,11 @@ export interface BlossomServerOptions {
   triples: TripleStore;
   graph: SocialGraph;
   config: Config;
+  /**
+   * The roles of the node: members of the community may upload as graph
+   * authors may (`docs/SITES.md`, 2.10). Without it only graph authors may.
+   */
+  community?: CommunityRoles;
 }
 
 /**
@@ -36,6 +42,7 @@ export function createBlossomServer(
   const ctx: Context = {
     triples: options.triples,
     graph: options.graph,
+    community: options.community,
     config: options.config,
     serialize: createSerializer(),
   };
