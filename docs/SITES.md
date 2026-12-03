@@ -1,6 +1,6 @@
 # Websites and community sites
 
-**Status: proposal, version 0.1. Nothing described here is implemented yet.**
+**Status: proposal, version 0.2. Nothing described here is implemented yet.**
 This document is the plan to build from and the manual to read afterwards.
 
 A Scuttlesaurus node can serve a website of your own next to its relay. You
@@ -197,7 +197,32 @@ What happens underneath: members are a list signed by you or a moderator; an
 approval is an event signed by a moderator. Anyone can verify both, and other
 Nostr clients can read the community's posts from your relay.
 
-### 8. Publish the same site elsewhere (optional)
+### 8. Let visitors bring their own relays
+
+Your relay decides what your site stores and shows by default. It does not
+decide who may take part in a discussion. Add the relay settings to a page:
+
+```html
+<ss-relays></ss-relays>
+```
+
+A visitor can list relays of their own there, or take them from their Nostr
+relay list. From then on, for that visitor:
+
+1. Lin, who is not a member, replies to a post in your community.
+2. The reply is signed once and sent to your relay and to Lin's relays at the
+   same moment. Lin's relays publish it at once. Your relay holds it for
+   moderation, or refuses it if visitor posts are off.
+3. Lin sees the reply in the thread, marked as not on this site, and sees
+   replies others made on those relays the same way.
+4. If a moderator approves it, it becomes part of your site for everyone. If
+   not, it remains on Lin's relays, and people who read those relays still see
+   it.
+
+Visitors without relays of their own see exactly what your site accepted. To
+keep one feed strictly to your site for everybody, write `relays="site"` on it.
+
+### 9. Publish the same site elsewhere (optional)
 
 The site folder is static files, so it can also be published as an nsite
 (NIP-5A) and served by any nsite gateway. Load the library from your node
@@ -306,7 +331,8 @@ Rules common to all elements:
 - **Reading and writing.** Elements read with SPARQL (`/sparql`) and with relay
   subscriptions, and write by publishing signed events to the node's relay. If
   `publicSparql` is false, reading elements are in state `error` for everybody
-  but the owner.
+  but the owner. Discussion elements also read from and write to the relays of
+  the viewer ([2.15](#215-relays-of-the-viewer)).
 
 ### 2.5 Templates and fields
 
@@ -373,7 +399,9 @@ fields.
 | `author-url`                                    | `profile-url` pattern of the element, else `/app/p/<npub>` on the node                                            |
 | `title`, `summary`, `image`                     | The NIP-23 tags, kind 30023 only                                                                                  |
 | `reply-count`, `reaction-count`, `repost-count` | Counts of events not deleted                                                                                      |
-| `status`                                        | `published`, or `pending` for the viewer's own held post                                                          |
+| `status`                                        | The viewer's own post on the site relay: `published`, `pending` or `refused`                                      |
+| `source`                                        | `site`, or `external` for an event not served by the node ([2.15](#215-relays-of-the-viewer))                     |
+| `relays`                                        | The viewer relays the event was received from or accepted by, separated by spaces                                 |
 
 `item-url` and `profile-url` are attributes holding a URL pattern in which
 `{ref}`, `{id}` and `{npub}` are replaced, e.g.
@@ -413,6 +441,7 @@ Default markup of an event item:
 | `pinned`  | Boolean: only events on the kind 10001 list of each author                           | off         |
 | `live`    | Boolean: new events are inserted at the top as they arrive                           | off         |
 | `scope`   | With `authors="community"`: `addressed`, `members` ([2.13](#213-community-elements)) | `addressed` |
+| `relays`  | `viewer`, `site` ([2.15](#215-relays-of-the-viewer))                                 | `viewer`    |
 
 `following` is the authors the owner follows plus the owner; `network` is every
 graph author. Items are event items, newest first, without deleted events and
@@ -424,7 +453,8 @@ when activated and is hidden when there is none.
 One event item. `ref` is a `note1…`, `nevent1…` or `naddr1…`. Without `ref`, the
 value is taken from the page URL's query parameter named by `param` (default
 `id`). With `thread`, the items are the event followed by its replies, oldest
-first, each with the field `depth` (0 for the event).
+first, each with the field `depth` (0 for the event). The attribute `relays` is
+as for `<ss-feed>`.
 
 #### `<ss-profile>`
 
@@ -476,10 +506,12 @@ Parts: `text` (a `<textarea>`), `submit` (a button), `status` (receives a
 message), `sign-in` (shown instead of the form without a viewer). Without
 `community` it publishes a kind 1 note (a NIP-10 reply with `reply-to`). After
 the relay's `OK` it dispatches `ss-publish` with `detail: { event, status }`,
-where `status` is `published` or `pending`, and clears the text. An `OK false`
-puts the relay's message in `status` and the element in state `error`. With
-`community`, the element is in state `closed`, with the form disabled, when the
-viewer may not post ([2.13](#213-community-elements)).
+where `status` is `published`, `pending` or `refused`, and clears the text. An
+`OK false` puts the relay's message in `status` and the element in state
+`error`. With `community`, the element is in state `closed`, with the form
+disabled, when the viewer may not post ([2.13](#213-community-elements)). With
+viewer relays the event is sent to them as well, and these rules change as
+[2.15](#215-relays-of-the-viewer) says.
 
 ### 2.8 Publishing a site as an nsite
 
@@ -705,9 +737,10 @@ In both scopes the viewer's own pending posts are included, with the field
 #### `<ss-compose community>`
 
 Publishes a community post; with `reply-to`, a reply. The viewer may post when
-they are a member, or when `visitorPosts` is `moderated`. Otherwise the state is
-`closed`. An `OK true` whose message starts with `pending:` gives the status
-`pending`.
+they are a member, or when `visitorPosts` is `moderated`, or when they have a
+write relay of their own ([2.15](#215-relays-of-the-viewer)). Otherwise the
+state is `closed`. An `OK true` whose message starts with `pending:` gives the
+status `pending`.
 
 #### `<ss-join>`
 
@@ -791,7 +824,119 @@ ORDER BY DESC(?created) LIMIT 20
 Visibility ([2.10](#210-community-events)) is not part of this query: join it
 with the members, or with kind 4550 events through `nostr:references`.
 
-### 2.15 Not specified here
+### 2.15 Relays of the viewer
+
+The site hosts a moderated view of a discussion; it does not own the discussion.
+Admission to the node's relay and moderation ([2.9](#29-community-roles) to
+[2.11](#211-the-relay-and-the-pending-store)) decide what the node stores and
+what every visitor sees by default. They do not decide who may publish an event
+about the same subject elsewhere, or what a visitor chooses to read. Nothing in
+this section changes the node: it is behaviour of the library in one browser.
+
+**The two kinds of relay.**
+
+|                     | Site relay                   | Viewer relays                 |
+| ------------------- | ---------------------------- | ----------------------------- |
+| Chosen by           | The site: the node's relay   | The viewer                    |
+| Accepts             | By the rules of 2.9 and 2.11 | By each relay's own rules     |
+| Read by default     | Always                       | Only once the viewer adds one |
+| Held for moderation | Yes                          | Not known to the site         |
+| Stored in           | The node's graph             | That relay                    |
+
+**Configuration.** The viewer's relays are kept in the browser, in
+`localStorage` under `ss-relays`, per origin, as:
+
+```ts
+interface ViewerRelays {
+  nip65: boolean; // take the relays from the viewer's kind 10002 list
+  read: string[]; // relay URLs added by hand
+  write: string[];
+}
+```
+
+- The default is `{ nip65: false, read: [], write: [] }`: no viewer relays. The
+  library MUST NOT contact any relay but the site relay until the viewer has
+  changed this.
+- With `nip65`, the library reads the viewer's current kind 10002 event from the
+  site relay and from the relays added by hand. `r` tags without a marker or
+  marked `read` are read relays; those without a marker or marked `write` are
+  write relays.
+- The effective lists are the union of both sources, normalized as relay IRIs
+  are ([DATA-MODEL.md](DATA-MODEL.md#iris)), without the site relay, and cut to
+  the first 8 read and 8 write relays. Only `wss:` URLs are used, and `ws:` when
+  the page itself is not served over HTTPS.
+
+**Discussion elements** are `<ss-feed authors="community" scope="addressed">`,
+`<ss-event thread>` and `<ss-compose>`. A feed or thread with `relays="site"`
+ignores the viewer relays. Other elements never use them.
+
+**Reading.** A discussion element shows what the node serves, as specified
+above, and additionally subscribes on each viewer read relay with:
+
+| Element                     | Filter                                                       |
+| --------------------------- | ------------------------------------------------------------ |
+| Community feed              | `{"kinds":[1111],"#A":["<community address>"]}`              |
+| Thread of a kind 1111 event | `{"kinds":[1111],"#e":["<id>"]}`, repeated for replies found |
+| Thread of a kind 1 event    | `{"kinds":[1],"#e":["<id>"]}`                                |
+
+with the element's `limit`. For each event received from a viewer relay the
+library:
+
+1. MUST verify the id and the signature and drop the event if either fails.
+2. MUST drop it unless it has the form the element shows (for the community
+   feed: a top-level community post).
+3. Drops it if a kind 5 event by the same author, received from any relay, names
+   it, or if its author is on the viewer's own mute list (kind 10000), when the
+   library has that list.
+4. Merges it with the other items by event id. An event the node serves has
+   `source` = `site`, whatever else delivered it; any other has `source` =
+   `external`. `relays` lists the viewer relays that delivered it.
+
+Items keep the element's order (by `created_at`). In the default markup an event
+item carries `data-ss-source="site"` or `"external"`; with a template, every
+top-level element of the clone gets that attribute. The owner's mute list and
+the visibility rule of [2.10](#210-community-events) apply to `site` items only:
+a viewer can therefore see a post the site has not approved, and the replies to
+it.
+
+**Publishing.** `<ss-compose>` signs one event and sends that same event to the
+site relay and to every viewer write relay at the same time. The outcomes are
+independent:
+
+- `ss-publish` is dispatched once the site relay has answered or five seconds
+  have passed, with `detail: { event, status, relays: [{ url, ok, message }] }`.
+  `status` is the site relay's outcome: `published`, `pending`, or `refused` (an
+  `OK false` or no answer). `relays` has one entry per viewer write relay that
+  has answered. A later answer dispatches `ss-relay` with
+  `detail: { event, url, ok, message }`.
+- The element is in state `error` only when no relay at all accepted the event.
+  A `refused` on the site relay with an acceptance elsewhere is state `ready`,
+  with the outcome in the `status` part.
+- `<ss-compose community>` is `closed` only when the viewer may not post on the
+  site and has no write relay.
+- With `community.powBits` > 0 the event is mined before it is signed, so the
+  same event is valid for the site.
+- Relay hints in the event's tags name the site relay.
+
+**Isolation.** The library MUST NOT send an event it received from a viewer
+relay to the site relay or to the node's API. An external event enters the
+node's graph in two ways only: its author publishes it to the site relay and
+passes admission, or a moderator approves it (rule 2 of "Approving" in
+[2.11](#211-the-relay-and-the-pending-store)), which is an editorial act with a
+signature. External content is rendered under the security rules of
+[2.5](#25-templates-and-fields).
+
+#### `<ss-relays>`
+
+The viewer's settings for this section. One item per relay, fields `url`, `read`
+and `write` (`true` or absent), `from` (`manual` or `nip65`) and `state`
+(`connected`, `connecting`, `failed`). Parts: `url` (an input), `add`, `nip65`
+(a checkbox), and inside an item `remove`, `read` and `write` (checkboxes; fixed
+for `nip65` entries). It is usable without a viewer, except for the `nip65`
+part. A change takes effect in all elements of the page at once and dispatches
+`ss-relays` on `document` with `detail: ViewerRelays`.
+
+### 2.16 Not specified here
 
 - Rendering the elements on the server, for readers without JavaScript and for
   link previews. The tags are designed so that a later version can expand them
