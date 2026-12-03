@@ -7,6 +7,9 @@
  *
  * The manifest names the action relative to the client's base, so the path is
  * `/share` without a site and `/app/share` with one (`docs/SITES.md`, 2.3).
+ * With a site, `/share` is still answered, for an app installed before the
+ * site whose manifest has not been refreshed yet; both redirect to the share
+ * view under `/app/`.
  * @module
  */
 

@@ -91,6 +91,19 @@ Deno.test("a directory without a slash is redirected with its query", async () =
   });
 });
 
+Deno.test("a path starting with // is redirected below the node, not to another host", async () => {
+  await withSite(SITE, async (fixture) => {
+    for (const path of ["//notes?x=1", "///notes?x=1"]) {
+      const response = await get(fixture, path);
+      assertEquals(response.status, 308, path);
+      const location = response.headers.get("location")!;
+      assert(/^\/[^/\\]/.test(location), location);
+      assertEquals(location, "/notes/?x=1", path);
+      await response.body?.cancel();
+    }
+  });
+});
+
 Deno.test("a last segment with an extension is not redirected", async () => {
   await withSite(SITE, async (fixture) => {
     const response = await get(fixture, "/v1.2");
@@ -163,6 +176,30 @@ Deno.test("not found serves the site's 404.html with status 404", async () => {
       assertEquals(await head.text(), "");
     },
   );
+});
+
+Deno.test("XHTML and SVG documents of the site have the CSP too", async () => {
+  await withSite({
+    "/page.xhtml":
+      '<html xmlns="http://www.w3.org/1999/xhtml"><script>1</script></html>',
+    "/picture.svg":
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>',
+    "/data.json": "{}",
+  }, async (fixture) => {
+    for (const path of ["/page.xhtml", "/picture.svg"]) {
+      const response = await get(fixture, path);
+      assertEquals(response.status, 200, path);
+      assertEquals(
+        response.headers.get("content-security-policy"),
+        DEFAULT_SITE_CSP,
+        path,
+      );
+      await response.body?.cancel();
+    }
+    const json = await get(fixture, "/data.json");
+    assertEquals(json.headers.get("content-security-policy"), null);
+    await json.body?.cancel();
+  });
 });
 
 Deno.test("SITE_CSP replaces the policy and off removes it", async () => {

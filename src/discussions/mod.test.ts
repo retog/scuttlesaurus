@@ -454,6 +454,105 @@ Deno.test("log: newest first, before and limit, erasing, logDays", () =>
     assertEquals(await discussions.log({ limit: 50 }), []);
   }));
 
+Deno.test("a held comment stays held when its author becomes trusted", () =>
+  withDiscussions(async ({ discussions, events, roles }) => {
+    const visitor = keyPair();
+    const comment = addressComment(visitor, community);
+    assertEquals(
+      (await discussions.submit(comment, fromRelay)).verdict,
+      "held",
+    );
+    // A moderator accepts the join request but does not act on the comment.
+    roles.members = [...roles.members!, visitor.pubkey];
+    assertEquals(
+      await discussions.gate(comment, "wss://relay.example/"),
+      "held",
+    );
+    assertEquals(await discussions.submit(comment, fromRelay), {
+      verdict: "held",
+      message: "duplicate: already held for moderation",
+    });
+    assertFalse(events.has(comment.id));
+    assertEquals(
+      (await discussions.held()).map((entry) => entry.event.id),
+      [comment.id],
+    );
+    assertEquals(await discussions.status(comment.id), "pending");
+  }));
+
+Deno.test("a held entry of a comment stored meanwhile is erased, not rejected", () =>
+  withDiscussions(async ({ discussions, events }) => {
+    const comment = pageComment(keyPair(), PAGE);
+    await discussions.submit(comment, fromRelay);
+    // As a store left by an earlier version: the comment reached the graph
+    // while it was held.
+    await events.add(comment);
+    assertEquals(await discussions.status(comment.id), "published");
+    assertEquals(await discussions.held(), []);
+    assertFalse(await discussions.reject(comment.id, callBy(owner)));
+    assertEquals(await discussions.log({ limit: 10 }), []);
+  }));
+
+Deno.test("a rejected comment is not held again when it is offered again", () =>
+  withDiscussions(async ({ discussions, events, reopen }) => {
+    const relay = "wss://relay.example/";
+    const author = keyPair();
+    const comment = addressComment(author, community);
+    assertEquals(await discussions.gate(comment, relay), "held");
+    assert(await discussions.reject(comment.id, callBy(moderator)));
+    assertEquals(await discussions.gate(comment, relay), "drop");
+    assertEquals(await discussions.submit(comment, fromRelay), {
+      verdict: "refuse",
+      message: "blocked: this comment was rejected by a moderator",
+    });
+    assertEquals(await discussions.held(), []);
+    // It does not count toward the author's limit.
+    for (let i = 0; i < 3; i++) {
+      const other = addressComment(author, community, { content: `${i}` });
+      assertEquals(await discussions.gate(other, relay), "held");
+    }
+    // The rejection survives a restart.
+    const reopened = await reopen();
+    assertEquals(await reopened.gate(comment, relay), "drop");
+    // A moderator may still admit it explicitly.
+    assertEquals(await reopened.admit(comment, callBy(moderator)), {
+      ok: true,
+    });
+    assert(events.has(comment.id));
+  }));
+
+Deno.test("replication without publicUrl refuses a muted author on an own page", () =>
+  withDiscussions(async ({ discussions, roles }) => {
+    const relay = "wss://relay.example/";
+    roles.muted = [friend.pubkey];
+    // The own origin is not known: the page is not hosted, but the author is
+    // muted, so the comment is dropped as over the relay.
+    assertEquals(
+      await discussions.gate(pageComment(friend, PAGE), relay),
+      "drop",
+    );
+    // Anything else of a muted author is left to the store.
+    assertEquals(await discussions.gate(signedEvent(friend), relay), "store");
+  }));
+
+Deno.test("replication without publicUrl takes the origins the node was reached at as own", () =>
+  withDiscussions(async ({ discussions }) => {
+    const relay = "wss://relay.example/";
+    assertEquals(
+      await discussions.gate(pageComment(keyPair(), PAGE), relay),
+      "store",
+    );
+    await discussions.submit(signedEvent(keyPair()), fromRelay);
+    assertEquals(
+      await discussions.gate(pageComment(keyPair(), PAGE), relay),
+      "held",
+    );
+    assertEquals(
+      await discussions.gate(pageComment(friend, PAGE), relay),
+      "store",
+    );
+  }));
+
 Deno.test("held comments survive a restart and expire after pendingDays", () =>
   withDiscussions(async ({ discussions, clock, reopen, roles }) => {
     const comment = pageComment(keyPair(), PAGE);

@@ -164,27 +164,36 @@ export class StoreCommunityRoles implements CommunityRoles {
    * Whether a stored event can change a role: the owner's moderator set or
    * member set, a moderator's member set, the owner's mute list, or a deletion
    * by the owner or a moderator that may retract one of them.
+   *
+   * While a recomputation is running or due, the moderators are not known
+   * yet: a member set or deletion stored then by an author who is about to
+   * become a moderator counts too, so that the next run reads it
+   * (`docs/SITES.md`, 2.10: roles are recomputed when a member set of a
+   * moderator is stored).
    */
   #isRelevant(event: NostrEvent): boolean {
     const owner = this.#config.owner;
     if (owner === undefined) return false;
     const id = this.#config.community.id;
     const byOwner = event.pubkey === owner;
-    const byModerator = byOwner || this.isModerator(event.pubkey);
+    const changing = this.#running || this.#next !== undefined ||
+      this.#timer !== undefined;
+    const mayBeModerator = byOwner || changing ||
+      this.isModerator(event.pubkey);
     switch (event.kind) {
       case MUTE_LIST:
         return byOwner;
       case FOLLOW_SET: {
         if (id === undefined) return false;
         const d = event.tags.find((tag) => tag[0] === "d")?.[1];
-        if (d === id) return byModerator;
+        if (d === id) return mayBeModerator;
         return byOwner && d === moderatorSetId(id);
       }
       case DELETION:
         // NIP-09: an `e` tag does not say what it points at, so any deletion
         // by an author whose lists matter counts; deletions are rare and
         // recomputation is debounced.
-        if (!byModerator) return false;
+        if (!mayBeModerator) return false;
         return event.tags.some((tag) =>
           tag[0] === "e" ||
           (tag[0] === "a" && typeof tag[1] === "string" &&

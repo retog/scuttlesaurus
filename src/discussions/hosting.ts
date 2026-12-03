@@ -61,11 +61,16 @@ export function ownOrigin(
  *    author is a graph author or a member: as row 2.
  *
  * @param requestOrigin The origin of the request at hand; see {@link ownOrigin}.
+ * @param reachedAt When there is no own origin (replication without
+ *   `publicUrl`): the origins the node was reached at lately, each taken as
+ *   the own origin, so that replication decides a page comment as the relay
+ *   would (2.11: "from the relay or from replication alike").
  */
 export async function hostingOf(
   context: HostingContext,
   event: NostrEvent,
   requestOrigin: string | undefined,
+  reachedAt: readonly string[] = [],
 ): Promise<Hosting | undefined> {
   const root = commentRoot(event);
   if (root === undefined) return undefined;
@@ -90,7 +95,8 @@ export async function hostingOf(
     const origin = pageOrigin(root.value);
     const own = ownOrigin(config, requestOrigin);
     const hosted = origin !== undefined &&
-      (origin === own || config.discussions.origins.includes(origin));
+      (origin === own || config.discussions.origins.includes(origin) ||
+        (own === undefined && reachedAt.includes(origin)));
     return hosted
       ? { row: "page", root, trusted: authorOrMember, lane: visitors }
       : undefined;

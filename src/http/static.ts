@@ -24,8 +24,15 @@ export const LIBRARY_PATHS: ReadonlySet<string> = new Set([
   "/scuttlesaurus.css",
 ]);
 
-/** The `<base>` element that `index.html` is built with. */
-const BUILT_BASE = '<base href="/">';
+/**
+ * The `<base>` element that `index.html` is built with, `<base href="/" />`
+ * in `web/static/index.html`. Any whitespace, either quote and an optional
+ * self-closing slash are accepted (SITES.md, 2.3).
+ */
+const BUILT_BASE = /<base\s+href=(["'])\/\1\s*\/?>/i;
+
+/** The opening `<head>` tag, after which a missing `<base>` is inserted. */
+const HEAD_START = /<head(\s[^>]*)?>/i;
 
 /** The message for a node whose web client has not been built. */
 const NOT_BUILT = "The web client has not been built. Run `deno task build`.";
@@ -95,6 +102,22 @@ export async function serveLibrary(
 }
 
 /**
+ * The text of `index.html` with its `<base href="/">` (in any of its written
+ * forms) replaced by `<base href="BASE">`, so that the client's relative URLs
+ * resolve below BASE (SITES.md, 2.3). A page without that element gets one
+ * right after `<head>`, so that a change of the template cannot leave the
+ * client resolving its files at the root, where the site answers.
+ */
+export function rebaseIndexHtml(html: string, base: string): string {
+  const element = `<base href="${base}">`;
+  if (BUILT_BASE.test(html)) return html.replace(BUILT_BASE, element);
+  const head = HEAD_START.exec(html);
+  if (head === null) return element + html;
+  const end = head.index + head[0].length;
+  return html.slice(0, end) + element + html.slice(end);
+}
+
+/**
  * `index.html` with its `<base href="/">` replaced by `<base href="BASE">`.
  * The body differs from the file, so it is sent whole, without validators.
  */
@@ -103,10 +126,7 @@ async function rebasedIndex(
   index: string,
   base: string,
 ): Promise<Response> {
-  const html = (await Deno.readTextFile(index)).replace(
-    BUILT_BASE,
-    `<base href="${base}">`,
-  );
+  const html = rebaseIndexHtml(await Deno.readTextFile(index), base);
   const body = new TextEncoder().encode(html);
   return new Response(request.method === "HEAD" ? null : body, {
     status: 200,

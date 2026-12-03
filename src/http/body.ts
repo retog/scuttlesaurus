@@ -54,14 +54,36 @@ export async function readBody(
 }
 
 /**
+ * Decode a body as UTF-8 without loss: invalid bytes are refused rather than
+ * replaced, and a byte order mark is kept (and so refused by JSON). The text
+ * encodes back to exactly these bytes, which a moderation log entry needs:
+ * its `body` is the request body verbatim, matching the signed payload hash
+ * (`docs/SITES.md`, 2.11).
+ *
+ * @throws {HttpError} 400 when the bytes are not UTF-8.
+ */
+export function decodeUtf8Exact(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      bytes,
+    );
+  } catch {
+    throw new HttpError(400, "the body must be UTF-8");
+  }
+}
+
+/**
  * Parse a body as a JSON object.
  *
- * @throws {HttpError} 400 when the body is not a JSON object.
+ * @throws {HttpError} 400 when the body is not UTF-8 or not a JSON object.
  */
-export function parseJsonObject(bytes: Uint8Array): Record<string, unknown> {
+export function parseJsonObject(
+  body: Uint8Array | string,
+): Record<string, unknown> {
+  const text = typeof body === "string" ? body : decodeUtf8Exact(body);
   let value: unknown;
   try {
-    value = JSON.parse(new TextDecoder().decode(bytes));
+    value = JSON.parse(text);
   } catch {
     throw new HttpError(400, "the body must be JSON");
   }
