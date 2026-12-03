@@ -17,7 +17,7 @@ import type { Event, EventTemplate } from "@nostr/tools/core";
 import { normalizeURL } from "@nostr/tools/utils";
 import { fetchEvents } from "./relay.ts";
 import { publish, session } from "./session.ts";
-import { pubkeyTerm, select } from "./sparql.ts";
+import { notDeleted, PREFIXES, pubkeyTerm, select } from "./sparql.ts";
 
 /** Kind of a NIP-65 relay list. */
 export const RELAY_LIST_KIND = 10002;
@@ -272,17 +272,26 @@ export function saveRelayList(
 const SEEN_LIMIT = 25;
 
 /**
+ * The SPARQL query behind {@link fetchSeenRelays}. Deleted events (NIP-09)
+ * do not count, as in the replicator's relay scores.
+ */
+export function seenRelaysQuery(pubkey: string): string {
+  return `${PREFIXES}
+    SELECT ?relay (COUNT(DISTINCT ?e) AS ?n) WHERE {
+      ?e nostr:author ${pubkeyTerm(pubkey)} ; nostr:seenOn ?relay .
+      ${notDeleted("?e")}
+    }
+    GROUP BY ?relay
+    ORDER BY DESC(?n)
+    LIMIT ${SEEN_LIMIT}`;
+}
+
+/**
  * The relays the node received events of `pubkey` from (`nostr:seenOn`),
  * with the number of events per relay, most first.
  */
 export async function fetchSeenRelays(pubkey: string): Promise<SeenRelay[]> {
-  const rows = await select(`
-    SELECT ?relay (COUNT(DISTINCT ?e) AS ?n) WHERE {
-      ?e nostr:author ${pubkeyTerm(pubkey)} ; nostr:seenOn ?relay .
-    }
-    GROUP BY ?relay
-    ORDER BY DESC(?n)
-    LIMIT ${SEEN_LIMIT}`);
+  const rows = await select(seenRelaysQuery(pubkey));
   return rows.flatMap((row) =>
     row.relay && row.n ? [{ url: row.relay, events: Number(row.n) }] : []
   );

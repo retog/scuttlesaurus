@@ -2,6 +2,9 @@
 /** Reading and writing a NIP-65 relay list without dropping anything. */
 import { assertEquals, assertInstanceOf, assertRejects } from "@std/assert";
 import type { Event, EventTemplate } from "@nostr/tools/core";
+import { createEventStore } from "../../../src/store/event_store.ts";
+import { config, identities, sign } from "../../../src/store/test_util.ts";
+import { MemoryTripleStore } from "../../../src/testing/mod.ts";
 import {
   missingSeenRelays,
   nextCreatedAt,
@@ -12,6 +15,7 @@ import {
   sameRelayList,
   saveRelayList,
   type SaveRelayListDeps,
+  seenRelaysQuery,
   withRelayListLock,
 } from "./relay_list.ts";
 
@@ -274,4 +278,28 @@ Deno.test("relay list save: nothing is published without a relay or a key", asyn
     "Sign in",
   );
   assertEquals(node.published, []);
+});
+
+Deno.test("relay list: seen relays count only events that still exist", async () => {
+  const [alice] = identities(1);
+  const memory = new MemoryTripleStore();
+  const store = await createEventStore(memory, config());
+  try {
+    const kept = sign(alice, 1, { content: "kept" });
+    const gone = sign(alice, 1, { content: "gone" });
+    await store.add(kept, { seenOn: "wss://kept.example/" });
+    await store.add(gone, { seenOn: "wss://kept.example/" });
+    await store.add(gone, { seenOn: "wss://only-deleted.example/" });
+    await store.add(
+      sign(alice, 5, { tags: [["e", gone.id]] }),
+      { seenOn: "wss://kept.example/" },
+    );
+    const rows = await memory.select(seenRelaysQuery(alice.pubkey));
+    assertEquals(
+      rows.map((row) => [row.relay.value, Number(row.n.value)]),
+      [["wss://kept.example/", 2]], // the note and the deletion itself
+    );
+  } finally {
+    await store.close();
+  }
 });
