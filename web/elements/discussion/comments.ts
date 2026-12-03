@@ -25,8 +25,8 @@
  * `ss-reply` on `document` with `{ event }`; `dismiss` removes the viewer's
  * own outbox entry. `remove` and `admit` are moderator actions (2.16): the
  * elements carrying them are removed from the item for everybody but
- * moderators (and `remove` from external items, `admit` from home items);
- * what they do is registered with {@link registerCommentAction} by the
+ * moderators (and `remove` from external items and from items the node's
+ * relay did not deliver, `admit` from home items); what they do is registered with {@link registerCommentAction} by the
  * moderation elements.
  *
  * Isolation: no event received from a relay is sent anywhere by this
@@ -45,6 +45,7 @@ import {
   type ProfileFields,
 } from "../core/fields.ts";
 import { sanitizeHtml } from "../core/sanitize.ts";
+import { nodeStatus, relayOf } from "../core/node.ts";
 import { getViewer, type Viewer } from "../core/viewer.ts";
 import {
   askNodeStatus,
@@ -66,7 +67,7 @@ import {
   readRelays,
   relaysOf,
 } from "./reading.ts";
-import { onViewerRelays } from "./relays.ts";
+import { normalizeRelayUrl, onViewerRelays } from "./relays.ts";
 import {
   isCommentOf,
   resolveRoot,
@@ -98,6 +99,8 @@ export interface CommentActionContext {
   home: readonly string[];
   /** The element's node, if any. */
   node: string | null;
+  /** Whether the node's relay delivered the comment (needed by `remove`). */
+  nodeRelay: boolean;
 }
 
 /** An item action registered by another element (2.16: `remove`, `admit`). */
@@ -130,18 +133,21 @@ export function isModerator(viewer: Pick<Viewer, "role">): boolean {
 
 /**
  * Whether a control with `data-ss-action="<action>"` stays in an item
- * (2.16): `remove` only on `home` items and `admit` only on `external` items,
- * both for moderators only; `dismiss` only on the viewer's outbox entries.
+ * (2.16): `remove` only on `home` items that the relay of the element's node
+ * delivered (`nodeRelay`; only the node can remove what it stores) and
+ * `admit` only on `external` items, both for moderators only; `dismiss` only
+ * on the viewer's outbox entries.
  */
 export function actionAllowed(
   action: string,
   item: Item,
   viewer: Pick<Viewer, "role">,
   inOutbox: boolean,
+  nodeRelay = false,
 ): boolean {
   switch (action) {
     case "remove":
-      return isModerator(viewer) && item.source === "home";
+      return isModerator(viewer) && item.source === "home" && nodeRelay;
     case "admit":
       return isModerator(viewer) && item.source === "external";
     case "dismiss":
@@ -241,6 +247,7 @@ export class SsComments extends SsElement {
   #relays?: ElementRelays;
   #read: string[] = [];
   #home = new Set<string>();
+  #nodeRelay?: string;
   #profiles = new Map<string, ProfileFields>();
   #muted = new Set<string>();
   #outbox = new Map<string, OutboxEntry>();
@@ -291,8 +298,12 @@ export class SsComments extends SsElement {
     this.#isCurrent = isCurrent;
     clearTimeout(this.#renderTimer);
     this.onCleanup(onViewerRelays(() => void this.refresh()));
-    const relays = await relaysOf(this);
+    const [relays, nodeRelay] = await Promise.all([
+      relaysOf(this),
+      this.#nodeRelayOf(),
+    ]);
     if (!isCurrent()) return;
+    this.#nodeRelay = nodeRelay;
     const root = await resolveRoot(this.getAttribute("root"), {
       node: this.node,
       location: globalThis.location?.href ?? "",
@@ -351,6 +362,23 @@ export class SsComments extends SsElement {
       clearTimeout(this.#renderTimer);
     });
     if (this.flag("live")) this.#subscribe(isCurrent);
+  }
+
+  /** The relay of the element's node (2.4), normalized, if it has a node. */
+  async #nodeRelayOf(): Promise<string | undefined> {
+    const node = this.node;
+    if (!node) return undefined;
+    const status = await nodeStatus(node).catch(() => undefined);
+    return normalizeRelayUrl(relayOf(node, status));
+  }
+
+  /**
+   * Whether the relay of the element's node delivered (or accepted) the
+   * event: only then does `remove` apply (2.16).
+   */
+  #nodeDelivered(id: string | undefined): boolean {
+    const entry = id ? this.#thread?.get(id) : undefined;
+    return !!entry && !!this.#nodeRelay && entry.relays.has(this.#nodeRelay);
   }
 
   /** Load the next page and render. */
@@ -478,10 +506,12 @@ export class SsComments extends SsElement {
     }
     const entries = entriesFor(rootKey(this.#root), viewer, loadOutbox());
     const next = new Map(entries.map((e) => [e.event.id, e]));
-    // A dismissed entry that no relay delivered disappears.
+    // A dismissed entry that no relay delivered disappears. An entry that
+    // left the outbox because a relay accepted it (published, 2.14) is no
+    // dismissal: it is `delivered` (see #onRelayOutcome) or `home`.
     for (const id of this.#outbox.keys()) {
       const entry = this.#thread.get(id);
-      if (!next.has(id) && entry && !entry.delivered) {
+      if (!next.has(id) && entry && !entry.delivered && !entry.home) {
         this.#thread.remove(id);
       }
     }
@@ -511,7 +541,14 @@ export class SsComments extends SsElement {
     this.#scheduleRender();
   }
 
-  /** `ss-relay`: an outcome changed; accepted and held events count as delivered by that relay. */
+  /**
+   * `ss-relay`: an outcome changed; accepted and held events count as
+   * delivered by that relay (2.13 `relays`). An accepted event is
+   * `delivered`: a relay holds it, so it stays an item when its outbox entry
+   * goes (2.14, an answer after `timeout` or a retry makes it `published`).
+   * `source` becomes `home` only when one of this element's own home relays
+   * accepted it, not a home relay of the publishing element (2.13).
+   */
   #onRelayOutcome(
     detail: Partial<TargetOutcome> & { event?: Event },
     render = true,
@@ -520,7 +557,10 @@ export class SsComments extends SsElement {
     if (!entry || !detail.url) return;
     if (detail.outcome === "accepted" || detail.outcome === "pending") {
       entry.relays.add(detail.url);
-      if (detail.outcome === "accepted" && detail.home) entry.home = true;
+      if (detail.outcome === "accepted") {
+        entry.delivered = true;
+        if (this.#home.has(detail.url)) entry.home = true;
+      }
       if (render) this.#scheduleRender();
     }
   }
@@ -606,7 +646,10 @@ export class SsComments extends SsElement {
       for (const control of controls) {
         const action = control.getAttribute("data-ss-action") ?? "";
         const inOutbox = this.#outbox.has(item.id ?? "");
-        if (!actionAllowed(action, item, viewer, inOutbox)) control.remove();
+        const nodeRelay = this.#nodeDelivered(item.id);
+        if (!actionAllowed(action, item, viewer, inOutbox, nodeRelay)) {
+          control.remove();
+        }
       }
     }
   }
@@ -639,6 +682,7 @@ export class SsComments extends SsElement {
     }
     const registered = actions.get(action);
     if (!registered) return;
+    const nodeRelay = this.#nodeDelivered(entry.event.id);
     const context: CommentActionContext = {
       element: this,
       event: entry.event,
@@ -647,8 +691,15 @@ export class SsComments extends SsElement {
       control,
       home: this.#relays?.home ?? [],
       node: this.node,
+      nodeRelay,
     };
-    Promise.resolve().then(() => registered.run(context)).catch((error) => {
+    Promise.resolve().then(() => {
+      // 2.16: only the node can remove, and only what its relay delivered.
+      if (action === "remove" && !nodeRelay) {
+        throw new Error("the node's relay did not deliver this comment");
+      }
+      return registered.run(context);
+    }).catch((error) => {
       console.error(error);
       this.dispatchEvent(
         new CustomEvent("ss-action-error", {

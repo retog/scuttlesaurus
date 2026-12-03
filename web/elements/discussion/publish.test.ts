@@ -29,6 +29,40 @@ Deno.test("outcomes of OK answers", () => {
     "pending",
   );
   assertEquals(outcomeOf({ ok: false, message: "blocked: no" }), "refused");
+  // 2.11: a node answers a comment it already holds with `duplicate:`.
+  assertEquals(
+    outcomeOf({ ok: true, message: "duplicate: already held for moderation" }),
+    "pending",
+  );
+  assertEquals(
+    outcomeOf({ ok: true, message: "duplicate: already have this event" }),
+    "accepted",
+  );
+});
+
+Deno.test("publication: a retry answered `duplicate: already held` stays pending", () => {
+  const { waiting, send } = scripted();
+  const settled: string[] = [];
+  const publication = new Publication(
+    EVENT,
+    [{ url: "h", home: true }],
+    () => {},
+    (p) => settled.push(p.status),
+    send,
+    10_000,
+  );
+  publication.start();
+  waiting.get("h")!.unreachable();
+  assertEquals(settled, ["failed"]);
+  assertEquals(publication.retry(), true);
+  waiting.get("h")!.answer({
+    ok: true,
+    message: "duplicate: already held for moderation",
+  });
+  assertEquals(publication.outcomes[0].outcome, "pending");
+  assertEquals(publication.status, "pending");
+  assertEquals(settled, ["failed", "pending"]);
+  publication.stop();
 });
 
 Deno.test("status: the first that applies", () => {

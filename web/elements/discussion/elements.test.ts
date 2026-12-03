@@ -12,6 +12,7 @@ import {
   generateSecretKey,
   getPublicKey,
 } from "@nostr/tools/pure";
+import { neventEncode } from "@nostr/tools/nip19";
 import { loginWithExtension, logout } from "../../src/lib/session.ts";
 import { type FakeRelay, startFakeRelay } from "../testing/fake_relay.ts";
 import "../main.ts";
@@ -20,7 +21,11 @@ import { clearRelayInfo, leadingZeroBits } from "./pow.ts";
 import { clearProfiles } from "./reading.ts";
 import { clearViewerLists, setViewerRelays } from "./relays.ts";
 import { commentTags, type Root } from "./root.ts";
-import { loadOutbox } from "./outbox.ts";
+import { loadOutbox, putEntry, removeEntry } from "./outbox.ts";
+import type { SsComments } from "./comments.ts";
+import type { TargetOutcome } from "./publish.ts";
+import { invalidateNode } from "../core/node.ts";
+import { refreshViewer } from "../core/viewer.ts";
 
 // linkedom's Event class on globalThis breaks Deno's WebSocket events: keep
 // it for DOM events only and give Deno its own back.
@@ -450,6 +455,50 @@ test("ss-compose without root: a kind 1 note to the home relays", async () => {
   assertEquals(loadOutbox(), []);
 });
 
+test("ss-compose reply-to: the nevent's relay hint is not contacted", async () => {
+  await reset();
+  const home = relay();
+  const hinted = relay();
+  const parent = finalizeEvent({
+    kind: 1,
+    created_at: ++at,
+    content: "parent note",
+    tags: [],
+  }, alice);
+  hinted.events.push(parent);
+  await loginWithExtension();
+  const nevent = neventEncode({
+    id: parent.id,
+    author: parent.pubkey,
+    relays: [hinted.url],
+  });
+  const compose = mount(
+    `<ss-compose reply-to="${nevent}" relays="${home.url}"></ss-compose>`,
+  );
+  await settled(compose, "ready");
+  compose.querySelector<HTMLTextAreaElement>("[data-ss-part=text]")!.value =
+    "a reply";
+  const published = new Promise<{ status: string; event: Event }>((resolve) =>
+    compose.addEventListener(
+      "ss-publish",
+      (e) => resolve((e as CustomEvent).detail),
+      { once: true },
+    )
+  );
+  click(compose.querySelector("[data-ss-part=submit]")!);
+  const detail = await published;
+  assertEquals(detail.status, "published");
+  // 2.12: neither a home nor a viewer relay.
+  assertEquals(hinted.requests, []);
+  assertEquals(hinted.published, []);
+  // The author named by the nevent is still replied to.
+  assert(detail.event.tags.some((t) => t[0] === "e" && t[1] === parent.id));
+  assert(
+    detail.event.tags.some((t) => t[0] === "p" && t[1] === getPublicKey(alice)),
+  );
+  await reset();
+});
+
 test("ss-relays: rows with state, adding a relay applies to every element", async () => {
   await reset();
   const home = relay();
@@ -498,6 +547,145 @@ test("ss-relays: rows with state, adding a relay applies to every element", asyn
   );
   await wait(100);
   assertEquals(element.querySelectorAll(".ss-relay").length, 1);
+  await reset();
+});
+
+test("ss-comments: published by a late answer stays an item; source home only from its own home relays", async () => {
+  await reset();
+  const home = relay();
+  const other = relay();
+  await loginWithExtension();
+  const comments = mount(
+    `<ss-comments root="${URL_ROOT}" relays="${home.url}"></ss-comments>`,
+  ) as SsComments;
+  await settled(comments, "empty");
+  const outcome = (
+    url: string,
+    value: TargetOutcome["outcome"],
+  ): TargetOutcome => ({ url, home: true, outcome: value, message: "" });
+  // 2.14: the sending settled `failed` (timeout), so it is in the outbox.
+  const late = comment(viewerKey, "late");
+  putEntry({
+    event: late,
+    root: `I:${URL_ROOT}`,
+    outcomes: [outcome(home.url, "timeout")],
+    status: "failed",
+    savedAt: Date.now(),
+    nodes: [],
+  });
+  document.dispatchEvent(
+    new CustomEvent("ss-publish", {
+      detail: {
+        event: late,
+        status: "failed",
+        outcomes: [outcome(home.url, "timeout")],
+      },
+    }),
+  );
+  await wait(100);
+  assertEquals(comments.items().map((i) => [i.id, i.status]), [
+    [late.id, "failed"],
+  ]);
+  // The late answer: `ss-relay`, then the entry goes as `published`.
+  document.dispatchEvent(
+    new CustomEvent("ss-relay", {
+      detail: { event: late, ...outcome(home.url, "accepted") },
+    }),
+  );
+  removeEntry(late.id);
+  await wait(100);
+  assertEquals(
+    comments.items().map((i) => [i.id, i.source, i.status, i.relays]),
+    [[late.id, "home", "published", home.url]],
+  );
+  // Accepted by a home relay of another element (a `<ss-compose>` with
+  // other `relays`): not a home relay of this one, so `external` (2.13).
+  const elsewhere = comment(viewerKey, "elsewhere");
+  document.dispatchEvent(
+    new CustomEvent("ss-publish", {
+      detail: {
+        event: elsewhere,
+        status: "published",
+        outcomes: [outcome(other.url, "accepted")],
+      },
+    }),
+  );
+  await wait(100);
+  const item = comments.items().find((i) => i.id === elsewhere.id)!;
+  assertEquals([item.source, item.relays], ["external", other.url]);
+  await reset();
+});
+
+test("ss-comments: remove only on items the node's relay delivered", async () => {
+  await reset();
+  const nodeRelay = relay();
+  const other = relay();
+  const node = nodeRelay.url.replace("ws://", "http://").replace(/\/$/, "");
+  const meta = document.createElement("meta");
+  meta.setAttribute("name", "ss-node");
+  meta.setAttribute("content", node);
+  document.head.append(meta);
+  try {
+    http.set(`${node}/api/community/role/${VIEWER}`, { role: "moderator" });
+    invalidateNode();
+    await loginWithExtension();
+    await refreshViewer();
+    const onNode = comment(alice, "on the node");
+    const notOnNode = comment(bob, "only on another home relay");
+    nodeRelay.events.push(onNode);
+    other.events.push(notOnNode);
+    const comments = mount(
+      `<ss-comments root="${URL_ROOT}" relays="${other.url} ${nodeRelay.url}"></ss-comments>`,
+    );
+    await settled(comments, "ready");
+    const actionsOf = (id: string) =>
+      Array.from(
+        comments.querySelectorAll(
+          `article[data-ss-id="${id}"] [data-ss-action]`,
+        ),
+      ).map((c) => c.getAttribute("data-ss-action"));
+    assertEquals(actionsOf(onNode.id), ["reply", "remove"]);
+    assertEquals(actionsOf(notOnNode.id), ["reply"]);
+  } finally {
+    meta.remove();
+    invalidateNode();
+    await reset();
+    await refreshViewer();
+  }
+});
+
+test("ss-relays: no connection to relays beyond the effective viewer relays", async () => {
+  await reset();
+  const home = relay();
+  // Nine read relays added by hand: 2.12 uses the first 8 only.
+  const manual = Array.from({ length: 9 }, () => relay());
+  setViewerRelays({
+    home: true,
+    nip65: false,
+    read: manual.map((r) => r.url),
+    write: [],
+  });
+  const element = mount(`<ss-relays relays="${home.url}"></ss-relays>`);
+  await settled(element, "ready");
+  await wait(300);
+  const states = Array.from(element.querySelectorAll(".ss-relay")).map((r) =>
+    r.querySelector(".ss-relay-state")?.textContent
+  );
+  assertEquals(states, [
+    "connected",
+    ...Array(8).fill("connected"),
+    "",
+  ]);
+  // The ninth is listed, so that it can be removed, but never contacted.
+  const last = element.querySelectorAll(".ss-relay")[9];
+  assertEquals(
+    last.querySelector(".ss-relay-url")?.textContent,
+    manual[8].url,
+  );
+  assertEquals(
+    (last.querySelector("[data-ss-part=remove]") as HTMLElement).hidden,
+    false,
+  );
   await reset();
 });
 

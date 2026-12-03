@@ -41,7 +41,7 @@ import {
   targetsOf,
 } from "./publish.ts";
 import { type ElementRelays, readProfiles, relaysOf } from "./reading.ts";
-import { normalizeRelayUrl, onViewerRelays } from "./relays.ts";
+import { onViewerRelays } from "./relays.ts";
 import {
   commentTags,
   isCommentOf,
@@ -320,7 +320,11 @@ export class SsCompose extends SsElement {
     }
   }
 
-  /** The kind 1 event replied to by `reply-to`, if any. */
+  /**
+   * The kind 1 event replied to by `reply-to`, if any, looked up on the home
+   * relays and the viewer read relays only (2.12); without it, the author
+   * named by a `nevent1…` (2.14).
+   */
   async #replyToEvent(): Promise<
     Pick<Event, "id" | "pubkey" | "tags"> | undefined
   > {
@@ -330,10 +334,14 @@ export class SsCompose extends SsElement {
     if (!decoded || (decoded.type !== "note" && decoded.type !== "nevent")) {
       throw new Error(`reply-to is not a note1… or nevent1…: ${value}`);
     }
-    const hints = decoded.type === "nevent"
-      ? decoded.relays.map(normalizeRelayUrl).filter((u): u is string => !!u)
-      : [];
-    const relays = [...new Set([...hints, ...(this.#relays?.home ?? [])])];
+    // 2.12: only home and viewer relays are contacted, never the relay
+    // hints of the nevent (the exception of 2.13 is for `root` alone).
+    const relays = [
+      ...new Set([
+        ...(this.#relays?.home ?? []),
+        ...(this.#relays?.viewer.read ?? []),
+      ]),
+    ];
     const found = await findEventOn(decoded.id, relays);
     if (found) return found;
     const author = decoded.type === "nevent" ? decoded.author : undefined;
