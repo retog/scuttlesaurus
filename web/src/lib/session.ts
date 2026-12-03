@@ -13,6 +13,10 @@
  * on a reload; the connection is re-established in the background and on the
  * first signature.
  *
+ * The element library shares this module: on-site with the same storage keys
+ * as the web client, off-site with keys of its own and without `local` mode
+ * (see `session_policy.ts`; contract: `docs/SITES.md`, 2.4 and 2.17).
+ *
  * @module
  */
 import { computed, signal } from "@preact/signals";
@@ -34,6 +38,7 @@ import {
   signRemote,
   warmUpRemote,
 } from "./remote_signer.ts";
+import { sessionPolicy } from "./session_policy.ts";
 
 /** How the current identity signs. */
 export type SessionMode = "extension" | "remote" | "local" | "readonly";
@@ -57,10 +62,12 @@ declare global {
   }
 }
 
-const SESSION_KEY = "scuttlesaurus.session";
-const SECRET_KEY = "scuttlesaurus.secretKey";
+// The keys follow the policy in force when this module is evaluated (see
+// `session_policy.ts`): the web client's, or the element library's off-site.
+const SESSION_KEY = `${sessionPolicy.prefix}session`;
+const SECRET_KEY = `${sessionPolicy.prefix}secretKey`;
 /** NIP-46 reconnect data: the client key (not the user's), signer and relays. */
-const REMOTE_KEY = "scuttlesaurus.remote";
+const REMOTE_KEY = `${sessionPolicy.prefix}remote`;
 
 function read(key: string): string | null {
   try {
@@ -102,6 +109,7 @@ function load(): Session | null {
     const parsed = JSON.parse(read(SESSION_KEY) ?? "null") as Session | null;
     if (!parsed || !/^[0-9a-f]{64}$/.test(parsed.pubkey)) return null;
     if (parsed.mode === "local" && !read(SECRET_KEY)) return null;
+    if (parsed.mode === "local" && !sessionPolicy.allowLocal) return null;
     if (!["extension", "remote", "local", "readonly"].includes(parsed.mode)) {
       return null;
     }
@@ -180,8 +188,19 @@ function parseSecretKey(input: string): Uint8Array {
   throw new Error("That is not a valid nsec or 64-character hex key");
 }
 
-/** Log in with a secret key (nsec or hex); it is kept in localStorage. */
+/** Whether this session may keep a secret key in the browser (`local` mode). */
+export function localKeysAllowed(): boolean {
+  return sessionPolicy.allowLocal;
+}
+
+/**
+ * Log in with a secret key (nsec or hex); it is kept in localStorage. Throws
+ * where the session policy does not allow it (the element library off-site).
+ */
 export function loginWithSecretKey(nsecOrHex: string): Session {
+  if (!sessionPolicy.allowLocal) {
+    throw new Error("A secret key cannot be kept on this page");
+  }
   const secret = parseSecretKey(nsecOrHex);
   const next: Session = { pubkey: getPublicKey(secret), mode: "local" };
   forgetKeys();
@@ -199,6 +218,9 @@ export function createIdentity(): {
   npub: string;
   pubkey: string;
 } {
+  if (!sessionPolicy.allowLocal) {
+    throw new Error("A secret key cannot be created on this page");
+  }
   const secret = generateSecretKey();
   const session = loginWithSecretKey(bytesToHex(secret));
   return {
@@ -257,7 +279,7 @@ export async function signEvent(template: EventTemplate): Promise<Event> {
   if (current.mode === "remote") {
     return await signRemote(template, current.pubkey);
   }
-  const secret = read(SECRET_KEY);
+  const secret = sessionPolicy.allowLocal ? read(SECRET_KEY) : null;
   if (!secret) throw new Error("The stored secret key is missing");
   return finalizeEvent(template, hexToBytes(secret));
 }

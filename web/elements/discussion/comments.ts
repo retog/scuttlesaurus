@@ -1,0 +1,705 @@
+/**
+ * `<ss-comments>`: one discussion, read with the relay protocol from the
+ * home relays and the viewer read relays. Contract: `docs/SITES.md`, 2.13,
+ * with 2.12 (relays), 2.14 (the outbox) and the item actions of 2.16.
+ *
+ * Attributes: `root` (`page`, a URL, `community`, `note1…`, `nevent1…`,
+ * `naddr1…`; default `page`), `limit` (page size per relay, 1 to 200,
+ * default 50), `order` (`newest`, `oldest`), `live`, `relays`,
+ * `viewer-relays` (`on`, `off`), `item-url`, `profile-url`, `node`.
+ *
+ * States: `loading`, `ready`, `empty`, `error`, `no-relays`.
+ *
+ * Reading a page: one filter for the whole discussion to every read relay
+ * (per-relay cursors, `thread.ts`), then missing parents (`{"ids":[…]}`,
+ * batches of 100, at most 3 rounds), then deletions of the new items
+ * (`{"kinds":[5],"#e":[…]}`, batches of 100), then the authors' profiles.
+ * The viewer's own mute list (kind 10000) hides items. With `live`, new
+ * comments and deletions (of the newest 500 items) are followed.
+ *
+ * Items are event items (2.6) with `source`, `relays`, `parent`, `depth`,
+ * `orphan`, `reply-count` and, for the viewer's own comments, `status`.
+ * Every top-level node of an item gets `data-ss-source` and `data-ss-depth`.
+ *
+ * Item actions (`data-ss-action` inside an item): `reply` dispatches
+ * `ss-reply` on `document` with `{ event }`; `dismiss` removes the viewer's
+ * own outbox entry. `remove` and `admit` are moderator actions (2.16): the
+ * elements carrying them are removed from the item for everybody but
+ * moderators (and `remove` from external items, `admit` from home items);
+ * what they do is registered with {@link registerCommentAction} by the
+ * moderation elements.
+ *
+ * Isolation: no event received from a relay is sent anywhere by this
+ * element (moderator actions registered by others are the exception 2.16
+ * allows).
+ *
+ * @module
+ */
+import type { Event } from "@nostr/tools/core";
+import { belongsTo, h, type Item } from "../core/bind.ts";
+import { SsElement } from "../core/element.ts";
+import {
+  eventItem,
+  eventMarkup,
+  type ItemContext,
+  type ProfileFields,
+} from "../core/fields.ts";
+import { sanitizeHtml } from "../core/sanitize.ts";
+import { getViewer, type Viewer } from "../core/viewer.ts";
+import {
+  askNodeStatus,
+  entriesFor,
+  loadOutbox,
+  onOutbox,
+  type OutboxEntry,
+  reconcileEntry,
+  removeEntry,
+  setEntryStatus,
+} from "./outbox.ts";
+import { batches, fetchEach, poolRelay } from "./pool.ts";
+import type { PublishStatus, TargetOutcome } from "./publish.ts";
+import {
+  type ElementRelays,
+  mutedOf,
+  readNewest,
+  readProfiles,
+  readRelays,
+  relaysOf,
+} from "./reading.ts";
+import { onViewerRelays } from "./relays.ts";
+import {
+  isCommentOf,
+  resolveRoot,
+  type Root,
+  rootFilter,
+  rootKey,
+} from "./root.ts";
+import { findEventOn } from "./find.ts";
+import { type Entry, type Order, RelayCursors, Thread } from "./thread.ts";
+
+/** Rounds of parent completion per page (2.13). */
+export const PARENT_ROUNDS = 3;
+/** Items whose deletions are followed live (2.13). */
+export const LIVE_DELETIONS = 500;
+
+/** What an item action gets. */
+export interface CommentActionContext {
+  /** The element. */
+  element: SsComments;
+  /** The comment. */
+  event: Event;
+  /** `home` or `external`. */
+  source: "home" | "external";
+  /** The item's fields. */
+  item: Item;
+  /** The element carrying `data-ss-action`. */
+  control: Element;
+  /** The element's home relays. */
+  home: readonly string[];
+  /** The element's node, if any. */
+  node: string | null;
+}
+
+/** An item action registered by another element (2.16: `remove`, `admit`). */
+export interface CommentAction {
+  /** Run when activated. A throw is reported in the console and as `ss-action-error`. */
+  run: (context: CommentActionContext) => void | Promise<void>;
+}
+
+const actions = new Map<string, CommentAction>();
+
+/**
+ * Register what `data-ss-action="<name>"` does in items of `<ss-comments>`
+ * (the moderation elements register `remove` and `admit`). Returns the
+ * function that unregisters it.
+ */
+export function registerCommentAction(
+  name: string,
+  action: CommentAction,
+): () => void {
+  actions.set(name, action);
+  return () => {
+    if (actions.get(name) === action) actions.delete(name);
+  };
+}
+
+/** Whether `viewer` may see moderator actions. */
+export function isModerator(viewer: Pick<Viewer, "role">): boolean {
+  return viewer.role === "moderator" || viewer.role === "owner";
+}
+
+/**
+ * Whether a control with `data-ss-action="<action>"` stays in an item
+ * (2.16): `remove` only on `home` items and `admit` only on `external` items,
+ * both for moderators only; `dismiss` only on the viewer's outbox entries.
+ */
+export function actionAllowed(
+  action: string,
+  item: Item,
+  viewer: Pick<Viewer, "role">,
+  inOutbox: boolean,
+): boolean {
+  switch (action) {
+    case "remove":
+      return isModerator(viewer) && item.source === "home";
+    case "admit":
+      return isModerator(viewer) && item.source === "external";
+    case "dismiss":
+      return inOutbox;
+    default:
+      return true;
+  }
+}
+
+/** Status of the viewer's own comment shown in an item. */
+export function ownStatus(
+  entry: Pick<Entry, "home">,
+  outbox: Pick<OutboxEntry, "status"> | undefined,
+): PublishStatus {
+  return outbox?.status ?? (entry.home ? "published" : "elsewhere");
+}
+
+const STATUS_TEXT: Record<string, string> = {
+  pending: "Waiting for moderation",
+  elsewhere: "Not on this site",
+  failed: "Not sent",
+  rejected: "Not accepted by this site",
+};
+
+/** Default markup of a comment item: the event markup of 2.6 and a footer with the actions. */
+export function commentMarkup(item: Item, doc: Document): Node {
+  const article = eventMarkup(
+    item,
+    doc,
+    (html, external) => sanitizeHtml(html, { external, document: doc }),
+  );
+  article.classList.add("ss-comment");
+  const status = item.status && STATUS_TEXT[item.status];
+  const note = status ??
+    (item.source === "external" ? STATUS_TEXT.elsewhere : undefined);
+  article.append(h(
+    doc,
+    "footer",
+    { class: "ss-comment-footer" },
+    note
+      ? h(doc, "span", {
+        class: "ss-hint ss-comment-status",
+        "data-ss-status": item.status ?? "external",
+      }, note)
+      : null,
+    h(doc, "button", {
+      type: "button",
+      class: "ss-button",
+      "data-ss-action": "reply",
+    }, "Reply"),
+    h(doc, "button", {
+      type: "button",
+      class: "ss-button",
+      "data-ss-action": "dismiss",
+    }, "Dismiss"),
+    h(doc, "button", {
+      type: "button",
+      class: "ss-button",
+      "data-ss-action": "remove",
+    }, "Remove"),
+    h(doc, "button", {
+      type: "button",
+      class: "ss-button",
+      "data-ss-action": "admit",
+    }, "Admit"),
+  ));
+  return article;
+}
+
+/** Default markup of the `more` part. */
+function moreMarkup(doc: Document): Node {
+  return h(doc, "button", {
+    type: "button",
+    class: "ss-button",
+    "data-ss-part": "more",
+  }, "Older comments");
+}
+
+/** The element; see the module documentation. */
+export class SsComments extends SsElement {
+  static observedAttributes = [
+    "root",
+    "limit",
+    "order",
+    "live",
+    "relays",
+    "viewer-relays",
+    "item-url",
+    "profile-url",
+    "node",
+  ];
+  static override viewerDependent = true;
+
+  #root?: Root;
+  #thread?: Thread;
+  #cursors?: RelayCursors;
+  #relays?: ElementRelays;
+  #read: string[] = [];
+  #home = new Set<string>();
+  #profiles = new Map<string, ProfileFields>();
+  #muted = new Set<string>();
+  #outbox = new Map<string, OutboxEntry>();
+  #context: ItemContext = {};
+  #more?: HTMLElement;
+  #loadingMore = false;
+  #isCurrent: () => boolean = () => false;
+  #itemOf = new WeakMap<Node, Item>();
+  #renderTimer?: ReturnType<typeof setTimeout>;
+  #liveDeletions?: () => void;
+
+  /** The root, once resolved. */
+  get root(): Root | undefined {
+    return this.#root;
+  }
+
+  /** The comments held. */
+  get thread(): Thread | undefined {
+    return this.#thread;
+  }
+
+  protected override setup(): void {
+    // Without children, the default markup: items, then the `more` part.
+    if (this.children.length === 0) {
+      this.append(moreMarkup(this.ownerDocument));
+    }
+    this.#more = Array.from(
+      this.querySelectorAll<HTMLElement>('[data-ss-part="more"]'),
+    ).find((el) => belongsTo(this, el));
+    if (this.#more) {
+      this.#more.hidden = true;
+      this.#more.addEventListener("click", (event) => {
+        event.preventDefault();
+        void this.loadMore();
+      });
+    }
+    this.renderer.decorate = (node, item) => {
+      this.#itemOf.set(node, item);
+      if (node.nodeType !== 1) return;
+      const element = node as Element;
+      element.setAttribute("data-ss-source", item.source ?? "external");
+      element.setAttribute("data-ss-depth", item.depth ?? "0");
+    };
+    this.addEventListener("click", (event) => this.#onClick(event));
+  }
+
+  protected async load(isCurrent: () => boolean): Promise<void> {
+    this.#isCurrent = isCurrent;
+    clearTimeout(this.#renderTimer);
+    this.onCleanup(onViewerRelays(() => void this.refresh()));
+    const relays = await relaysOf(this);
+    if (!isCurrent()) return;
+    const root = await resolveRoot(this.getAttribute("root"), {
+      node: this.node,
+      location: globalThis.location?.href ?? "",
+      canonical: this.ownerDocument.querySelector('link[rel="canonical"]')
+        ?.getAttribute("href"),
+      home: relays.home,
+      findEvent: findEventOn,
+    });
+    if (!isCurrent()) return;
+    const read = readRelays(
+      relays,
+      this.getAttribute("viewer-relays") !== "off",
+    );
+    this.#root = root;
+    this.#relays = relays;
+    this.#read = read;
+    this.#home = new Set(relays.home);
+    if (read.length === 0) {
+      this.renderer.clear();
+      if (this.#more) this.#more.hidden = true;
+      this.setState("no-relays");
+      return;
+    }
+    const limit = this.intAttribute("limit", 50, 1, 200);
+    this.#thread = new Thread(root);
+    this.#cursors = new RelayCursors(limit);
+    this.#profiles = new Map();
+    this.#outbox = new Map();
+    const viewer = getViewer().pubkey;
+    const [context, mute] = await Promise.all([
+      this.itemContext(),
+      viewer ? readNewest(10000, viewer, read) : Promise.resolve(undefined),
+      this.#loadPage(isCurrent),
+    ]);
+    if (!isCurrent()) return;
+    this.#context = context;
+    this.#muted = mutedOf(mute);
+    await this.#loadOutbox(isCurrent);
+    if (!isCurrent()) return;
+    this.#render();
+    this.onCleanup(onOutbox(() => {
+      if (!isCurrent()) return;
+      this.#syncOutbox();
+      this.#scheduleRender();
+    }));
+    const doc = this.ownerDocument;
+    const onPublish = (event: globalThis.Event) =>
+      this.#onPublished((event as CustomEvent).detail);
+    const onRelay = (event: globalThis.Event) =>
+      this.#onRelayOutcome((event as CustomEvent).detail);
+    doc.addEventListener("ss-publish", onPublish);
+    doc.addEventListener("ss-relay", onRelay);
+    this.onCleanup(() => {
+      doc.removeEventListener("ss-publish", onPublish);
+      doc.removeEventListener("ss-relay", onRelay);
+      clearTimeout(this.#renderTimer);
+    });
+    if (this.flag("live")) this.#subscribe(isCurrent);
+  }
+
+  /** Load the next page and render. */
+  async loadMore(): Promise<void> {
+    if (this.#loadingMore || !this.#thread) return;
+    const isCurrent = this.#isCurrent;
+    this.#loadingMore = true;
+    try {
+      await this.#loadPage(isCurrent);
+      if (isCurrent()) this.#render();
+    } catch (error) {
+      if (isCurrent()) this.showError(error);
+    } finally {
+      this.#loadingMore = false;
+    }
+  }
+
+  /** One page: comments, missing parents, deletions, profiles (2.13). */
+  async #loadPage(isCurrent: () => boolean): Promise<void> {
+    const thread = this.#thread!;
+    const cursors = this.#cursors!;
+    const root = this.#root!;
+    const read = this.#read;
+    const before = new Set(thread.entries().map((e) => e.event.id));
+    const base = rootFilter(root);
+    await Promise.all(read.map(async (url) => {
+      const filter = cursors.next(url, base);
+      if (!filter || thread.full) return;
+      const answer = await poolRelay(url).fetch([filter]);
+      cursors.record(url, answer.events.map((e) => e.created_at), answer.eose);
+      for (const event of answer.events) {
+        thread.add(event, url, this.#home.has(url));
+      }
+    }));
+    if (!isCurrent()) return;
+    // Parents.
+    const asked = new Set<string>();
+    for (let round = 0; round < PARENT_ROUNDS; round++) {
+      const missing = thread.missingParents().filter((id) => !asked.has(id));
+      if (missing.length === 0) break;
+      for (const id of missing) asked.add(id);
+      for (const batch of batches(missing, 100)) {
+        const answers = await fetchEach(read, [{ ids: batch }]);
+        this.#addAll(answers);
+      }
+      if (!isCurrent()) return;
+    }
+    // Deletions of the new items.
+    const fresh = thread.entries().map((e) => e.event.id)
+      .filter((id) => !before.has(id));
+    for (const batch of batches(fresh, 100)) {
+      const answers = await fetchEach(read, [{ kinds: [5], "#e": batch }]);
+      for (const answer of answers.values()) {
+        for (const deletion of answer.events) thread.applyDeletion(deletion);
+      }
+    }
+    if (!isCurrent()) return;
+    await this.#loadProfiles();
+  }
+
+  #addAll(answers: Map<string, { events: Event[] }>): boolean {
+    let added = false;
+    for (const [url, answer] of answers) {
+      for (const event of answer.events) {
+        if (this.#thread!.add(event, url, this.#home.has(url))) added = true;
+      }
+    }
+    return added;
+  }
+
+  async #loadProfiles(): Promise<void> {
+    const authors = new Set(
+      this.#thread!.entries().map((e) => e.event.pubkey)
+        .filter((pubkey) => !this.#profiles.has(pubkey)),
+    );
+    if (authors.size === 0) return;
+    const viewerRead = this.getAttribute("viewer-relays") === "off"
+      ? []
+      : this.#relays!.viewer.read;
+    const found = await readProfiles(authors, this.#relays!.home, viewerRead);
+    for (const [pubkey, profile] of found) this.#profiles.set(pubkey, profile);
+  }
+
+  /** The viewer's outbox entries of this root: shown, and reconciled once (2.14). */
+  async #loadOutbox(isCurrent: () => boolean): Promise<void> {
+    const viewer = getViewer().pubkey;
+    if (!viewer || !this.#root) return;
+    const entries = entriesFor(rootKey(this.#root), viewer);
+    if (entries.length === 0) return;
+    const home = this.#relays!.home;
+    // Does a home relay deliver them?
+    const delivered = new Set<string>();
+    if (home.length > 0) {
+      for (const batch of batches(entries.map((e) => e.event.id), 100)) {
+        const answers = await fetchEach(home, [{ ids: batch }]);
+        for (const [url, answer] of answers) {
+          for (const event of answer.events) {
+            delivered.add(event.id);
+            this.#thread!.add(event, url, true);
+          }
+        }
+      }
+    }
+    if (!isCurrent()) return;
+    await Promise.all(entries.map(async (entry) => {
+      const decision = await reconcileEntry(entry, {
+        deliveredByHome: delivered.has(entry.event.id),
+        home,
+        askStatus: askNodeStatus,
+      });
+      if (decision === "remove") removeEntry(entry.event.id);
+      else if (decision === "rejected") {
+        setEntryStatus(entry.event.id, "rejected");
+      }
+    }));
+    this.#syncOutbox();
+  }
+
+  /** Take the outbox entries of this root into the thread. */
+  #syncOutbox(): void {
+    const viewer = getViewer().pubkey;
+    if (!viewer || !this.#root || !this.#thread) {
+      this.#outbox = new Map();
+      return;
+    }
+    const entries = entriesFor(rootKey(this.#root), viewer, loadOutbox());
+    const next = new Map(entries.map((e) => [e.event.id, e]));
+    // A dismissed entry that no relay delivered disappears.
+    for (const id of this.#outbox.keys()) {
+      const entry = this.#thread.get(id);
+      if (!next.has(id) && entry && !entry.delivered) {
+        this.#thread.remove(id);
+      }
+    }
+    for (const entry of entries) {
+      this.#thread.add(entry.event, "", false);
+      const held = this.#thread.get(entry.event.id);
+      if (!held) continue;
+      for (const outcome of entry.outcomes) {
+        if (outcome.outcome === "accepted" || outcome.outcome === "pending") {
+          held.relays.add(outcome.url);
+        }
+      }
+    }
+    this.#outbox = next;
+  }
+
+  /** `ss-publish` of a `<ss-compose>`: show the new comment at once. */
+  #onPublished(detail: { event?: Event; outcomes?: TargetOutcome[] }): void {
+    const event = detail?.event;
+    if (!event || !this.#thread || !this.#root) return;
+    if (!isCommentOf(event, this.#root)) return;
+    this.#thread.add(event, "", false);
+    for (const outcome of detail.outcomes ?? []) {
+      this.#onRelayOutcome({ event, ...outcome }, false);
+    }
+    this.#syncOutbox();
+    this.#scheduleRender();
+  }
+
+  /** `ss-relay`: an outcome changed; accepted and held events count as delivered by that relay. */
+  #onRelayOutcome(
+    detail: Partial<TargetOutcome> & { event?: Event },
+    render = true,
+  ): void {
+    const entry = detail?.event && this.#thread?.get(detail.event.id);
+    if (!entry || !detail.url) return;
+    if (detail.outcome === "accepted" || detail.outcome === "pending") {
+      entry.relays.add(detail.url);
+      if (detail.outcome === "accepted" && detail.home) entry.home = true;
+      if (render) this.#scheduleRender();
+    }
+  }
+
+  #scheduleRender(): void {
+    clearTimeout(this.#renderTimer);
+    this.#renderTimer = setTimeout(() => {
+      if (this.#isCurrent()) this.#render();
+    }, 50);
+  }
+
+  /** The items of the thread, in display order (2.13). */
+  items(): Item[] {
+    const thread = this.#thread;
+    if (!thread) return [];
+    const viewer = getViewer().pubkey;
+    const context = { ...this.#context, profiles: this.#profiles };
+    const order: Order = this.getAttribute("order") === "oldest"
+      ? "oldest"
+      : "newest";
+    const hidden = (entry: Entry) =>
+      entry.event.pubkey !== viewer && this.#muted.has(entry.event.pubkey);
+    return thread.ordered(order, hidden).map(
+      ({ entry, depth, orphan, replyCount }) => {
+        const item = eventItem(entry.event, context);
+        item.source = entry.home ? "home" : "external";
+        const relays = [...entry.relays].filter(Boolean);
+        if (relays.length > 0) item.relays = relays.join(" ");
+        if (entry.parent) item.parent = entry.parent;
+        item.depth = String(depth);
+        if (orphan) item.orphan = "true";
+        item["reply-count"] = String(replyCount);
+        if (viewer && entry.event.pubkey === viewer) {
+          item.status = ownStatus(entry, this.#outbox.get(entry.event.id));
+        }
+        return item;
+      },
+    );
+  }
+
+  #render(): void {
+    const items = this.items();
+    this.showItems(items, commentMarkup);
+    this.#pruneActions();
+    if (this.#more) {
+      this.#more.hidden = !this.#cursors ||
+        this.#cursors.allExhausted(this.#read) || !!this.#thread?.full;
+    }
+    if (this.flag("live")) this.#followDeletions(this.#isCurrent);
+  }
+
+  /** Remove the controls of actions this viewer may not use (2.16). */
+  #pruneActions(): void {
+    const viewer = getViewer();
+    for (const node of this.renderer.insertedNodes()) {
+      const item = this.#itemOf.get(node);
+      if (!item || node.nodeType !== 1) continue;
+      const element = node as Element;
+      const controls = [
+        ...(element.hasAttribute("data-ss-action") ? [element] : []),
+        ...Array.from(element.querySelectorAll("[data-ss-action]")),
+      ];
+      for (const control of controls) {
+        const action = control.getAttribute("data-ss-action") ?? "";
+        const inOutbox = this.#outbox.has(item.id ?? "");
+        if (!actionAllowed(action, item, viewer, inOutbox)) control.remove();
+      }
+    }
+  }
+
+  #onClick(event: globalThis.Event): void {
+    const target = event.target as Element | null;
+    const control = target?.closest?.("[data-ss-action]");
+    if (!control || !this.contains(control)) return;
+    let node: Node | null = control;
+    let item: Item | undefined;
+    while (node && node !== this) {
+      item = this.#itemOf.get(node);
+      if (item) break;
+      node = node.parentNode;
+    }
+    if (!item?.id) return;
+    const entry = this.#thread?.get(item.id);
+    if (!entry) return;
+    const action = control.getAttribute("data-ss-action") ?? "";
+    event.preventDefault();
+    if (action === "reply") {
+      this.ownerDocument.dispatchEvent(
+        new CustomEvent("ss-reply", { detail: { event: entry.event } }),
+      );
+      return;
+    }
+    if (action === "dismiss") {
+      removeEntry(entry.event.id);
+      return;
+    }
+    const registered = actions.get(action);
+    if (!registered) return;
+    const context: CommentActionContext = {
+      element: this,
+      event: entry.event,
+      source: entry.home ? "home" : "external",
+      item,
+      control,
+      home: this.#relays?.home ?? [],
+      node: this.node,
+    };
+    Promise.resolve().then(() => registered.run(context)).catch((error) => {
+      console.error(error);
+      this.dispatchEvent(
+        new CustomEvent("ss-action-error", {
+          bubbles: true,
+          detail: { action, error: String(error?.message ?? error) },
+        }),
+      );
+    });
+  }
+
+  /** `live`: new comments from every read relay (2.13). */
+  #subscribe(isCurrent: () => boolean): void {
+    const filter = { ...rootFilter(this.#root!), since: now() };
+    for (const url of this.#read) {
+      const close = poolRelay(url).subscribe([filter], {
+        onEvent: (event) => {
+          if (!isCurrent() || !this.#thread) return;
+          if (!this.#thread.add(event, url, this.#home.has(url))) {
+            this.#scheduleRender();
+            return;
+          }
+          void this.#completeLive(isCurrent);
+        },
+      });
+      this.onCleanup(close);
+    }
+    this.onCleanup(() => this.#liveDeletions?.());
+  }
+
+  async #completeLive(isCurrent: () => boolean): Promise<void> {
+    const missing = this.#thread!.missingParents();
+    if (missing.length > 0) {
+      for (const batch of batches(missing, 100)) {
+        this.#addAll(await fetchEach(this.#read, [{ ids: batch }]));
+      }
+    }
+    await this.#loadProfiles();
+    if (isCurrent()) this.#scheduleRender();
+  }
+
+  /** `live`: deletions of the newest 500 items, from now on (2.13). */
+  #followDeletions(isCurrent: () => boolean): void {
+    const ids = (this.#thread?.entries() ?? [])
+      .sort((a, b) => b.event.created_at - a.event.created_at)
+      .slice(0, LIVE_DELETIONS).map((e) => e.event.id);
+    const key = ids.join(",");
+    if (key === this.#deletionKey) return;
+    this.#liveDeletions?.();
+    this.#liveDeletions = undefined;
+    this.#deletionKey = key;
+    if (ids.length === 0) return;
+    const filter = { kinds: [5], "#e": ids, since: now() };
+    const closes = this.#read.map((url) =>
+      poolRelay(url).subscribe([filter], {
+        onEvent: (deletion) => {
+          if (!isCurrent() || !this.#thread) return;
+          if (this.#thread.applyDeletion(deletion).length > 0) {
+            this.#scheduleRender();
+          }
+        },
+      })
+    );
+    this.#liveDeletions = () => {
+      for (const close of closes) close();
+      this.#deletionKey = "";
+    };
+  }
+
+  #deletionKey = "";
+}
+
+function now(): number {
+  return Math.floor(Date.now() / 1000);
+}

@@ -6,7 +6,8 @@
     "lucide-preact": "npm:lucide-preact@^1.72.0",
     "marked": "npm:marked@^18.2.0",
     "dompurify": "npm:dompurify@^3.4.17",
-    "uqr": "npm:uqr@^0.1.2"
+    "uqr": "npm:uqr@^0.1.2",
+    "linkedom": "npm:linkedom@^0.18.12"
   },
   "compilerOptions": {
     "strict": true,

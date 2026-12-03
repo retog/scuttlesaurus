@@ -1,6 +1,7 @@
 /**
- * Development loop: rebuilds the web client whenever a file under `web/src` or
- * `web/static` changes and runs the node (`main.ts`) with `--watch` alongside.
+ * Development loop: rebuilds the web client and the element library whenever
+ * a file under `web/src`, `web/elements` or `web/static` changes and runs the
+ * node (`main.ts`) with `--watch` alongside.
  *
  * @module
  */
@@ -25,6 +26,7 @@ const rebuild = debounce(() => {
 
 const watcher = Deno.watchFs([
   join(root, "web", "src"),
+  join(root, "web", "elements"),
   join(root, "web", "static"),
 ]);
 
