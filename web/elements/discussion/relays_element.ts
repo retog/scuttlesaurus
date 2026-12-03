@@ -4,7 +4,8 @@
  *
  * One item per relay, home relays included, with the fields `url`, `group`
  * (`home`, `manual` or `nip65`), `read` and `write` (`true` or absent) and
- * `state` (`connected`, `connecting`, `failed`). Parts: `url` (an input),
+ * `state` (`connected`, `connecting`, `failed`; absent for a relay that is
+ * not in use). Parts: `url` (an input),
  * `add`, `nip65` and `home` (checkboxes); inside an item `remove`, `read` and
  * `write` (checkboxes), usable for `manual` entries only (for the others
  * they are disabled, and `remove` is hidden). Usable without a viewer,
@@ -13,8 +14,12 @@
  * A change is stored at once, takes effect in every element of the page and
  * is dispatched as `ss-relays` on `document` (`relays.ts`).
  *
- * The element keeps a connection to each listed relay while it is on the
- * page, to show its state; all of them are home or viewer relays.
+ * The element keeps a connection, to show its state, only to the listed
+ * relays that are in use: the home relays and the effective viewer relays
+ * (2.12: normalized, `wss:` only unless the page is not served over HTTPS,
+ * at most 8 read and 8 write relays). The other rows are listed, so that
+ * the viewer can see and remove them, but never contacted (2.12: no relay
+ * that is neither a home relay nor a viewer relay).
  *
  * @module
  */
@@ -24,11 +29,13 @@ import { getViewer } from "../core/viewer.ts";
 import { type ConnectionState, poolRelay } from "./pool.ts";
 import { readNewest } from "./reading.ts";
 import {
+  effectiveViewerRelays,
   homeRelaysOf,
   loadViewerRelays,
   nip65Relays,
   normalizeRelayUrl,
   onViewerRelays,
+  pageProtocol,
   type RelayRow,
   relayRows,
   setViewerRelays,
@@ -108,6 +115,7 @@ export class SsRelays extends SsElement {
 
   #parts = new Map<string, HTMLElement>();
   #rows: RelayRow[] = [];
+  #live = new Set<string>();
   #itemOf = new WeakMap<Node, Item>();
 
   protected override setup(): void {
@@ -176,7 +184,15 @@ export class SsRelays extends SsElement {
       nip65Box.disabled = !pubkey;
     }
     this.#rows = relayRows(home, settings, list);
+    const effective = effectiveViewerRelays(
+      settings,
+      list,
+      home,
+      pageProtocol(),
+    );
+    this.#live = new Set([...home, ...effective.read, ...effective.write]);
     for (const row of this.#rows) {
+      if (!this.#live.has(row.url)) continue;
       const relay = poolRelay(row.url);
       this.onCleanup(relay.hold());
       this.onCleanup(relay.onState(() => {
@@ -192,7 +208,9 @@ export class SsRelays extends SsElement {
       group: row.group,
       read: row.read ? "true" : undefined,
       write: row.write ? "true" : undefined,
-      state: poolRelay(row.url).state as ConnectionState,
+      state: this.#live.has(row.url)
+        ? poolRelay(row.url).state as ConnectionState
+        : undefined,
     }));
   }
 

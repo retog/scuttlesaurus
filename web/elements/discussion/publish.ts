@@ -64,10 +64,18 @@ export function targetsOf(
   return out;
 }
 
-/** The outcome an `OK` answer gives. */
+/**
+ * The outcome an `OK` answer gives (2.14): `pending` for a message starting
+ * with `pending:`, and also for the `duplicate:` answer a node gives to an
+ * event it already holds for moderation (2.11, `duplicate: already held for
+ * moderation`); a sent-again comment that is held stays `pending`.
+ */
 export function outcomeOf(answer: OkAnswer): Outcome {
   if (!answer.ok) return "refused";
-  return answer.message.startsWith("pending:") ? "pending" : "accepted";
+  const message = answer.message;
+  if (message.startsWith("pending:")) return "pending";
+  if (/^duplicate:.*\b(held|pending)\b/i.test(message)) return "pending";
+  return "accepted";
 }
 
 /** The status of the event as a whole: the first that applies (2.14). */
