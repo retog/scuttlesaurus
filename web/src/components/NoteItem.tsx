@@ -1,16 +1,20 @@
 /**
  * A note in a list: {@link NoteCard} with its counts from the shared note
  * state, reply / repost / like wired to the actions, "Reposted by …" above
- * reposts, and a delete button (with confirmation) on the viewer's own notes.
+ * reposts, and on the viewer's own notes a pin / unpin button (NIP-51 pinned
+ * notes, shown on their profile) and a delete button (with confirmation).
  *
  * @module
  */
 import type { ComponentChildren } from "preact";
-import { Repeat2, Trash2 } from "lucide-preact";
+import { Pin, PinOff, Repeat2, Trash2 } from "lucide-preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   deleteNote,
   hiddenNotes,
+  loadPins,
+  pinState,
+  setPin,
   toggleLike,
   toggleRepost,
   unrepost,
@@ -54,10 +58,16 @@ export function NoteItem(
       root.current?.scrollIntoView({ block: "center", behavior: "smooth" });
     }
   }, [speaking]);
+  const me = session.value?.pubkey;
+  // Only plain notes (kind 1) are pinned; reposts never pin the original.
+  const pinnable = !note.repostedBy && note.kind === 1 && me === note.pubkey;
+  useEffect(() => {
+    if (pinnable && me) void loadPins(me);
+  }, [pinnable, me]);
+  const pinned = pinnable ? pinState(me, note.id) : undefined;
   if (hiddenNotes.value.has(note.id)) return null;
   if (note.repostedBy && hiddenNotes.value.has(note.repostedBy.id)) return null;
   const event = toEvent(note);
-  const me = session.value?.pubkey;
   // A repost card offers to take back the viewer's own repost, never the
   // original; the original's delete button is only on the viewer's own notes.
   const myRepost = note.repostedBy?.pubkey === me ? note.repostedBy : undefined;
@@ -72,6 +82,12 @@ export function NoteItem(
           showNip05={false}
           showHops={false}
         />
+      </span>
+    )
+    : pinned && !context
+    ? (
+      <span class="note-item__pinned">
+        <Pin size={14} aria-hidden="true" /> Pinned
       </span>
     )
     : context;
@@ -100,6 +116,15 @@ export function NoteItem(
       />
       {(myRepost || ownNote) && (
         <div class="note-item__delete">
+          {pinnable && pinned !== undefined && (
+            <IconButton
+              label={pinned ? "Unpin from profile" : "Pin to profile"}
+              size="sm"
+              variant="ghost"
+              icon={pinned ? <PinOff size={16} /> : <Pin size={16} />}
+              onClick={() => void setPin(event, !pinned)}
+            />
+          )}
           <IconButton
             label={myRepost ? "Remove repost" : "Delete note"}
             size="sm"
