@@ -155,6 +155,9 @@ graph in QLever through qlever-dir, set `QLEVER_DIR_URL`; see
   HTTP surface.
 - [docs/DATA-MODEL.md](docs/DATA-MODEL.md): the graph, its IRIs and the mapping
   from events to triples.
+- [docs/SITES.md](docs/SITES.md): a proposal, not yet implemented: serving a
+  website of your own from the node, custom elements for its content, and
+  community sites.
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): tasks, tests, the demo world, a
   two-node replication recipe, and how to add an event kind.
 - [vocab/nostr.ttl](vocab/nostr.ttl): the vocabulary as RDF.
