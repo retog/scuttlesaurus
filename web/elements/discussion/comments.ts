@@ -246,8 +246,13 @@ export class SsComments extends SsElement {
   #read: string[] = [];
   #home = new Set<string>();
   #nodeRelay?: string;
-  /** Whether the viewer moderates the element's node (asked per load). */
+  /**
+   * Whether the viewer moderates the element's node (asked per load, false
+   * until the node answers).
+   */
   #moderator = false;
+  /** Whether this load rendered its items (a later role answer re-renders). */
+  #rendered = false;
   #profiles = new Map<string, ProfileFields>();
   /** Parent ids and authors already asked for in this load: asked once. */
   #askedParents = new Set<string>();
@@ -301,14 +306,17 @@ export class SsComments extends SsElement {
     this.#isCurrent = isCurrent;
     clearTimeout(this.#renderTimer);
     this.onCleanup(onViewerRelays(() => void this.refresh()));
-    const [relays, nodeRelay, moderator] = await Promise.all([
+    // The comments do not wait on the role: shown without moderator
+    // controls, which appear when the node answers (2.16).
+    this.#moderator = false;
+    this.#rendered = false;
+    this.#askModerator(isCurrent);
+    const [relays, nodeRelay] = await Promise.all([
       relaysOf(this),
       this.#nodeRelayOf(),
-      viewerModeratesNode(this.node),
     ]);
     if (!isCurrent()) return;
     this.#nodeRelay = nodeRelay;
-    this.#moderator = moderator;
     const root = await resolveRoot(this.getAttribute("root"), {
       node: this.node,
       location: globalThis.location?.href ?? "",
@@ -355,6 +363,7 @@ export class SsComments extends SsElement {
     await this.#loadOutbox(isCurrent);
     if (!isCurrent()) return;
     this.#render();
+    this.#rendered = true;
     this.onCleanup(onOutbox(() => {
       if (!isCurrent()) return;
       this.#syncOutbox();
@@ -373,6 +382,23 @@ export class SsComments extends SsElement {
       clearTimeout(this.#renderTimer);
     });
     if (this.flag("live")) this.#subscribe(isCurrent, since);
+  }
+
+  /**
+   * Ask whether the viewer moderates the element's node, without holding up
+   * the load: the answer re-renders the items when it grants the controls.
+   * An answer for an older load, another node or another viewer is ignored.
+   */
+  #askModerator(isCurrent: () => boolean): void {
+    const node = this.node;
+    const viewer = getViewer().pubkey;
+    void viewerModeratesNode(node).then((moderator) => {
+      if (!isCurrent() || this.node !== node) return;
+      if (getViewer().pubkey !== viewer) return;
+      if (moderator === this.#moderator) return;
+      this.#moderator = moderator;
+      if (this.#rendered) this.#scheduleRender();
+    });
   }
 
   /** The relay of the element's node (2.4), normalized, if it has a node. */

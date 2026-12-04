@@ -41,8 +41,12 @@ const VIEWER = getPublicKey(viewerKey);
 
 /** NIP-11 documents and node answers by URL; everything else is 404. */
 const http = new Map<string, unknown>();
-globalThis.fetch = ((input: string | URL | Request) => {
+/** Answers held back by URL: fetch answers once the promise resolves. */
+const held = new Map<string, Promise<void>>();
+globalThis.fetch = (async (input: string | URL | Request) => {
   const url = String(input instanceof Request ? input.url : input);
+  const hold = held.get(url);
+  if (hold) await hold;
   const body = http.get(url);
   return Promise.resolve(
     body === undefined
@@ -92,6 +96,7 @@ async function reset(): Promise<void> {
   clearViewerLists();
   localStorage.clear();
   http.clear();
+  held.clear();
   logout();
   for (const r of relays.splice(0)) await r.close();
 }
@@ -808,6 +813,72 @@ test("ss-comments: a moderator of the element's node gets its controls off-site"
       ).map((c) => c.getAttribute("data-ss-action"));
     assertEquals(actionsOf(onNode.id), ["reply", "remove"]);
     assertEquals(actionsOf(outside.id), ["reply", "admit"]);
+  } finally {
+    invalidateNode();
+    await reset();
+    await refreshViewer();
+  }
+});
+
+test("ss-comments: a node that never answers the role does not hold up the comments", async () => {
+  await reset();
+  const nodeRelay = relay();
+  const node = nodeRelay.url.replace("ws://", "http://").replace(/\/$/, "");
+  try {
+    const roleUrl = `${node}/api/community/role/${VIEWER}`;
+    http.set(roleUrl, { role: "moderator" });
+    held.set(roleUrl, new Promise(() => {}));
+    invalidateNode();
+    await loginWithExtension();
+    await refreshViewer();
+    const onNode = comment(alice, "on the node");
+    nodeRelay.events.push(onNode);
+    const comments = mount(
+      `<ss-comments root="${URL_ROOT}" node="${node}" relays="${nodeRelay.url}" viewer-relays="off"></ss-comments>`,
+    );
+    // Well before any timeout on the role.
+    await settled(comments, "ready");
+    const actions = Array.from(
+      comments.querySelectorAll(
+        `article[data-ss-id="${onNode.id}"] [data-ss-action]`,
+      ),
+    ).map((c) => c.getAttribute("data-ss-action"));
+    assertEquals(actions, ["reply"]);
+  } finally {
+    invalidateNode();
+    await reset();
+    await refreshViewer();
+  }
+});
+
+test("ss-comments: moderator controls appear when the role answers late", async () => {
+  await reset();
+  const nodeRelay = relay();
+  const node = nodeRelay.url.replace("ws://", "http://").replace(/\/$/, "");
+  try {
+    const roleUrl = `${node}/api/community/role/${VIEWER}`;
+    http.set(roleUrl, { role: "moderator" });
+    let answer!: () => void;
+    held.set(roleUrl, new Promise<void>((r) => answer = r));
+    invalidateNode();
+    await loginWithExtension();
+    await refreshViewer();
+    const onNode = comment(alice, "on the node");
+    nodeRelay.events.push(onNode);
+    const comments = mount(
+      `<ss-comments root="${URL_ROOT}" node="${node}" relays="${nodeRelay.url}" viewer-relays="off"></ss-comments>`,
+    );
+    await settled(comments, "ready");
+    const actionsOf = () =>
+      Array.from(
+        comments.querySelectorAll(
+          `article[data-ss-id="${onNode.id}"] [data-ss-action]`,
+        ),
+      ).map((c) => c.getAttribute("data-ss-action"));
+    assertEquals(actionsOf(), ["reply"]);
+    answer();
+    await wait(200);
+    assertEquals(actionsOf(), ["reply", "remove"]);
   } finally {
     invalidateNode();
     await reset();

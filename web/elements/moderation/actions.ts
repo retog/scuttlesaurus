@@ -88,23 +88,37 @@ export function viewerModerates(node: string | null): boolean {
   return isModeratorRole(getViewer().role);
 }
 
+/** How long {@link viewerModeratesNode} waits for the node's answer. */
+export const ROLE_TIMEOUT_MS = 5_000;
+
 /**
  * Whether the viewer moderates `node`: the viewer's role for the page's node,
  * else what `node` answers for the viewer's pubkey (`nodeRole`, its answers
  * cached per node for a minute), as `<ss-moderation>` asks it. False without
- * a node, without a viewer and when the node does not answer.
+ * a node, without a viewer and when the node does not answer (within
+ * `timeoutMs`).
  */
 export async function viewerModeratesNode(
   node: string | null,
+  timeoutMs = ROLE_TIMEOUT_MS,
 ): Promise<boolean> {
   if (!node) return false;
   if (node === pageNode()) return viewerModerates(node);
   const pubkey = getViewer().pubkey;
   if (!pubkey) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
   try {
-    return isModeratorRole(await nodeRole(node, pubkey));
+    return await Promise.race([
+      nodeRole(node, pubkey).then(isModeratorRole),
+      timedOut,
+    ]);
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

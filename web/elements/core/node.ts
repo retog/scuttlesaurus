@@ -120,15 +120,30 @@ export function invalidateNode(node?: string): void {
     }}
 }
 
-/** GET a JSON document of the node, cached for a minute. `null` on 404. */
-export function getJson<T>(node: string, path: string): Promise<T | null> {
+/** How long {@link getJson} waits for the node by default. */
+export const NODE_TIMEOUT_MS = 10_000;
+
+/**
+ * GET a JSON document of the node, cached for a minute. `null` on 404. A node
+ * that does not answer within `timeoutMs` (headers and body) is a
+ * {@link NodeError}: no caller waits on a hanging node forever.
+ */
+export function getJson<T>(
+  node: string,
+  path: string,
+  timeoutMs = NODE_TIMEOUT_MS,
+): Promise<T | null> {
   const url = node + path;
   const hit = cache.get(url);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.value as Promise<T>;
-  const value = (async () => {
+  const abort = new AbortController();
+  const fetched = (async () => {
     let response: Response;
     try {
-      response = await fetch(url, { headers: { accept: "application/json" } });
+      response = await fetch(url, {
+        headers: { accept: "application/json" },
+        signal: abort.signal,
+      });
     } catch (error) {
       throw new NodeError(`Node unreachable: ${(error as Error).message}`);
     }
@@ -142,6 +157,18 @@ export function getJson<T>(node: string, path: string): Promise<T | null> {
     }
     return await response.json() as T;
   })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      abort.abort();
+      reject(new NodeError(`${path}: no answer within ${timeoutMs} ms`));
+    }, timeoutMs);
+  });
+  // A fetch that ignores the signal still cannot hold the caller.
+  fetched.catch(() => {});
+  const value = Promise.race([fetched, timedOut]).finally(() =>
+    clearTimeout(timer)
+  );
   cache.set(url, { at: Date.now(), value });
   value.catch(() => cache.delete(url));
   return value;
