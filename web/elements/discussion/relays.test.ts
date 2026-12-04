@@ -1,9 +1,10 @@
 /// <reference lib="deno.ns" />
 import { assertEquals } from "@std/assert";
-import { installMemoryStorage } from "../testing/dom.ts";
+import { documentWith, installMemoryStorage } from "../testing/dom.ts";
 import {
   defaultViewerRelays,
   effectiveViewerRelays,
+  homeRelaysOf,
   loadViewerRelays,
   nip65Relays,
   normalizeRelayUrl,
@@ -119,6 +120,38 @@ Deno.test("effective viewer relays: union, without home relays, schemes, cut to 
       .read,
     ["wss://home.example/", "wss://manual.example/"],
   );
+});
+
+Deno.test("home relays: the schemes of viewer relays, the attribute before the meta element", async () => {
+  const doc = documentWith(
+    '<ss-comments relays="ws://plain.example wss://secure.example"></ss-comments>' +
+      '<ss-comments relays="ws://plain.example"></ss-comments>' +
+      "<ss-comments></ss-comments>",
+  );
+  const meta = doc.createElement("meta");
+  meta.setAttribute("name", "ss-relays");
+  meta.setAttribute("content", "ws://meta-plain.example wss://meta.example");
+  doc.head.append(meta);
+  const [both, plainOnly, none] = Array.from(
+    doc.querySelectorAll("ss-comments"),
+  );
+  // An HTTPS page cannot open `ws:` (the browser throws): left out.
+  assertEquals(await homeRelaysOf(both, "https:"), [
+    "wss://secure.example/",
+  ]);
+  // Nothing usable in the attribute: the meta element, also filtered.
+  assertEquals(await homeRelaysOf(plainOnly, "https:"), [
+    "wss://meta.example/",
+  ]);
+  assertEquals(await homeRelaysOf(none, "https:"), ["wss://meta.example/"]);
+  // Over HTTP both schemes are used.
+  assertEquals(await homeRelaysOf(both, "http:"), [
+    "ws://plain.example/",
+    "wss://secure.example/",
+  ]);
+  assertEquals(await homeRelaysOf(plainOnly, "http:"), [
+    "ws://plain.example/",
+  ]);
 });
 
 Deno.test("ss-relays rows: home, manual, nip65; a relay once", () => {

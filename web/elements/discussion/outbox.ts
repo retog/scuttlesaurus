@@ -14,12 +14,14 @@
  *   `rejected`, shown until the viewer dismisses the item.
  *
  * Only the event's id is sent to a node's API, never the event (isolation,
- * 2.13).
+ * 2.13). An entry whose event fails the id or signature check is dropped
+ * when the outbox is read.
  *
  * @module
  */
 import type { Event } from "@nostr/tools/core";
 import type { PublishStatus, TargetOutcome } from "./publish.ts";
+import { checkEvent } from "./pool.ts";
 import { infoUrl } from "./pow.ts";
 
 /** The `localStorage` key of the outbox. */
@@ -50,12 +52,22 @@ function storage(): Storage | undefined {
   }
 }
 
-function isEntry(value: unknown): value is OutboxEntry {
-  if (!value || typeof value !== "object") return false;
+/**
+ * `value` as an entry, or `undefined` when it is malformed or its event does
+ * not pass the checks of every event received (2.13: shape, size, id and
+ * signature, see `pool.ts`). `localStorage` is writable by any script of the
+ * origin, so its entries are not trusted.
+ */
+function entryOf(value: unknown): OutboxEntry | undefined {
+  if (!value || typeof value !== "object") return undefined;
   const e = value as Partial<OutboxEntry>;
-  return !!e.event && typeof e.event.id === "string" &&
-    typeof e.savedAt === "number" && Array.isArray(e.outcomes) &&
-    typeof e.status === "string";
+  if (
+    typeof e.savedAt !== "number" || !Array.isArray(e.outcomes) ||
+    typeof e.status !== "string"
+  ) return undefined;
+  const event = checkEvent(e.event);
+  if (!event) return undefined;
+  return { ...e, event, nodes: e.nodes ?? [] } as OutboxEntry;
 }
 
 /** Keep the newest 50 entries younger than 30 days. */
@@ -74,10 +86,12 @@ export function loadOutbox(now = Date.now()): OutboxEntry[] {
   try {
     const value = JSON.parse(storage()?.getItem(OUTBOX_KEY) ?? "[]");
     if (!Array.isArray(value)) return [];
-    return pruneOutbox(
-      value.filter(isEntry).map((e) => ({ ...e, nodes: e.nodes ?? [] })),
-      now,
-    );
+    const entries: OutboxEntry[] = [];
+    for (const item of value) {
+      const entry = entryOf(item);
+      if (entry) entries.push(entry);
+    }
+    return pruneOutbox(entries, now);
   } catch {
     return [];
   }

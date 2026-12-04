@@ -33,6 +33,37 @@ Deno.test("checkEvent: id, signature and size", () => {
   assertEquals(checkEvent(note("x".repeat(MAX_EVENT_BYTES))), undefined);
 });
 
+Deno.test("checkEvent: a created_at a Date cannot represent is dropped", () => {
+  // Validly signed, but formatting its time would throw (RangeError).
+  assertEquals(checkEvent(note("far", 9e12)), undefined);
+  assertEquals(checkEvent(note("negative", -1)), undefined);
+  assertEquals(checkEvent(note("fraction", 1.5)), undefined);
+  assertEquals(checkEvent({ ...note("nan"), created_at: NaN }), undefined);
+  assertEquals(checkEvent(note("last", 8.64e12))?.created_at, 8.64e12);
+});
+
+test("pool: fetch ends at once when the socket cannot even be constructed", async () => {
+  const RealWebSocket = globalThis.WebSocket;
+  // A browser throws from the constructor, e.g. for `ws:` on an HTTPS page.
+  globalThis.WebSocket = class extends RealWebSocket {
+    constructor(url: string | URL) {
+      if (String(url)) throw new DOMException("refused", "SecurityError");
+      super(url);
+    }
+  };
+  try {
+    const answer = await poolRelay("ws://127.0.0.1:9/").fetch(
+      [{ kinds: [1] }],
+      200,
+    );
+    assertEquals(answer, { events: [], eose: false });
+    assertEquals(poolRelay("ws://127.0.0.1:9/").state, "failed");
+  } finally {
+    globalThis.WebSocket = RealWebSocket;
+    closePool();
+  }
+});
+
 test("pool: REQ until EOSE, forged and oversized events are dropped", async () => {
   const relay = startFakeRelay();
   try {

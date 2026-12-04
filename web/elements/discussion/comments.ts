@@ -307,6 +307,7 @@ export class SsComments extends SsElement {
     const root = await resolveRoot(this.getAttribute("root"), {
       node: this.node,
       location: globalThis.location?.href ?? "",
+      base: this.ownerDocument.baseURI,
       canonical: this.ownerDocument.querySelector('link[rel="canonical"]')
         ?.getAttribute("href"),
       home: relays.home,

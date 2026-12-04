@@ -8,6 +8,7 @@ import {
   type EventLike,
   eventMarkup,
   fillPattern,
+  formatCreated,
   isoTime,
   profileItem,
   profileMarkup,
@@ -223,4 +224,17 @@ Deno.test("content-html (2.6): relative item-url/profile-url resolve against the
     itemUrl: "/post.html?id={ref}",
   });
   assert(!bare["content-html"]!.includes("href"));
+});
+
+Deno.test("event item: a time outside the range of Date gives no time fields, no error", () => {
+  for (const created_at of [9e12, -9e12, NaN, Infinity]) {
+    assertEquals(isoTime(created_at), "");
+    assertEquals(formatCreated(created_at, "en"), "");
+    assertEquals(formatCreated(created_at, "not a language tag!"), "");
+    const item = eventItem({ ...note, created_at }, {});
+    assertEquals(item.created, undefined);
+    assertEquals(item["created-iso"], undefined);
+  }
+  // An invalid language falls back to the default one.
+  assert(formatCreated(note.created_at, "not a language tag!").length > 5);
 });

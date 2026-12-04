@@ -245,6 +245,7 @@ export class SsCompose extends SsElement {
       root = await resolveRoot(this.getAttribute("root"), {
         node: this.node,
         location: globalThis.location?.href ?? "",
+        base: this.ownerDocument.baseURI,
         canonical: this.ownerDocument.querySelector('link[rel="canonical"]')
           ?.getAttribute("href"),
         home: relays.home,
@@ -358,7 +359,8 @@ export class SsCompose extends SsElement {
       return;
     }
     this.#busy = true;
-    this.#publication?.stop();
+    // An earlier publication goes on by itself: its late answers still
+    // update its outbox entry and dispatch `ss-relay` (2.14).
     this.#publication = undefined;
     this.#show("retry", false);
     try {

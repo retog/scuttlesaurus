@@ -101,25 +101,41 @@ export function documentLanguage(): string | undefined {
   return lang || globalThis.navigator?.language || undefined;
 }
 
-/** A creation time formatted for `lang` (date and time, medium/short). */
-export function formatCreated(seconds: number, lang?: string): string {
+/** `seconds` as a valid `Date`, or `undefined` outside the range of `Date`. */
+function dateOf(seconds: number): Date | undefined {
   const date = new Date(seconds * 1000);
+  return Number.isFinite(date.getTime()) ? date : undefined;
+}
+
+/**
+ * A creation time formatted for `lang` (date and time, medium/short); empty
+ * for a time `Date` cannot represent.
+ */
+export function formatCreated(seconds: number, lang?: string): string {
+  const date = dateOf(seconds);
+  if (!date) return "";
+  const options: Intl.DateTimeFormatOptions = {
+    dateStyle: "medium",
+    timeStyle: "short",
+  };
   try {
-    return new Intl.DateTimeFormat(lang, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }).format(date);
+    return new Intl.DateTimeFormat(lang, options).format(date);
   } catch {
-    return new Intl.DateTimeFormat(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }).format(date);
+    try {
+      return new Intl.DateTimeFormat(undefined, options).format(date);
+    } catch {
+      return "";
+    }
   }
 }
 
-/** ISO 8601 UTC without milliseconds: `2026-12-03T10:00:00Z`. */
+/**
+ * ISO 8601 UTC without milliseconds: `2026-12-03T10:00:00Z`; empty for a
+ * time `Date` cannot represent.
+ */
 export function isoTime(seconds: number): string {
-  return new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const date = dateOf(seconds);
+  return date ? date.toISOString().replace(/\.\d{3}Z$/, "Z") : "";
 }
 
 /** URL of a profile: the `profile-url` pattern, else the node's web client. */
@@ -226,11 +242,10 @@ export function eventItem(event: EventLike, context: ItemContext = {}): Item {
       event.content,
       contentLinks(context),
     ),
-    created: formatCreated(
-      event.created_at,
-      context.lang ?? documentLanguage(),
+    created: nonEmpty(
+      formatCreated(event.created_at, context.lang ?? documentLanguage()),
     ),
-    "created-iso": isoTime(event.created_at),
+    "created-iso": nonEmpty(isoTime(event.created_at)),
     "author-npub": toNpub(event.pubkey),
     "author-name": displayName(event.pubkey, profile),
     "author-picture": httpOrUndefined(profile?.picture),

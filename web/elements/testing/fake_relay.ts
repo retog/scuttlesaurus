@@ -12,8 +12,13 @@ import type { Event } from "@nostr/tools/core";
 
 /** Options of {@link startFakeRelay}. */
 export interface FakeRelayOptions {
-  /** The answer to `EVENT`: `[ok, message]`, or `null` for no answer. Default `[true, ""]`. */
-  answer?: (event: Event) => [boolean, string] | null;
+  /**
+   * The answer to `EVENT`: `[ok, message]`, or `null` for no answer, or a
+   * promise of either (a late answer). Default `[true, ""]`.
+   */
+  answer?: (
+    event: Event,
+  ) => [boolean, string] | null | Promise<[boolean, string] | null>;
   /** Never send `EOSE`. */
   noEose?: boolean;
 }
@@ -93,21 +98,26 @@ export function startFakeRelay(options: FakeRelayOptions = {}): FakeRelay {
         } else if (data[0] === "EVENT") {
           const event = data[1] as Event;
           relay.published.push(event);
-          const answer = (relay.options.answer ?? (() => [true, ""]))(event);
-          if (answer?.[0] && !answer[1].startsWith("pending:")) {
-            relay.events.push(event);
-            for (const [other, list] of subs) {
-              for (const [id, filters] of list) {
-                if (matches(filters, event)) {
-                  if (other.readyState === WebSocket.OPEN) {
-                    other.send(JSON.stringify(["EVENT", id, event]));
-                  }
+          const given = (relay.options.answer ?? (() => [true, ""]))(event);
+          if (given instanceof Promise) {
+            given.then((answer) => accept(event, answer));
+          } else accept(event, given);
+        }
+      };
+      const accept = (event: Event, answer: [boolean, string] | null) => {
+        if (answer?.[0] && !answer[1].startsWith("pending:")) {
+          relay.events.push(event);
+          for (const [other, list] of subs) {
+            for (const [id, filters] of list) {
+              if (matches(filters, event)) {
+                if (other.readyState === WebSocket.OPEN) {
+                  other.send(JSON.stringify(["EVENT", id, event]));
                 }
               }
             }
           }
-          if (answer) send(["OK", event.id, answer[0], answer[1]]);
         }
+        if (answer) send(["OK", event.id, answer[0], answer[1]]);
       };
       return response;
     },
