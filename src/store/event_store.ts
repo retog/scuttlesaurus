@@ -55,7 +55,7 @@ import { dateLiteral, dayNumberToIso, integer, iri } from "./ntriples.ts";
 import { repairBookkeeping } from "./repair.ts";
 
 /** Events may be at most this far ahead of the clock (seconds). */
-const MAX_FUTURE_SECONDS = 15 * 60;
+export const MAX_FUTURE_SECONDS = 15 * 60;
 /** Distinct days loaded per query when reading the id set at start. */
 const LOAD_DAYS_PER_QUERY = 16;
 /** Widest window, in days, of the widening search for unselective filters. */

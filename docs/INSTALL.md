@@ -117,7 +117,9 @@ them must be reachable under one origin. Three things must be true:
 2. `PUBLIC_URL` must be the address people use, such as `https://your.host`. The
    node uses it for its relay URL, for NIP-05 and NIP-98 checks, and in blob
    links. Without it, the node derives the address from each request, using
-   `X-Forwarded-Proto` and `X-Forwarded-Host` when a proxy sends them.
+   `X-Forwarded-Proto` and `X-Forwarded-Host` when a proxy it trusts sends them
+   (a peer on this machine or a private network, unless `TRUSTED_PROXIES=0`; see
+   3.), and the `Host` header otherwise.
 
 3. The node must know who each client is, for its per-client limits (relay
    connections, Nostr Connect, SPARQL query time). It takes the client from

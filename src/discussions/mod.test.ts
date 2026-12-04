@@ -423,6 +423,104 @@ Deno.test("remove and restore a stored comment of a hosted discussion", () =>
     );
   }));
 
+Deno.test("remove works whether or not the discussion is hosted now", () =>
+  withDiscussions(async ({ discussions, events, config }) => {
+    // The origin was listed when the comment was admitted, and is dropped.
+    config.discussions.origins = ["https://other.example"];
+    const onListed = pageComment(friend, "https://other.example/page");
+    // The root was never stored, or was deleted since.
+    const onGone = eventComment(member, signedEvent(friend));
+    for (const comment of [onListed, onGone]) await events.add(comment);
+    config.discussions.origins = [];
+    for (const comment of [onListed, onGone]) {
+      assert(await discussions.remove(comment.id, callBy(moderator)));
+      assertEquals(await discussions.status(comment.id), "removed");
+    }
+  }));
+
+Deno.test("a malformed comment naming a hosted root is refused over the relay and in replication", () =>
+  withDiscussions(async ({ discussions, config }) => {
+    config.community.visitorPosts = "off";
+    config.discussions.origins = ["https://other.example"];
+    const relay = "wss://relay.example/";
+    // A graph author who is no member, with a second root tag.
+    const twoRoots = addressComment(friend, community, {
+      extraTags: [["I", "x"]],
+    });
+    const message = await refusal(discussions, twoRoots);
+    assert(message.startsWith("invalid:"), message);
+    assertEquals(await discussions.gate(twoRoots, relay), "drop");
+    // The hosted root in the second root tag, and no k tag.
+    const second = signedEvent(friend, {
+      kind: 1111,
+      tags: [["I", "x"], ["A", community], ["K", "30000"]],
+    });
+    assertEquals(await discussions.gate(second, relay), "drop");
+    const noK = signedEvent(keyPair(), {
+      kind: 1111,
+      tags: [["I", "https://other.example/p"], ["K", "web"]],
+    });
+    assertEquals(await discussions.gate(noK, relay), "drop");
+    assertEquals((await discussions.held()).length, 0);
+    // Malformed, but naming nothing the node hosts: the usual policy.
+    const elsewhere = signedEvent(friend, {
+      kind: 1111,
+      tags: [["I", "https://elsewhere.example/"], ["I", "y"]],
+    });
+    assertEquals(await discussions.submit(elsewhere, fromRelay), {
+      verdict: "pass",
+    });
+    assertEquals(await discussions.gate(elsewhere, relay), "store");
+  }));
+
+Deno.test("checks before holding: no further ahead than the store accepts", () =>
+  withDiscussions(async ({ discussions, config, events }) => {
+    config.discussions.origins = ["https://other.example"];
+    const ahead = pageComment(keyPair(), PAGE, { createdAt: START + 20 * 60 });
+    const message = await refusal(discussions, ahead);
+    assert(message.startsWith("invalid:"), message);
+    const replicated = pageComment(keyPair(), "https://other.example/", {
+      createdAt: START + 20 * 60,
+    });
+    assertEquals(
+      await discussions.gate(replicated, "wss://r.example/"),
+      "drop",
+    );
+    // Within the store's bound, it is held and can be admitted.
+    const soon = pageComment(keyPair(), PAGE, { createdAt: START + 10 * 60 });
+    assertEquals((await discussions.submit(soon, fromRelay)).verdict, "held");
+    assertEquals(await discussions.admit(soon, callBy(moderator)), {
+      ok: true,
+    });
+    assert(events.has(soon.id));
+  }));
+
+Deno.test("pruning in the background logs a failed save instead of rejecting", () =>
+  withDiscussions(async ({ discussions, dir, roles, community }) => {
+    const visitor = keyPair();
+    await discussions.requestToJoin(visitor.pubkey, "hi", "a");
+    // The data directory becomes a file: saving fails from now on.
+    await Deno.remove(dir, { recursive: true });
+    await Deno.writeTextFile(dir, "not a directory");
+    const errors: unknown[][] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => void errors.push(args);
+    try {
+      // The new member's request goes, and the store is saved, in the
+      // background; an unhandled rejection would fail this test.
+      roles.members = [member.pubkey, visitor.pubkey];
+      community.changed();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      console.error = original;
+    }
+    assert(
+      errors.some((args) =>
+        String(args[0]).includes("could not erase expired entries")
+      ),
+    );
+  }));
+
 Deno.test("log: newest first, before and limit, erasing, logDays", () =>
   withDiscussions(async ({ discussions, clock, config }) => {
     for (let i = 0; i < 3; i++) {
