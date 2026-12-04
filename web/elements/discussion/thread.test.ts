@@ -127,6 +127,15 @@ Deno.test("cursors: until, cursor minus one, exhaustion, failed pages", () => {
   assertEquals(cursors.next("b", base), { ...base, limit: 3, until: 60 });
   cursors.record("c", [], false);
   assertEquals(cursors.next("c", base), { ...base, limit: 3 });
+  // A page without EOSE after a single-timestamp page: the partial page may
+  // have left events at its lowest timestamp, so `until` includes it.
+  cursors.record("d", [80, 80, 80], true);
+  assertEquals(cursors.next("d", base), { ...base, limit: 3, until: 79 });
+  cursors.record("d", [75, 70], false);
+  assertEquals(cursors.next("d", base), { ...base, limit: 3, until: 70 });
+  // Nothing delivered without EOSE: the same page is asked again.
+  cursors.record("d", [], false);
+  assertEquals(cursors.next("d", base), { ...base, limit: 3, until: 70 });
   assertEquals(cursors.allExhausted(["a"]), true);
   assertEquals(cursors.allExhausted(["a", "b"]), false);
 });
