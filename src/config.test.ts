@@ -648,6 +648,32 @@ Deno.test("invalid community and discussion values are refused", async () => {
   }
 });
 
+Deno.test("a SITE_CSP that cannot be a header value is refused", async () => {
+  for (
+    const csp of [
+      "script-src \u2018self\u2019",
+      "script-src 'self'\u0001",
+      "script-src 'self'\u007f",
+      "script-src 'self'\r\nX-Other: 1",
+    ]
+  ) {
+    await withDataDir(async (dir) => {
+      await assertRejects(
+        () => loadConfig({ DATA_DIR: dir, SITE_CSP: csp }),
+        Error,
+        "SITE_CSP",
+      );
+    });
+  }
+  await withDataDir(async (dir) => {
+    const { config } = await loadConfig({
+      DATA_DIR: dir,
+      SITE_CSP: "script-src 'self'\tdata:",
+    });
+    assertEquals(config.site.csp, "script-src 'self'\tdata:");
+  });
+});
+
 Deno.test("community and discussion settings are changed and cleared by update", () =>
   withDataDir(async (dir) => {
     const manager = await loadConfig({ DATA_DIR: dir });

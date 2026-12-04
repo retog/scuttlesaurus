@@ -791,12 +791,21 @@ function checkHorizonDays(value: unknown): number[] {
 }
 
 /** A header value, or `null` for none. */
+/**
+ * A `Content-Security-Policy` value or `null` (off). The value must be usable
+ * as an HTTP header value: printable ASCII, spaces and tabs only. Anything
+ * else (a typographic quote, a control character) would make every site
+ * response fail.
+ */
 function checkCsp(value: unknown): string | null {
   if (value === null) return null;
   if (
-    typeof value !== "string" || value.trim() === "" || /[\r\n]/.test(value)
+    typeof value !== "string" || value.trim() === "" ||
+    !/^[\t\x20-\x7e]*$/.test(value)
   ) {
-    throw new Error("must be a header value or off");
+    throw new Error(
+      "must be a header value (printable ASCII, spaces and tabs) or off",
+    );
   }
   return value.trim();
 }
