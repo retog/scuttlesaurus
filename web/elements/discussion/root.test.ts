@@ -89,6 +89,44 @@ Deno.test("page URL: path and query are kept as written (2.9: nothing else is ch
   );
 });
 
+Deno.test("page URL: the host is taken as the URL parser serialises it", () => {
+  // An internationalized host in punycode, as `location` gives it.
+  assertEquals(
+    normalizePageUrl("https://bücher.example/p"),
+    "https://xn--bcher-kva.example/p",
+  );
+  assertEquals(
+    normalizePageUrl("https://bücher.example/p"),
+    pageRootUrl(null, null, new URL("https://bücher.example/p").href),
+  );
+  // A percent-encoded host is decoded.
+  assertEquals(
+    normalizePageUrl("https://ex%61mple.com/p"),
+    "https://example.com/p",
+  );
+  assertEquals(
+    normalizePageUrl("HTTPS://EX%41MPLE.com:443/P%61"),
+    "https://example.com/P%61",
+  );
+  // An IPv4 address in another notation is written as the parser writes it.
+  assertEquals(normalizePageUrl("http://0x7f.1/a"), "http://127.0.0.1/a");
+});
+
+Deno.test("page URL: a value with an ASCII control character is refused", () => {
+  assertEquals(normalizePageUrl("https://h.ex\tample/p"), undefined);
+  assertEquals(normalizePageUrl("https://h.example/a\tb"), undefined);
+  assertEquals(normalizePageUrl("https://h.example/a\nb"), undefined);
+  assertEquals(normalizePageUrl("https://h.example/a\rb"), undefined);
+  assertEquals(normalizePageUrl("https://h.example/a?q=\x00"), undefined);
+  assertEquals(normalizePageUrl("https://h.example/a\x7f"), undefined);
+  assertEquals(parseRootAttribute("https://h.example/a\nb"), undefined);
+  // Whitespace around the value is not part of it.
+  assertEquals(
+    normalizePageUrl("\n  https://h.example/a\t\n"),
+    "https://h.example/a",
+  );
+});
+
 Deno.test("page URL: a relative canonical link is resolved against the document base", () => {
   assertEquals(
     pageRootUrl(

@@ -50,39 +50,38 @@ export type RootRequest =
 const URL_PARTS =
   /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/i;
 
-/** The default port of each scheme a page root may have. */
-const DEFAULT_PORTS: Record<string, string> = { http: "80", https: "443" };
-
 /**
- * A page URL normalized as 2.9 says: scheme and host in lower case, a
- * default port removed, the fragment removed, an empty path written as `/`.
- * Nothing else is changed: the path (dot segments, percent-encoding, case, a
- * trailing slash) and the query are kept as written. `undefined` for
- * anything that is not an absolute `http:` or `https:` URL with a host and
- * without user information.
+ * A page URL normalized as 2.9 says: scheme, host and port as the URL parser
+ * serialises them (lower case, an internationalized host in punycode, a
+ * percent-encoded host decoded, a default port removed), the fragment
+ * removed, an empty path written as `/`. Nothing else is changed: the path
+ * (dot segments, percent-encoding, case, a trailing slash) and the query are
+ * kept as written. `undefined` for anything that is not an absolute `http:`
+ * or `https:` URL with a host and without user information, and for a value
+ * with an ASCII control character (tab, CR and LF included: the URL parser
+ * would drop them, so the same page would have two roots).
  */
 export function normalizePageUrl(value: string): string | undefined {
-  const parts = URL_PARTS.exec(value.trim());
+  const text = value.trim();
+  // deno-lint-ignore no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(text)) return undefined;
+  const parts = URL_PARTS.exec(text);
   if (!parts) return undefined;
   const [, rawScheme, authority, path, query = ""] = parts;
   const scheme = rawScheme.toLowerCase();
-  const defaultPort = DEFAULT_PORTS[scheme];
+  if (scheme !== "http" && scheme !== "https") return undefined;
   // A backslash would be read by the URL parser as the end of the host.
-  if (!defaultPort || /[@\\]/.test(authority)) return undefined;
-  const hostPort = /^(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(authority);
-  if (!hostPort) return undefined;
-  const host = hostPort[1].toLowerCase();
-  let port = hostPort[2] ?? "";
-  if (port !== "" && Number(port) === Number(defaultPort)) port = "";
-  if (!host) return undefined;
+  if (authority === "" || /[@\\]/.test(authority)) return undefined;
+  let host: string;
   try {
-    // Only to check that host and port are valid (the URL parser would
-    // also rewrite the path, which 2.9 does not allow).
-    new URL(`${scheme}://${host}${port ? `:${port}` : ""}/`);
+    // Only the authority goes through the parser (it would also rewrite the
+    // path, which 2.9 does not allow); `host` is host and non-default port.
+    host = new URL(`${scheme}://${authority}/`).host;
   } catch {
     return undefined;
   }
-  return `${scheme}://${host}${port ? `:${port}` : ""}${path || "/"}${query}`;
+  if (!host) return undefined;
+  return `${scheme}://${host}${path || "/"}${query}`;
 }
 
 /** Whether `value` is an absolute URL (it has a scheme). */
