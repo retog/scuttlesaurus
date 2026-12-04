@@ -1106,7 +1106,10 @@ Inside an item, an element with `data-ss-action` acts on it when activated:
 | request | Sign and publish the viewer's member set with the pubkey added; if the viewer has none, create it with `d` = `community.id` and `title` = the community's name | `DELETE /api/community/requests/<pubkey>` |
 
 Before publishing a member set the element MUST read the viewer's current one
-from the node and keep all its tags.
+from the node and keep all its tags. The relay may answer `OK true` before its
+queries return the event, so when the node returns an older version than the one
+the element published last (NIP-01 order: a lower `created_at`, or the same and
+a greater id), the element starts from the one it published.
 
 In a log item, `data-ss-action="restore"` sends `POST /api/discussions/restore`
 for the entry's comment.
@@ -1141,7 +1144,8 @@ comments, proof of work, how long the log is kept, erasing the log) and
 community (the `community.*` settings and the two sets that define the
 community: identifier, name, description, image, moderators). A profile page
 shows moderators a control that adds the person to, or removes them from, the
-viewer's member set, under the rule on keeping tags above.
+viewer's member set, under the rule on keeping tags above (and starting from the
+version the client published last when the node still returns an older one).
 
 ### 2.17 Security
 

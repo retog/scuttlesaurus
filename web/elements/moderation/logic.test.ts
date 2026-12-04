@@ -23,7 +23,7 @@ import {
   nodeRequest,
 } from "../core/nip98.ts";
 import { joinState, readJoinAnswer } from "./join.ts";
-import { addMember, currentSet, withMember } from "./member_set.ts";
+import { addMember, currentSet, replaces, withMember } from "./member_set.ts";
 import { commentItem, logItem, requestItem, rootOf } from "./fields.ts";
 import { applicableActions } from "./actions.ts";
 
@@ -171,9 +171,10 @@ Deno.test("member set: read, sign, publish", async () => {
     ["p", B],
   ]);
 
+  // Another relay: nothing published there yet, so the refusal is reached.
   await assertRejects(
     () =>
-      addMember("wss://n.example/", viewer, B, COMMUNITY, {
+      addMember("wss://refusing.example/", viewer, B, COMMUNITY, {
         fetch: () => Promise.resolve([]),
         publish: () => Promise.resolve({ ok: false, message: "blocked: no" }),
         sign,
@@ -183,7 +184,7 @@ Deno.test("member set: read, sign, publish", async () => {
   );
   await assertRejects(
     () =>
-      addMember("wss://n.example/", viewer, B, COMMUNITY, {
+      addMember("wss://refusing.example/", viewer, B, COMMUNITY, {
         fetch: () =>
           Promise.reject(new Error("The node's relay did not answer")),
         publish: () => Promise.resolve({ ok: true, message: "" }),
@@ -219,6 +220,64 @@ Deno.test("member set: two admits in flight both end up in the set", async () =>
   ]);
   const members = stored[0].tags.filter((t) => t[0] === "p").map((t) => t[1]);
   assertEquals(members.toSorted(), [A, B].toSorted());
+});
+
+Deno.test("member set: which version replaces which (NIP-01)", () => {
+  assert(replaces({ created_at: 6, id: "b" }, { created_at: 5, id: "a" }));
+  assert(replaces({ created_at: 5, id: "a" }, { created_at: 5, id: "b" }));
+  assert(replaces({ created_at: 5, id: "a" }, { created_at: 5, id: "a" }));
+  assert(!replaces({ created_at: 5, id: "b" }, { created_at: 5, id: "a" }));
+  assert(!replaces({ created_at: 4, id: "a" }, { created_at: 5, id: "b" }));
+});
+
+Deno.test("member set: the next admit starts from the set published last when the relay still returns an older one", async () => {
+  const sk = generateSecretKey();
+  const viewer = getPublicKey(sk);
+  const sign = (t: EventTemplate) => Promise.resolve(finalizeEvent(t, sk));
+  // A relay that answers OK before its queries see the event: reads return
+  // the version stored before the first admit.
+  const stale = finalizeEvent({
+    kind: 30000,
+    created_at: 10,
+    tags: [["d", "garden"], ["title", "Kept"], ["p", C]],
+    content: "",
+  }, sk);
+  const published: Event[] = [];
+  const io = {
+    fetch: () => Promise.resolve([stale]),
+    publish: (_relay: string, e: Event) => {
+      published.push(e);
+      return Promise.resolve({ ok: true, message: "" });
+    },
+    sign,
+  };
+  await addMember("wss://lagging.example/", viewer, A, COMMUNITY, io);
+  const second = await addMember(
+    "wss://lagging.example/",
+    viewer,
+    B,
+    COMMUNITY,
+    io,
+  );
+  assertEquals(second!.tags, [
+    ["d", "garden"],
+    ["title", "Kept"],
+    ["p", C],
+    ["p", A],
+    ["p", B],
+  ]);
+  assert(second!.created_at > published[0].created_at);
+  // A version on the relay newer than the one published wins.
+  const newer = finalizeEvent({
+    kind: 30000,
+    created_at: second!.created_at + 100,
+    tags: [["d", "garden"], ["p", C]],
+    content: "",
+  }, sk);
+  const third = await addMember("wss://lagging.example/", viewer, A, {
+    ...COMMUNITY,
+  }, { ...io, fetch: () => Promise.resolve([newer]) });
+  assertEquals(third!.tags, [["d", "garden"], ["p", C], ["p", A]]);
 });
 
 Deno.test("NIP-98: u, method, and a payload for every body", () => {
