@@ -207,6 +207,19 @@ export class ItemRenderer {
   }
 
   /**
+   * Remove some of the nodes this renderer inserted (top-level nodes of
+   * items, as given to {@link decorate}); later renders do not refer to them.
+   */
+  remove(nodes: Iterable<Node>): void {
+    const gone = new Set(nodes);
+    if (gone.size === 0) return;
+    for (const [key, list] of this.#inserted) {
+      this.#inserted.set(key, list.filter((node) => !gone.has(node)));
+    }
+    for (const node of gone) node.parentNode?.removeChild(node);
+  }
+
+  /**
    * Render groups of items. `replace` (the default) first removes what was
    * rendered before; `append` adds after the items of the same group,
    * `prepend` before them.
