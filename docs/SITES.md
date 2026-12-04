@@ -603,9 +603,18 @@ A top-level post in a community, complete:
 and says no more, so this document fixes it. The page URL is, in this order: the
 element's `root` attribute if it is a URL; the `href` of the page's
 `<link rel="canonical">`, resolved; the page's location without its query
-string. It is then normalized: scheme and host in lower case, a default port
-removed, the fragment removed, an empty path written as `/`. Nothing else is
-changed: a trailing slash and the case of the path are significant.
+string. It is then normalized: the scheme in lower case, the host as below, a
+default port removed, the fragment removed, an empty path written as `/`.
+Nothing else is changed: a trailing slash and the case of the path are
+significant.
+
+The host is written in its Unicode form, in lower case, never in Punycode: a
+label starting with `xn--` is decoded (IDNA ToUnicode), and percent-encoding in
+the host is decoded. `https://xn--bcher-kva.example/p`, which is how a browser
+reports the location of such a page, and `https://BÜCHER.example/p` both become
+`https://bücher.example/p`. A label that cannot be decoded, and a URL with a
+control character anywhere, make the URL unusable as a root. The path and the
+query are not converted in either direction.
 
 **The community** is defined by two NIP-51 follow sets (kind 30000) signed by
 the owner. The first, with `d` = `community.id`, names the community and is the
