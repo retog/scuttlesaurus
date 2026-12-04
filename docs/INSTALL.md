@@ -1,9 +1,10 @@
 # Installing Scuttlesaurus
 
 This guide covers running a node from source, with Docker, behind a reverse
-proxy, with an external triple store or QLever, and tuning replication. For what
-the node is and how it works, read [ARCHITECTURE.md](ARCHITECTURE.md). For the
-data, read [DATA-MODEL.md](DATA-MODEL.md).
+proxy, with an external triple store, QLever through qlever-dir or a plain
+QLever server, and tuning replication. For what the node is and how it works,
+read [ARCHITECTURE.md](ARCHITECTURE.md). For the data, read
+[DATA-MODEL.md](DATA-MODEL.md).
 
 - [Run from source](#run-from-source)
 - [First run](#first-run)
@@ -12,6 +13,7 @@ data, read [DATA-MODEL.md](DATA-MODEL.md).
 - [Serve a website](#serve-a-website)
 - [Use an external triple store](#use-an-external-triple-store)
 - [Use QLever through qlever-dir](#use-qlever-through-qlever-dir)
+- [Use a plain QLever server](#use-a-plain-qlever-server)
 - [Tune replication](#tune-replication)
 - [Use the node from other software](#use-the-node-from-other-software)
 - [Troubleshooting](#troubleshooting)
@@ -551,6 +553,102 @@ curl -sS -X POST http://127.0.0.1:7001/ -H 'Content-Type: application/sparql-que
 
 It answers `{"boolean":true,"head":{}}` once it is ready. With Compose, Docker
 restarts the node, which tries again.
+
+## Use a plain QLever server
+
+[QLever](https://github.com/ad-freiburg/qlever) can also take the node's SPARQL
+updates directly, without qlever-dir in between. The node then uses the
+[external endpoint store](#use-an-external-triple-store): it sends `INSERT DATA`
+to QLever and acknowledges an event as soon as the update request returns. Two
+options of QLever 0.6.0 make this work:
+
+- `--persist-updates` writes every update to disk, so updates survive a restart.
+  Without it they are lost.
+- `--rebuild-index-strategy automatic:MIN:MAX:FRACTION` rebuilds the index in
+  the background once the updates reach `FRACTION` of the index size, but at
+  least `MIN` and at most `MAX` triples. Updates keep being accepted and
+  answered while it rebuilds.
+
+Choose this store for a node that replicates widely. qlever-dir rebuilds its
+whole index in the foreground, and while it does, new events wait; see
+[What to expect](#what-to-expect). A plain QLever server does not hold them
+back.
+
+This setup has run since 22 November 2026 on a public node that replicates two
+hops (about 1,500 authors), with QLever 0.6.0. While that node filled up from
+empty to 2.8 million triples in about 25 minutes, QLever rebuilt its index 21
+times, each time in 2 to 11 seconds. A test update sent every 2 seconds during
+that time (651 in all) took at most 2.6 seconds. Two weeks later the graph held
+about 8 million triples. The Compose files below are the ones used there, with
+the service renamed and the node's local settings left out.
+
+### With Compose
+
+From the clone, start the node with the override file next to the base file:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.qlever-server.yml up -d
+```
+
+The override adds a `qlever-server` service and points the node at it with
+`SPARQL_ENDPOINT_QUERY` and `SPARQL_ENDPOINT_UPDATE`. It uses the QLever
+binaries of the image `ghcr.io/retinue-os/qlever-dir:0.6.0`, but not qlever-dir
+itself: its entrypoint is
+[`scripts/qlever-server.sh`](../scripts/qlever-server.sh). On the first start,
+the script builds an index that holds one marker triple, because `qlever-server`
+needs an existing index; everything else arrives as updates. The index, and the
+updates since the last rebuild, are in the named volume `qlever-server-index`.
+No port of `qlever-server` is published on the host.
+
+The script starts the server with these settings. Change them in the script:
+
+| Option                                                  | Meaning                                                                                                                                                                            |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-m 3G -c 1G -e 512M`                                   | Memory for query processing, for the cache, and for a single cache entry.                                                                                                          |
+| `-n`                                                    | No access token is needed for updates. Anyone who reaches the port can change the graph.                                                                                           |
+| `--no-metrics-log`, `--no-resource-usage-log`           | Turn off two logs that are on by default. The metrics log records the full text of every query, including every `INSERT DATA`; on the node above it grew to 2.3 GB in twelve days. |
+| `--persist-updates`                                     | Updates survive a restart.                                                                                                                                                         |
+| `--rebuild-index-strategy automatic:100000:2000000:0.1` | Rebuild at 10% of the index size, but at least 100,000 and at most 2 million changed triples.                                                                                      |
+
+Because of `-n`, never publish port 7001 or put it behind a proxy. To cap the
+memory QLever may use, so that a runaway query or rebuild cannot affect other
+services on the machine, uncomment `mem_limit` in the override. 7 GB has been
+ample for the node above.
+
+After each rebuild, QLever keeps the index it started with and the most recent
+previous one in directories named `previous.<time>` inside the volume, and
+deletes older ones itself.
+
+### Switching an existing node
+
+The node does not copy its graph from one store to the other, and it does not
+fetch again what `sync-state.json` in `DATA_DIR` records as fetched. The
+simplest switch is to start the node on an empty store with a fresh `DATA_DIR`,
+and let it replicate again: everything in the graph comes from relays, and the
+node above was back to its full two hops within half an hour. Keep the owner by
+setting `OWNER`, or copy `config.json` from the old `DATA_DIR`. Uploaded media
+in `blobs/` is not fetched again; copy that directory across too.
+
+To be able to switch back, stop the old services instead of removing them, and
+keep their volumes. Switching back is then a matter of starting the old set of
+Compose files again.
+
+### Backup
+
+With a plain QLever server, the graph exists only in QLever's volume: the index
+files together with `rdf-store.update-triples`, where the persisted updates are
+kept. Back up the volume with the node and QLever stopped, together with
+`sync-state.json` in `DATA_DIR`, as for qlever-dir. If the backup is lost, the
+node can always replicate the graph again; only the owner's settings and the
+uploaded media need a backup of their own.
+
+### Known differences from the embedded store
+
+- QLever returns integers as `xsd:int`, where the graph holds `xsd:integer`. The
+  values are the same, as with qlever-dir.
+- Before 2026-11-24 (pull request #14), QLever rejected any event whose text
+  contains a backslash followed by `u`, because it applies SPARQL's `\u` escapes
+  before it parses the update. Use a node from after that date.
 
 ## Tune replication
 
