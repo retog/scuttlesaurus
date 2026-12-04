@@ -23,6 +23,9 @@ export interface SiteOptions {
   csp: string | null;
 }
 
+/** The media type of a site file without an extension (2.3). */
+const EXTENSIONLESS_TYPE = "text/html; charset=utf-8";
+
 /** The outcome of resolving a URL path: a file, a redirect, or nothing. */
 type Resolution =
   | { kind: "file"; path: string }
@@ -54,7 +57,16 @@ export async function serveSite(
     });
   }
   if (resolution.kind === "file") {
-    return siteHeaders(await serveFile(request, resolution.path), options);
+    let response = await serveFile(request, resolution.path);
+    // A file without an extension is a page (a clean URL such as `/about`):
+    // with `nosniff` a browser would otherwise show it as plain text.
+    if (
+      extname(resolution.path) === "" &&
+      !response.headers.has("content-type")
+    ) {
+      response = withHeaders(response, { "Content-Type": EXTENSIONLESS_TYPE });
+    }
+    return siteHeaders(response, options);
   }
   return await notFound(request, options);
 }
@@ -195,9 +207,9 @@ async function notFound(
  * The headers of every site response: `Cache-Control: no-cache`,
  * `X-Content-Type-Options: nosniff`, and the configured
  * `Content-Security-Policy` (`docs/SITES.md`, 2.17) on every response that
- * is not of a known non-document type. A response without a media type (an
- * extensionless file, say) has the policy too: a browser may sniff it as
- * HTML when navigated to.
+ * is not of a known non-document type. A response without a media type has
+ * the policy too: a browser may sniff it as HTML when navigated to. (A site
+ * file without an extension is sent as HTML, so it has the policy anyway.)
  */
 function siteHeaders(response: Response, options: SiteOptions): Response {
   const headers: Record<string, string> = {

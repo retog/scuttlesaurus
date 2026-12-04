@@ -349,6 +349,10 @@ Not found is answered with status 404 and the body of `/404.html` of the site if
 that file exists, else with the node's plain 404. These are the fallback rules
 of NIP-5A, so a site behaves the same on an nsite gateway.
 
+A site file is sent with the media type of its extension; a file without an
+extension is sent as `text/html; charset=utf-8`, so that a clean URL such as
+`/about` (rule 3) is a page.
+
 Site responses carry `Cache-Control: no-cache`,
 `X-Content-Type-Options: nosniff` and the CORS headers of every response; HTML
 responses, and every response whose media type is missing or not known to be a
