@@ -8,7 +8,8 @@
  * The current set is read from the node's relay; a relay that does not
  * answer with `EOSE` is an error, never "no set", so that a set is not
  * replaced by a new one by mistake. The new version is published to the
- * node's relay and counts once the relay answers `OK true`.
+ * node's relay and counts once the relay answers `OK true`. The next write
+ * starts from that version when the relay still returns an older one.
  *
  * @module
  */
@@ -107,6 +108,18 @@ export function fetchUntilEose(
   });
 }
 
+/**
+ * Whether `a` replaces `b` as the version of an addressable event (NIP-01):
+ * a later `created_at`, or the same one and an id that is not greater.
+ */
+export function replaces(
+  a: Pick<Event, "created_at" | "id">,
+  b: Pick<Event, "created_at" | "id">,
+): boolean {
+  return a.created_at > b.created_at ||
+    (a.created_at === b.created_at && a.id <= b.id);
+}
+
 /** The relay's answer to a published event. */
 export interface PublishAnswer {
   ok: boolean;
@@ -175,6 +188,15 @@ export interface MemberSetIo {
 let queue: Promise<unknown> = Promise.resolve();
 
 /**
+ * The last set published per relay, author and `d`. A relay may answer
+ * `OK true` before its queries see the event (with an index that is
+ * updated after the event is accepted; see `src/relay/connection.ts`), so
+ * the next write starts from this one when the relay still returns an
+ * older version.
+ */
+const lastPublished = new Map<string, Event>();
+
+/**
  * Run `task` after the member set writes already queued, so that two writes
  * in flight do not both start from the same version and one loses the
  * other's pubkey.
@@ -190,7 +212,9 @@ function serial<T>(task: () => Promise<T>): Promise<T> {
  * `relay`: read the current set there, sign the new version, publish it
  * there. Resolves with the published event, or `null` when the set lists
  * the pubkey already; throws when the relay refuses. Calls run one after
- * the other: each reads the set after the previous one was published.
+ * the other: each reads the set after the previous one was published, and
+ * starts from the version published last when the relay returns an older
+ * one.
  */
 export function addMember(
   relay: string,
@@ -214,11 +238,13 @@ async function addMemberNow(
     authors: [viewer],
     "#d": [community.id],
   }]);
-  const template = withMember(
-    currentSet(events, viewer, community.id),
-    pubkey,
-    community,
-  );
+  const key = JSON.stringify([relay, viewer, community.id]);
+  const read = currentSet(events, viewer, community.id);
+  const published = lastPublished.get(key);
+  const current = published && (!read || replaces(published, read))
+    ? published
+    : read;
+  const template = withMember(current, pubkey, community);
   if (!template) return null;
   const event = await io.sign(template);
   if (event.pubkey !== viewer) {
@@ -228,5 +254,6 @@ async function addMemberNow(
   if (!answer.ok) {
     throw new Error(answer.message || "The node's relay refused the set");
   }
+  lastPublished.set(key, event);
   return event;
 }

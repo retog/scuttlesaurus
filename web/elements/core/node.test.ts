@@ -1,6 +1,14 @@
 /// <reference lib="deno.ns" />
-import { assertEquals } from "@std/assert";
-import { appBase, originOf, relayOf, resolveNode } from "./node.ts";
+import { assertEquals, assertRejects } from "@std/assert";
+import {
+  appBase,
+  getJson,
+  invalidateNode,
+  NodeError,
+  originOf,
+  relayOf,
+  resolveNode,
+} from "./node.ts";
 import { isOnSite } from "./policy.ts";
 
 Deno.test("on-site: the page's origin is the library's", () => {
@@ -74,4 +82,26 @@ Deno.test("origins and the web client's base", () => {
   );
   assertEquals(relayOf("https://n.example", status), "wss://n.example/");
   assertEquals(relayOf("http://localhost:7777"), "ws://localhost:7777/");
+});
+
+Deno.test("getJson: a node that never answers is an error after the timeout", async () => {
+  const original = globalThis.fetch;
+  let aborted = false;
+  globalThis.fetch = ((_: string, init?: RequestInit) => {
+    init?.signal?.addEventListener("abort", () => aborted = true);
+    return new Promise<Response>(() => {});
+  }) as typeof fetch;
+  try {
+    invalidateNode();
+    const started = Date.now();
+    await assertRejects(
+      () => getJson("https://hang.example", "/api/status", 50),
+      NodeError,
+    );
+    assertEquals(Date.now() - started < 1000, true);
+    assertEquals(aborted, true);
+  } finally {
+    globalThis.fetch = original;
+    invalidateNode();
+  }
 });

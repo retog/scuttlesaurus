@@ -48,7 +48,7 @@ import {
 import { sanitizeHtml } from "../core/sanitize.ts";
 import { nodeStatus, relayOf } from "../core/node.ts";
 import { getViewer } from "../core/viewer.ts";
-import { viewerModerates } from "../moderation/actions.ts";
+import { viewerModeratesNode } from "../moderation/actions.ts";
 import {
   askNodeStatus,
   entriesFor,
@@ -133,7 +133,7 @@ export function registerCommentAction(
  * (2.16): `remove` only on `home` items that the relay of the element's node
  * delivered (`nodeRelay`; only the node can remove what it stores) and
  * `admit` only on `external` items, both only when the viewer moderates the
- * element's node (`moderator`, see {@link viewerModerates}); `dismiss` only
+ * element's node (`moderator`, see {@link viewerModeratesNode}); `dismiss` only
  * on the viewer's outbox entries.
  */
 export function actionAllowed(
@@ -246,6 +246,13 @@ export class SsComments extends SsElement {
   #read: string[] = [];
   #home = new Set<string>();
   #nodeRelay?: string;
+  /**
+   * Whether the viewer moderates the element's node (asked per load, false
+   * until the node answers).
+   */
+  #moderator = false;
+  /** Whether this load rendered its items (a later role answer re-renders). */
+  #rendered = false;
   #profiles = new Map<string, ProfileFields>();
   /** Parent ids and authors already asked for in this load: asked once. */
   #askedParents = new Set<string>();
@@ -299,6 +306,11 @@ export class SsComments extends SsElement {
     this.#isCurrent = isCurrent;
     clearTimeout(this.#renderTimer);
     this.onCleanup(onViewerRelays(() => void this.refresh()));
+    // The comments do not wait on the role: shown without moderator
+    // controls, which appear when the node answers (2.16).
+    this.#moderator = false;
+    this.#rendered = false;
+    this.#askModerator(isCurrent);
     const [relays, nodeRelay] = await Promise.all([
       relaysOf(this),
       this.#nodeRelayOf(),
@@ -351,6 +363,7 @@ export class SsComments extends SsElement {
     await this.#loadOutbox(isCurrent);
     if (!isCurrent()) return;
     this.#render();
+    this.#rendered = true;
     this.onCleanup(onOutbox(() => {
       if (!isCurrent()) return;
       this.#syncOutbox();
@@ -369,6 +382,23 @@ export class SsComments extends SsElement {
       clearTimeout(this.#renderTimer);
     });
     if (this.flag("live")) this.#subscribe(isCurrent, since);
+  }
+
+  /**
+   * Ask whether the viewer moderates the element's node, without holding up
+   * the load: the answer re-renders the items when it grants the controls.
+   * An answer for an older load, another node or another viewer is ignored.
+   */
+  #askModerator(isCurrent: () => boolean): void {
+    const node = this.node;
+    const viewer = getViewer().pubkey;
+    void viewerModeratesNode(node).then((moderator) => {
+      if (!isCurrent() || this.node !== node) return;
+      if (getViewer().pubkey !== viewer) return;
+      if (moderator === this.#moderator) return;
+      this.#moderator = moderator;
+      if (this.#rendered) this.#scheduleRender();
+    });
   }
 
   /** The relay of the element's node (2.4), normalized, if it has a node. */
@@ -655,9 +685,8 @@ export class SsComments extends SsElement {
 
   /** Remove the controls of actions this viewer may not use (2.16). */
   #pruneActions(): void {
-    // The role is the one on the page's node: it says nothing about another
-    // node named by this element's `node` attribute.
-    const moderator = viewerModerates(this.node);
+    // The viewer's role on the element's node, which need not be the page's.
+    const moderator = this.#moderator;
     for (const node of this.renderer.insertedNodes()) {
       const item = this.#itemOf.get(node);
       if (!item || node.nodeType !== 1) continue;
