@@ -211,7 +211,10 @@ Deno.test("extensionless site files have the CSP and every site response nosniff
   }, async (fixture) => {
     const bare = await get(fixture, "/LICENSE", { headers: HTML });
     assertEquals(bare.status, 200);
-    assertEquals(bare.headers.get("content-type"), null);
+    assertEquals(
+      bare.headers.get("content-type"),
+      "text/html; charset=utf-8",
+    );
     assertEquals(
       bare.headers.get("content-security-policy"),
       DEFAULT_SITE_CSP,
@@ -229,6 +232,45 @@ Deno.test("extensionless site files have the CSP and every site response nosniff
     const image = await get(fixture, "/photo.png");
     assertEquals(image.headers.get("content-security-policy"), null);
     await image.body?.cancel();
+  });
+});
+
+Deno.test("a site file without an extension is a page: text/html (2.3)", async () => {
+  await withSite({
+    "/about": "<!doctype html><title>about</title>",
+    "/notes/beans": "<title>beans</title>",
+    "/data.unknownext": "x",
+  }, async (fixture) => {
+    for (const path of ["/about", "/notes/beans"]) {
+      for (const method of ["GET", "HEAD"]) {
+        const response = await get(fixture, path, { method, headers: HTML });
+        assertEquals(response.status, 200, `${method} ${path}`);
+        assertEquals(
+          response.headers.get("content-type"),
+          "text/html; charset=utf-8",
+          `${method} ${path}`,
+        );
+        assertEquals(
+          response.headers.get("content-security-policy"),
+          DEFAULT_SITE_CSP,
+          `${method} ${path}`,
+        );
+        assertEquals(
+          response.headers.get("x-content-type-options"),
+          "nosniff",
+          `${method} ${path}`,
+        );
+        if (method === "GET") {
+          assertStringIncludes(await response.text(), "<title>");
+        } else {
+          await response.body?.cancel();
+        }
+      }
+    }
+    // Only files without an extension: an unknown extension is not a page.
+    const unknown = await get(fixture, "/data.unknownext");
+    assertEquals(unknown.headers.get("content-type"), null);
+    await unknown.body?.cancel();
   });
 });
 

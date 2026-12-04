@@ -89,6 +89,70 @@ Deno.test("page URL: path and query are kept as written (2.9: nothing else is ch
   );
 });
 
+Deno.test("page URL: the host is written in lower case and in Unicode", () => {
+  // What `location` gives (punycode) and a Unicode host in upper case are
+  // the same root.
+  assertEquals(
+    normalizePageUrl("https://xn--bcher-kva.example/p"),
+    "https://bücher.example/p",
+  );
+  assertEquals(
+    normalizePageUrl("https://BÜCHER.example/p"),
+    "https://bücher.example/p",
+  );
+  assertEquals(
+    pageRootUrl(null, null, new URL("https://BÜCHER.example/p?q=1").href),
+    "https://bücher.example/p",
+  );
+  assertEquals(
+    pageRootUrl(null, null, "https://xn--bcher-kva.example/p"),
+    normalizePageUrl("https://BÜCHER.example/p"),
+  );
+  // Several labels, upper-case digits, a port.
+  assertEquals(
+    normalizePageUrl(
+      "https://XN--Bcher-KVA.xn--ihqwcrb4cv8a8dqg056pqjye:8080/P",
+    ),
+    "https://bücher.他们为什么不说中文:8080/P",
+  );
+  // A label that does not decode makes the URL unusable.
+  assertEquals(normalizePageUrl("https://xn--bcher-k_a.example/p"), undefined);
+  assertEquals(normalizePageUrl("https://xn--b.example/p"), undefined);
+  assertEquals(normalizePageUrl("https://h.xn--zzzzzzzzzzz/p"), undefined);
+  assertEquals(
+    pageRootUrl("https://xn--b.example/", null, "https://h.example/a"),
+    "https://h.example/a",
+  );
+  // A percent-encoded host is decoded.
+  assertEquals(
+    normalizePageUrl("https://ex%61mple.com/p"),
+    "https://example.com/p",
+  );
+  assertEquals(
+    normalizePageUrl("HTTPS://EX%41MPLE.com:443/P%61"),
+    "https://example.com/P%61",
+  );
+  // An IPv4 address in another notation is written as the parser writes it.
+  assertEquals(normalizePageUrl("http://0x7f.1/a"), "http://127.0.0.1/a");
+});
+
+Deno.test("page URL: a value with a control character is refused", () => {
+  assertEquals(normalizePageUrl("https://h.ex\tample/p"), undefined);
+  assertEquals(normalizePageUrl("https://h.example/a\tb"), undefined);
+  assertEquals(normalizePageUrl("https://h.example/a\nb"), undefined);
+  assertEquals(normalizePageUrl("https://h.example/a\rb"), undefined);
+  assertEquals(normalizePageUrl("https://h.example/a?q=\x00"), undefined);
+  assertEquals(normalizePageUrl("https://h.example/a\x7f"), undefined);
+  assertEquals(normalizePageUrl("https://h.example/a\x85"), undefined);
+  assertEquals(normalizePageUrl("https://h.example/a?q=\x9f"), undefined);
+  assertEquals(parseRootAttribute("https://h.example/a\nb"), undefined);
+  // Whitespace around the value is not part of it.
+  assertEquals(
+    normalizePageUrl("\n  https://h.example/a\t\n"),
+    "https://h.example/a",
+  );
+});
+
 Deno.test("page URL: a relative canonical link is resolved against the document base", () => {
   assertEquals(
     pageRootUrl(

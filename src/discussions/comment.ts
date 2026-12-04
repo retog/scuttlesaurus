@@ -67,8 +67,11 @@ export function addressOf(
 
 /**
  * The origin of a page URL, if it is an `http:` or `https:` URL. The URL
- * parser writes scheme and host in lower case and drops a default port, as
- * the normalization of 2.9 does.
+ * parser writes scheme and host in lower case and a percent-encoded host
+ * decoded, and drops a default port, as the normalization of 2.9 does; it
+ * writes an internationalized host in punycode where 2.9 writes it in
+ * Unicode, so both forms of a host have the same origin, and the origins
+ * compared here (the `I` tag's, `publicUrl`'s, the request's) agree.
  */
 export function pageOrigin(value: string): string | undefined {
   try {

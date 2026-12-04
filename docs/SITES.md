@@ -349,6 +349,10 @@ Not found is answered with status 404 and the body of `/404.html` of the site if
 that file exists, else with the node's plain 404. These are the fallback rules
 of NIP-5A, so a site behaves the same on an nsite gateway.
 
+A site file is sent with the media type of its extension; a file without an
+extension is sent as `text/html; charset=utf-8`, so that a clean URL such as
+`/about` (rule 3) is a page.
+
 Site responses carry `Cache-Control: no-cache`,
 `X-Content-Type-Options: nosniff` and the CORS headers of every response; HTML
 responses, and every response whose media type is missing or not known to be a
@@ -611,9 +615,15 @@ A top-level post in a community, complete:
 and says no more, so this document fixes it. The page URL is, in this order: the
 element's `root` attribute if it is a URL; the `href` of the page's
 `<link rel="canonical">`, resolved; the page's location without its query
-string. It is then normalized: scheme and host in lower case, a default port
-removed, the fragment removed, an empty path written as `/`. Nothing else is
-changed: a trailing slash and the case of the path are significant.
+string. It is then normalized: scheme in lower case; the host in lower case and
+in Unicode, a label starting with `xn--` decoded (IDNA ToUnicode) and
+percent-encoding in the host decoded, so `https://xn--bcher-kva.example/p` (what
+`location` reports) and `https://BÜCHER.example/p` both become
+`https://bücher.example/p`; a default port removed; the fragment removed; an
+empty path written as `/`. Nothing else is changed: the path and the query are
+kept as written, so a trailing slash and the case of the path are significant. A
+host with a label that cannot be decoded, or a value with a control character
+anywhere (tab, CR and LF included), makes the URL unusable as a root.
 
 **The community** is defined by two NIP-51 follow sets (kind 30000) signed by
 the owner. The first, with `d` = `community.id`, names the community and is the
