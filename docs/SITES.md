@@ -1121,7 +1121,9 @@ item (`POST /api/discussions/admit` with the event). Elements carrying these
 actions are removed from the item for everybody else. Whether the viewer
 moderates the element's node is asked of that node
 (`GET /api/community/role/<hex>`, as for `<ss-moderation>`), also when it is not
-the page's node.
+the page's node. The comments do not wait for that answer: they are shown
+without these actions, which appear once the node answers; a node that does not
+answer within 5 s counts as not moderated by the viewer.
 
 #### `<ss-join>`
 
