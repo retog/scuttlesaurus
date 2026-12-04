@@ -20,6 +20,7 @@ import {
   communityAddress,
   type CommunityFields,
   communityFieldsOf,
+  communitySetsEdit,
   listedPubkeys,
 } from "../lib/community_sets.ts";
 import { useAsync } from "../lib/hooks.ts";
@@ -167,12 +168,18 @@ function CommunityForm(
 ) {
   const { owner, saved, locked } = props;
   const [draft, setDraft] = useState(saved);
+  // The settings as the node has them: `saved` until a save stored the
+  // config but not the sets (the form then stays, with what was typed).
+  const [base, setBase] = useState(saved);
   const [sets, setSets] = useState(props.sets);
   const [errors, setErrors] = useState<Errors>({});
   const [failure, setFailure] = useState<string>();
   const [saving, setSaving] = useState(false);
   const setsDirty = JSON.stringify(sets) !== JSON.stringify(props.sets);
-  const dirty = setsDirty || JSON.stringify(draft) !== JSON.stringify(saved);
+  // The identifier changed on the node, the sets of the new one not yet.
+  const setsPending = base.id !== saved.id;
+  const dirty = setsDirty || setsPending ||
+    JSON.stringify(draft) !== JSON.stringify(base);
   const isLocked = (key: keyof CommunityDraft) =>
     locked.has(`community.${key}`);
   const hasId = draft.id.trim() !== "";
@@ -207,9 +214,9 @@ function CommunityForm(
       return;
     }
     setSaving(true);
-    let next = saved;
+    let next = base;
     try {
-      const patch = communityPatch(saved, draft);
+      const patch = communityPatch(base, draft);
       if (Object.keys(patch).length > 0) {
         const answer = await putConfig(patch);
         next = answer.settings.community
@@ -230,21 +237,31 @@ function CommunityForm(
     }
     try {
       if (next.id && (setsDirty || next.id !== saved.id)) {
-        await saveCommunitySets(
-          next.id,
-          sets,
-          parseModerators(sets.moderators).pubkeys,
-        );
+        // Only what was changed in the form is applied to the sets as they
+        // are now; for another identifier, all that the form shows.
+        const after = {
+          ...sets,
+          moderators: parseModerators(sets.moderators).pubkeys,
+        };
+        const before = next.id === saved.id
+          ? {
+            ...props.sets,
+            moderators: parseModerators(props.sets.moderators).pubkeys,
+          }
+          : { name: "", description: "", image: "", moderators: [] };
+        await saveCommunitySets(next.id, communitySetsEdit(before, after));
       }
       toast("Community saved", "success");
       props.onSaved(next);
     } catch (error) {
+      // The form stays as typed, with the message; saving again publishes
+      // the sets (the config is not sent again).
+      setBase(next);
       setFailure(
         `The settings were saved, but the community's lists were not: ${
           explainRefusal(error)
         }`,
       );
-      if (next !== saved) props.onSaved(next);
     } finally {
       setSaving(false);
     }
@@ -380,7 +397,7 @@ function CommunityForm(
           variant="ghost"
           disabled={!dirty || saving}
           onClick={() => {
-            setDraft(saved);
+            setDraft(base);
             setSets(props.sets);
             setErrors({});
             setFailure(undefined);

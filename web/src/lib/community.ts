@@ -12,12 +12,11 @@
  * @module
  */
 import {
-  type CommunityFields,
-  communitySetWith,
+  type CommunitySetsEdit,
+  communitySetsWith,
   FOLLOW_SET_KIND,
   memberSetWith,
   moderatorSetId,
-  moderatorSetWith,
 } from "./community_sets.ts";
 import { type Event, fetchEvents } from "./relay.ts";
 import { publish, session } from "./session.ts";
@@ -68,23 +67,21 @@ function serial<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Publish new versions of the owner's community set (name, description,
- * image) and moderator set of community `id`, for those that change.
- * Resolves with the number of sets published.
+ * Apply `edit` to the current versions of the owner's community set (name,
+ * description, image) and moderator set of community `id`, read from the
+ * node just before, and publish those that change. What the edit does not
+ * name (a moderator added elsewhere meanwhile) is kept. Resolves with the
+ * number of sets published.
  */
 export function saveCommunitySets(
   id: string,
-  fields: CommunityFields,
-  moderators: readonly string[],
+  edit: CommunitySetsEdit,
 ): Promise<number> {
   const me = session.value?.pubkey;
   if (!me) return Promise.reject(new Error("Sign in as the owner first"));
   return serial(async () => {
     const current = await fetchCommunitySets(me, id);
-    const next = [
-      communitySetWith(current.community, id, fields),
-      moderatorSetWith(current.moderators, id, moderators, me),
-    ].filter((template) => template !== null);
+    const next = communitySetsWith(current, id, edit, me);
     for (const template of next) await publish(template);
     return next.length;
   });

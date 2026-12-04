@@ -212,3 +212,71 @@ export function moderatorSetWith(
   if (current && sameTags(tags, current.tags)) return null;
   return template(current, tags, now);
 }
+
+/** The parts of the owner's two sets a form edits; moderators in hex. */
+export interface CommunitySetsDraft extends CommunityFields {
+  moderators: readonly string[];
+}
+
+/**
+ * What a form changed in the owner's two sets: the fields whose value
+ * changed, and the moderators added and removed. Applied to the current
+ * versions with {@link communitySetsWith}, so that what changed elsewhere
+ * meanwhile (another moderator, another field) is kept.
+ */
+export interface CommunitySetsEdit {
+  fields: Partial<CommunityFields>;
+  addModerators: string[];
+  removeModerators: string[];
+}
+
+/** The edit that turns `before` (as loaded) into `after` (as typed). */
+export function communitySetsEdit(
+  before: CommunitySetsDraft,
+  after: CommunitySetsDraft,
+): CommunitySetsEdit {
+  const fields: Partial<CommunityFields> = {};
+  for (const key of ["name", "description", "image"] as const) {
+    if (after[key].trim() !== before[key].trim()) fields[key] = after[key];
+  }
+  return {
+    fields,
+    addModerators: after.moderators.filter((p) =>
+      !before.moderators.includes(p)
+    ),
+    removeModerators: before.moderators.filter((p) =>
+      !after.moderators.includes(p)
+    ),
+  };
+}
+
+/**
+ * The new versions of the owner's community set and moderator set of
+ * community `id` with `edit` applied to their current versions; a set the
+ * edit does not touch, or that would not change, is left out.
+ */
+export function communitySetsWith(
+  current: { community?: NostrEvent; moderators?: NostrEvent },
+  id: string,
+  edit: CommunitySetsEdit,
+  owner: string,
+  now?: number,
+): EventTemplate[] {
+  const next: (EventTemplate | null)[] = [];
+  if (Object.keys(edit.fields).length > 0) {
+    next.push(communitySetWith(current.community, id, {
+      ...communityFieldsOf(current.community),
+      ...edit.fields,
+    }, now));
+  }
+  if (edit.addModerators.length > 0 || edit.removeModerators.length > 0) {
+    const wanted = [
+      ...listedPubkeys(current.moderators).filter((pubkey) =>
+        !edit.removeModerators.includes(pubkey)
+      ),
+      ...edit.addModerators,
+    ];
+    next.push(moderatorSetWith(current.moderators, id, wanted, owner, now));
+  }
+  return next.filter((template) => template !== null);
+}
