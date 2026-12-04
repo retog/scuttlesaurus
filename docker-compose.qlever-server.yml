@@ -26,7 +26,12 @@ services:
       - ./scripts/qlever-server.sh:/start.sh:ro
       - qlever-server-index:/index
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request,urllib.parse; urllib.request.urlopen('http://127.0.0.1:7001/?'+urllib.parse.urlencode({'query':'ASK {}'}), timeout=5)"]
+      test: [
+        "CMD",
+        "python3",
+        "-c",
+        "import urllib.request,urllib.parse; urllib.request.urlopen('http://127.0.0.1:7001/?'+urllib.parse.urlencode({'query':'ASK {}'}), timeout=5)",
+      ]
       interval: 10s
       timeout: 6s
       retries: 30
