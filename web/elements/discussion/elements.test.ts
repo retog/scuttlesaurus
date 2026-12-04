@@ -768,3 +768,38 @@ test("ss-comments live: new comments and deletions as they arrive", async () => 
   socket.close();
   await reset();
 });
+
+test("ss-comments live: comments published while the first page loads", async () => {
+  await reset();
+  const fast = relay();
+  // The first page (and only comment requests) of this relay takes 1.3 s,
+  // so the second of the load's end differs from that of its start.
+  const slow = relay({
+    eoseDelay: (filters) =>
+      filters.some((f) => f.kinds?.includes(1111)) ? 1300 : 0,
+  });
+  const first = comment(alice, "first");
+  slow.events.push(first);
+  const element = mount(
+    `<ss-comments root="${URL_ROOT}" relays="${fast.url} ${slow.url}" live></ss-comments>`,
+  );
+  await wait(200);
+  // Another client publishes to the fast relay while the page still loads.
+  const during = finalizeEvent({
+    kind: 1111,
+    created_at: Math.floor(Date.now() / 1000),
+    content: "during",
+    tags: commentTags(ROOT, ""),
+  }, bob);
+  const socket = new WebSocket(fast.url);
+  await new Promise((r) => socket.onopen = r);
+  socket.send(JSON.stringify(["EVENT", during]));
+  await settled(element, "ready");
+  await wait(300);
+  const ids = Array.from(element.querySelectorAll("article.ss-comment")).map((
+    a,
+  ) => a.getAttribute("data-ss-id"));
+  assertEquals(ids.sort(), [first.id, during.id].sort());
+  socket.close();
+  await reset();
+});

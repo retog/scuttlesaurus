@@ -330,6 +330,9 @@ export class SsComments extends SsElement {
     this.#profiles = new Map();
     this.#outbox = new Map();
     const viewer = getViewer().pubkey;
+    // `live` follows from before the first page is asked: what is published
+    // while it loads is not missed (the thread merges the overlap by id).
+    const since = now();
     const [context, mute] = await Promise.all([
       this.itemContext(),
       viewer ? readNewest(10000, viewer, read) : Promise.resolve(undefined),
@@ -358,7 +361,7 @@ export class SsComments extends SsElement {
       doc.removeEventListener("ss-relay", onRelay);
       clearTimeout(this.#renderTimer);
     });
-    if (this.flag("live")) this.#subscribe(isCurrent);
+    if (this.flag("live")) this.#subscribe(isCurrent, since);
   }
 
   /** The relay of the element's node (2.4), normalized, if it has a node. */
@@ -713,8 +716,8 @@ export class SsComments extends SsElement {
   }
 
   /** `live`: new comments from every read relay (2.13). */
-  #subscribe(isCurrent: () => boolean): void {
-    const filter = { ...rootFilter(this.#root!), since: now() };
+  #subscribe(isCurrent: () => boolean, since: number): void {
+    const filter = { ...rootFilter(this.#root!), since };
     for (const url of this.#read) {
       const close = poolRelay(url).subscribe([filter], {
         onEvent: (event) => {

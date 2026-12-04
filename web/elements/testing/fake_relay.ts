@@ -16,6 +16,8 @@ export interface FakeRelayOptions {
   answer?: (event: Event) => [boolean, string] | null;
   /** Never send `EOSE`. */
   noEose?: boolean;
+  /** Milliseconds to wait before `EOSE` of a `REQ` with these filters (default none). */
+  eoseDelay?: (filters: Filter[]) => number;
 }
 
 /** A running fake relay. */
@@ -87,7 +89,11 @@ export function startFakeRelay(options: FakeRelayOptions = {}): FakeRelay {
               .slice(0, filter.limit ?? Infinity);
             for (const event of found) send(["EVENT", id, event]);
           }
-          if (!relay.options.noEose) send(["EOSE", id]);
+          if (!relay.options.noEose) {
+            const delay = relay.options.eoseDelay?.(filters) ?? 0;
+            if (delay > 0) setTimeout(() => send(["EOSE", id]), delay);
+            else send(["EOSE", id]);
+          }
         } else if (data[0] === "CLOSE") {
           subs.get(socket)?.delete(data[1] as string);
         } else if (data[0] === "EVENT") {
