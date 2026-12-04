@@ -625,6 +625,15 @@ kept as written, so a trailing slash and the case of the path are significant. A
 host with a label that cannot be decoded, or a value with a control character
 anywhere (tab, CR and LF included), makes the URL unusable as a root.
 
+The `I` tag (and the `i` tag of a top-level comment) carries the page URL in
+this normalized form; the elements write it so and ask for no other
+([2.13](#213-reading-a-discussion)). A node refuses a comment whose page root
+names an origin it hosts but is not written in this form, such as
+`https://xn--bcher-kva.example/p`, `https://BÜCHER.example/p` or
+`https://bücher.example:443/p` ([2.11](#211-admission-and-removal)): it would be
+stored and served, but never shown. A root of an origin the node does not host
+is not checked.
+
 **The community** is defined by two NIP-51 follow sets (kind 30000) signed by
 the owner. The first, with `d` = `community.id`, names the community and is the
 owner's member set; its address is the community address:
@@ -720,7 +729,10 @@ Any other comment is not hosted and is treated as events are today: accepted
 from graph authors and members, refused from others.
 
 **Deciding.** For a hosted comment that is not stored yet, from the relay or
-from replication alike:
+from replication alike, first: a comment whose root is a page URL (of an origin
+the node hosts, as the row says) that differs from its normalized form
+([2.9](#29-discussions)), or has none, is refused with
+`invalid: the page URL is not normalized`, whoever wrote it. Otherwise:
 
 1. The author is on the owner's mute list: refused.
 2. The author is trusted: admitted, that is, written to the graph.
@@ -729,9 +741,10 @@ from replication alike:
 
 Over the relay, admitted is `OK true`; held is
 `["OK", <id>, true, "pending: held for moderation"]` (`pending:` is a prefix of
-this node, not of NIP-01); refused is `OK false` with `blocked:`. A held comment
-is not sent to subscriptions. In replication, refused comments are dropped
-silently and the per-address check does not apply.
+this node, not of NIP-01); refused is `OK false` with `blocked:` (with
+`invalid:` for a page URL that is not normalized). A held comment is not sent to
+subscriptions. In replication, refused comments are dropped silently and the
+per-address check does not apply.
 
 Checks before holding, each failing with `OK false` and the given prefix:
 
@@ -761,8 +774,9 @@ age.
 - _Admit_ a comment, given as the full event. If it is held, it is written to
   the graph, sent to matching subscriptions and erased from the moderation
   store. If it is not held and not stored, it is written to the graph provided
-  it is a validly signed, well-formed comment of a hosted discussion. This is
-  how a comment seen on another relay becomes part of the site.
+  it is a validly signed, well-formed comment of a hosted discussion whose page
+  root, if it has one, is normalized ([2.9](#29-discussions)). This is how a
+  comment seen on another relay becomes part of the site.
 - _Reject_ a held comment: it is erased, and nothing of it reaches the graph.
 - _Remove_ a stored kind 1111 event that is not removed, when either any of its
   `I`, `E` or `A` tags, well-formed comment or not, names a root that matches a

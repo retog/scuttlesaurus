@@ -24,7 +24,13 @@ import type {
   SubmissionSource,
 } from "../types.ts";
 import { MAX_FUTURE_SECONDS } from "../store/event_store.ts";
-import { COMMENT_KIND, commentRoot, meetsPow, pageOrigin } from "./comment.ts";
+import {
+  COMMENT_KIND,
+  commentRoot,
+  isNormalizedPageUrl,
+  meetsPow,
+  pageOrigin,
+} from "./comment.ts";
 import {
   type Hosting,
   hostingOf,
@@ -67,6 +73,8 @@ const MUTED_MESSAGE = "blocked: the author is muted on this node";
 const REJECTED_MESSAGE = "blocked: this comment was rejected by a moderator";
 const MALFORMED_MESSAGE =
   "invalid: a comment on a hosted discussion needs exactly one root tag (I, E or A), a K and a k tag (NIP-22)";
+const NOT_NORMALIZED = "the page URL is not normalized";
+const NOT_NORMALIZED_MESSAGE = `invalid: ${NOT_NORMALIZED}`;
 const TOO_MANY_ROOTS_MESSAGE =
   `invalid: a comment may have ${MAX_ROOT_TAGS} root tags (I, E or A) at most`;
 
@@ -98,6 +106,15 @@ export async function openDiscussions(
 interface Source extends SubmissionSource {
   /** Replication: no clock window and no per-client limit. */
   replicated: boolean;
+}
+
+/**
+ * Whether the root of a hosted comment is usable as written: a page root (an
+ * origin the node hosts) must be in the normalized form of 2.9.
+ */
+function hasNormalizedRoot(hosting: Hosting): boolean {
+  return hosting.root.type !== "page" ||
+    isNormalizedPageUrl(hosting.root.value);
 }
 
 /** The implementation behind {@link openDiscussions}. */
@@ -280,6 +297,11 @@ class NodeDiscussions implements Discussions {
     // same comment may have used to hold it.
     const decidedMeanwhile = this.#decided(event);
     if (decidedMeanwhile !== undefined) return decidedMeanwhile;
+    // A page root not in the form of 2.9 would be stored and served, but the
+    // elements ask for the normalized URL and would never show it.
+    if (!hasNormalizedRoot(hosting)) {
+      return { verdict: "refuse", message: NOT_NORMALIZED_MESSAGE };
+    }
     if (this.#community.isMuted(event.pubkey)) {
       return { verdict: "refuse", message: MUTED_MESSAGE };
     }
@@ -498,6 +520,9 @@ class NodeDiscussions implements Discussions {
           ok: false,
           reason: "not a well-formed comment of a discussion this node hosts",
         };
+      }
+      if (!hasNormalizedRoot(hosting)) {
+        return { ok: false, reason: NOT_NORMALIZED };
       }
       const result = await this.#events.add(candidate, {
         verified: true,

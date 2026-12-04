@@ -4,6 +4,7 @@
  * (NIP-40). Contract: `docs/SITES.md`, 2.9 and 2.11.
  * @module
  */
+import { normalizePageUrl } from "../page_url.ts";
 import type { NostrEvent } from "../types.ts";
 
 /** The kind of comments (NIP-22). */
@@ -81,6 +82,16 @@ export function pageOrigin(value: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Whether a page URL is in the normalized form of 2.9, the form the elements
+ * write and ask for (`normalizePageUrl`, shared with them). A comment whose
+ * root is a page of a hosted origin is refused when it is not (2.11): it
+ * would be stored and served, but never shown.
+ */
+export function isNormalizedPageUrl(value: string): boolean {
+  return normalizePageUrl(value) === value;
 }
 
 /** The NIP-13 difficulty of an event id: its number of leading zero bits. */

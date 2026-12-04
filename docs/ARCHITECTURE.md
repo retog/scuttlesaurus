@@ -55,6 +55,8 @@ browser (web client) ─▶│  GET /…             web client     │         
 main.ts                 entry point: wires the modules together
 src/types.ts            the interfaces between modules
 src/vocab.ts            RDF vocabulary and IRI helpers (shared with the web client)
+src/page_url.ts         the normalized URL of a page root (shared with the web client)
+src/punycode.ts         Punycode decoding for page_url.ts (shared with the web client)
 src/config.ts           configuration
 src/base_url.ts         the node's external base URL (public URL or forwarding headers)
 src/client_address.ts   the client address of a request, for per-client limits
@@ -284,10 +286,12 @@ A comment (kind 1111) whose root is the community address, a page of the own
 origin or of `discussions.origins`, or a stored event of a graph author or
 member belongs to a discussion the node hosts. Such a comment is decided once,
 when it first reaches the node, from the relay or from replication
-([SITES.md](SITES.md#211-admission-and-removal)): refused if the owner muted its
-author, admitted if its author is trusted, held for moderation if the lane for
-others is `moderated` and the checks pass, refused otherwise. Every other event
-passes through unchanged.
+([SITES.md](SITES.md#211-admission-and-removal)): refused with `invalid:` if its
+root is a page URL that is not in the normalized form of 2.9 (which the elements
+ask for, so it would never be shown), refused if the owner muted its author,
+admitted if its author is trusted, held for moderation if the lane for others is
+`moderated` and the checks pass, refused otherwise. Every other event passes
+through unchanged.
 
 Held comments, join requests and the moderation log are kept in the moderation
 store, `<dataDir>/moderation.json`, outside the graph. Writes replace the file

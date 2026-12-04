@@ -258,3 +258,43 @@ Deno.test("relay: a malformed comment naming a hosted root is refused, also from
     });
     assertEquals((await publish(harness, elsewhere))[2], true);
   }));
+
+Deno.test("relay: a page root of a hosted origin that is not normalized is refused as invalid", () =>
+  withDiscussionRelay(async (harness) => {
+    harness.config.discussions.origins = ["https://xn--bcher-kva.example"];
+    for (
+      const url of [
+        "https://xn--bcher-kva.example/p",
+        "https://BÜCHER.example/p",
+        "https://bücher.example:443/p",
+        `${page(harness).replace("http:", "HTTP:")}`,
+      ]
+    ) {
+      const comment = pageComment(harness.friend, url);
+      assertEquals(await publish(harness, comment), [
+        "OK",
+        comment.id,
+        false,
+        "invalid: the page URL is not normalized",
+      ]);
+      assertFalse(harness.store.has(comment.id));
+    }
+    const normalized = pageComment(harness.friend, "https://bücher.example/p");
+    assertEquals(await publish(harness, normalized), [
+      "OK",
+      normalized.id,
+      true,
+      "",
+    ]);
+    // Not hosted: the usual policy, which takes a graph author's event.
+    const elsewhere = pageComment(
+      harness.friend,
+      "https://ELSEWHERE.example:443/p",
+    );
+    assertEquals(await publish(harness, elsewhere), [
+      "OK",
+      elsewhere.id,
+      true,
+      "",
+    ]);
+  }));

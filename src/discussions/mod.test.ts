@@ -18,6 +18,7 @@ import type {
   ModeratorCall,
   NostrEvent,
 } from "../types.ts";
+import { normalizePageUrl } from "../page_url.ts";
 import { MAX_HELD, openDiscussions } from "./mod.ts";
 import { MODERATION_FILE } from "./moderation_store.ts";
 import {
@@ -547,6 +548,85 @@ Deno.test("a malformed comment naming a hosted root is refused over the relay an
       verdict: "pass",
     });
     assertEquals(await discussions.gate(elsewhere, relay), "store");
+  }));
+
+Deno.test("a page root of a hosted origin that is not normalized is refused over the relay and in replication", () =>
+  withDiscussions(async ({ discussions, config, events }) => {
+    config.discussions.origins = ["https://xn--bcher-kva.example"];
+    const relay = "wss://relay.example/";
+    const normalized = normalizePageUrl("https://xn--bcher-kva.example/p");
+    assertEquals(normalized, "https://bücher.example/p");
+    const notNormalized = [
+      // What `location` reports: punycode where 2.9 writes Unicode.
+      "https://xn--bcher-kva.example/p",
+      "https://BÜCHER.example/p",
+      "HTTPS://bücher.example/p",
+      "https://bücher.example:443/p",
+      "https://bücher.example",
+      "https://bücher.example/p#top",
+    ];
+    for (const url of notNormalized) {
+      // Trusted authors and visitors alike.
+      for (const key of [friend, keyPair()]) {
+        const comment = pageComment(key, url);
+        assertEquals(
+          await refusal(discussions, comment),
+          "invalid: the page URL is not normalized",
+          url,
+        );
+        assertEquals(await discussions.gate(comment, relay), "drop", url);
+      }
+    }
+    // Nor can a moderator admit one seen elsewhere.
+    const external = pageComment(keyPair(), notNormalized[0]);
+    assertEquals(await discussions.admit(external, callBy(moderator)), {
+      ok: false,
+      reason: "the page URL is not normalized",
+    });
+    assertFalse(events.has(external.id));
+    assertEquals(await discussions.held(), []);
+
+    // The normalized URL, as the elements write it (with the lower-case `i`
+    // tag of a top-level comment): the usual decision.
+    const byFriend = pageComment(friend, normalized!);
+    assertEquals(await discussions.submit(byFriend, fromRelay), {
+      verdict: "admit",
+    });
+    assertEquals(await discussions.gate(byFriend, relay), "store");
+    assertEquals(
+      (await discussions.submit(pageComment(keyPair(), normalized!), fromRelay))
+        .verdict,
+      "held",
+    );
+    assertEquals(
+      await discussions.gate(pageComment(keyPair(), normalized!), relay),
+      "held",
+    );
+    // The own origin, as reached over the relay: normalized already.
+    assertEquals(
+      await discussions.submit(pageComment(friend, PAGE), fromRelay),
+      { verdict: "admit" },
+    );
+  }));
+
+Deno.test("a page root that is not normalized keeps the usual policy where the node does not host its origin", () =>
+  withDiscussions(async ({ discussions }) => {
+    const relay = "wss://relay.example/";
+    for (
+      const url of [
+        "https://xn--bcher-kva.example/p",
+        "https://ELSEWHERE.example:443/p",
+      ]
+    ) {
+      assertEquals(
+        await discussions.submit(pageComment(keyPair(), url), fromRelay),
+        { verdict: "pass" },
+      );
+      assertEquals(
+        await discussions.gate(pageComment(keyPair(), url), relay),
+        "store",
+      );
+    }
   }));
 
 Deno.test("checks before holding: no further ahead than the store accepts", () =>

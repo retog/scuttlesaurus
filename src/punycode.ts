@@ -1,7 +1,9 @@
 /**
  * Punycode decoding (RFC 3492), for writing a page root's host in Unicode
  * (`docs/SITES.md`, 2.9). Browsers give no decoder, and the library is
- * bundled for them, so this is a small one of its own.
+ * bundled for them, so this is a small one of its own. Shared by the node
+ * and the web client (see `page_url.ts`): plain TypeScript, no Deno or DOM
+ * API.
  *
  * @module
  */
