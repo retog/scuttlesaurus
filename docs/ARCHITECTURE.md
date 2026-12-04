@@ -477,7 +477,7 @@ events to the node's relay, and listens on the same relay for new events.
 | `/notifications`           | Replies, mentions and reactions                                    |
 | `/search`                  | People, notes and articles                                         |
 | `/network`                 | The node: social graph, relays, replication, SPARQL console        |
-| `/settings`                | Owner settings                                                     |
+| `/settings`                | Owner settings and the owner's relay list (NIP-65)                 |
 | `/share`                   | Share target: what another app shared, as the draft of a new note  |
 
 **Installable app (PWA).** `web/static/manifest.webmanifest` and the service
