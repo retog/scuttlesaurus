@@ -202,6 +202,36 @@ Deno.test("XHTML and SVG documents of the site have the CSP too", async () => {
   });
 });
 
+Deno.test("extensionless site files have the CSP and every site response nosniff", async () => {
+  await withSite({
+    "/LICENSE": "<script>alert(1)</script>",
+    "/style.css": "body {}",
+    "/photo.png": "png",
+    "/docs/index.html": "<title>docs</title>",
+  }, async (fixture) => {
+    const bare = await get(fixture, "/LICENSE", { headers: HTML });
+    assertEquals(bare.status, 200);
+    assertEquals(bare.headers.get("content-type"), null);
+    assertEquals(
+      bare.headers.get("content-security-policy"),
+      DEFAULT_SITE_CSP,
+    );
+    await bare.body?.cancel();
+    for (const path of ["/LICENSE", "/style.css", "/photo.png", "/docs"]) {
+      const response = await get(fixture, path);
+      assertEquals(
+        response.headers.get("x-content-type-options"),
+        "nosniff",
+        path,
+      );
+      await response.body?.cancel();
+    }
+    const image = await get(fixture, "/photo.png");
+    assertEquals(image.headers.get("content-security-policy"), null);
+    await image.body?.cancel();
+  });
+});
+
 Deno.test("SITE_CSP replaces the policy and off removes it", async () => {
   await withSite(SITE, async (fixture) => {
     const response = await get(fixture, "/");

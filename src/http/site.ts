@@ -2,7 +2,8 @@
  * The site: files under `site.dir`, served at the root of the node when the
  * setting is present. Contract: `docs/SITES.md`, 2.3 (resolving a path to a
  * site file, the 404 page, the headers) and 2.17 (the
- * `Content-Security-Policy` of HTML responses).
+ * `Content-Security-Policy` of HTML responses, sent on everything but known
+ * non-document types).
  *
  * The node never follows a symbolic link out of the site directory: every
  * candidate file is resolved to its real path, which must lie inside the real
@@ -48,6 +49,7 @@ export async function serveSite(
       headers: {
         Location: resolution.location + url.search,
         "Cache-Control": "no-cache",
+        "X-Content-Type-Options": "nosniff",
       },
     });
   }
@@ -190,29 +192,51 @@ async function notFound(
 }
 
 /**
- * The headers of every site response: `Cache-Control: no-cache`, and on HTML
- * the configured `Content-Security-Policy` (`docs/SITES.md`, 2.17). "HTML"
- * covers every document type a browser renders with scripts on the node's
- * origin: `text/html`, XHTML, SVG and other XML documents.
+ * The headers of every site response: `Cache-Control: no-cache`,
+ * `X-Content-Type-Options: nosniff`, and the configured
+ * `Content-Security-Policy` (`docs/SITES.md`, 2.17) on every response that
+ * is not of a known non-document type. A response without a media type (an
+ * extensionless file, say) has the policy too: a browser may sniff it as
+ * HTML when navigated to.
  */
 function siteHeaders(response: Response, options: SiteOptions): Response {
-  const headers: Record<string, string> = { "Cache-Control": "no-cache" };
+  const headers: Record<string, string> = {
+    "Cache-Control": "no-cache",
+    "X-Content-Type-Options": "nosniff",
+  };
   if (
     options.csp !== null &&
-    isScriptableDocument(response.headers.get("content-type"))
+    !isNonDocument(response.headers.get("content-type"))
   ) {
     headers["Content-Security-Policy"] = options.csp;
   }
   return withHeaders(response, headers);
 }
 
+/** Media types that are never rendered as a document with scripts. */
+const NON_DOCUMENT_TYPES = new Set([
+  "text/css",
+  "text/javascript",
+  "application/javascript",
+  "application/json",
+  "application/manifest+json",
+  "application/wasm",
+  "text/plain",
+  "application/octet-stream",
+]);
+
 /**
- * Whether a media type is a document that can run scripts when opened
- * directly: `text/html`, `text/xml`, `application/xml`, and any `+xml` type
- * (`application/xhtml+xml`, `image/svg+xml`, ...).
+ * Whether a media type is known not to be a document that can run scripts
+ * when opened directly: images other than SVG, audio, video, fonts, and the
+ * types of {@link NON_DOCUMENT_TYPES}. A missing or empty type is not known,
+ * and neither is any XML type (`application/xhtml+xml`, `image/svg+xml`,
+ * ...).
  */
-function isScriptableDocument(contentType: string | null): boolean {
+function isNonDocument(contentType: string | null): boolean {
   const type = (contentType ?? "").split(";")[0].trim().toLowerCase();
-  return type === "text/html" || type === "text/xml" ||
-    type === "application/xml" || type.endsWith("+xml");
+  if (type === "" || type.endsWith("+xml")) return false;
+  if (NON_DOCUMENT_TYPES.has(type)) return true;
+  const top = type.split("/")[0];
+  return top === "image" || top === "audio" || top === "video" ||
+    top === "font";
 }

@@ -349,9 +349,12 @@ Not found is answered with status 404 and the body of `/404.html` of the site if
 that file exists, else with the node's plain 404. These are the fallback rules
 of NIP-5A, so a site behaves the same on an nsite gateway.
 
-Site responses carry `Cache-Control: no-cache` and the CORS headers of every
-response; HTML responses also carry the header of [2.17](#217-security). The
-node MUST NOT follow a symbolic link that leaves `site.dir`.
+Site responses carry `Cache-Control: no-cache`,
+`X-Content-Type-Options: nosniff` and the CORS headers of every response; HTML
+responses, and every response whose media type is missing or not known to be a
+non-document type (such as CSS, scripts, JSON, images other than SVG, audio,
+video, fonts), also carry the header of [2.17](#217-security). The node MUST NOT
+follow a symbolic link that leaves `site.dir`.
 
 The web client under `/app/`: its routes are those of
 [ARCHITECTURE.md](ARCHITECTURE.md#web-client-web) prefixed with `/app`. Its
@@ -1140,7 +1143,8 @@ the connection key of a signer app, is readable by every script on that origin.
 On-site, that is the site's own scripts and any script the site includes from
 elsewhere. Therefore:
 
-- With `site.dir`, the node sends on HTML responses of the site
+- With `site.dir`, the node sends on HTML responses of the site (and the other
+  responses [2.3](#23-serving-the-site) names)
   `Content-Security-Policy: script-src 'self'; object-src 'none'; base-uri 'self'`.
   `site.csp` replaces the value; `off` removes the header. This blocks inline
   scripts and scripts from other origins; the query of `<ss-query>` is a data
