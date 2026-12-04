@@ -643,16 +643,17 @@ the client tells its own workers from a site's by asking them
 `/sw.js` is gone, so a site's own `/sw.js` keeps its worker. The service worker
 keeps the shell (index.html, bundle, styles, icons) network-first, so the
 installed app opens offline; relay, API, SPARQL and Blossom requests never touch
-it. The manifest declares a share target: `POST /share` with `title`, `text`,
-`url` and image or video `files`. The service worker answers it, puts the files
-in the `scuttlesaurus-share` cache and redirects to
-`/share?title=…&text=…&url=…&files=<n>`; the view (`lib/share.ts`) turns title,
-text and link into the draft (a link in the text, as several Android apps send
-it, counts as the link), offers to open a shared Nostr reference (`npub…`,
-`nostr:note…`, `https://njump.me/nevent…`) in the client, and uploads the files
-to Blossom and attaches them. Should the browser post before the service worker
-controls the page, the node answers `POST /share` itself (`src/http/share.ts`)
-with the same redirect, without the files.
+it, and only a navigation to a client route refreshes the kept index.html (an
+HTML blob of Blossom does not). The manifest declares a share target:
+`POST /share` with `title`, `text`, `url` and image or video `files`. The
+service worker answers it, puts the files in the `scuttlesaurus-share` cache and
+redirects to `/share?title=…&text=…&url=…&files=<n>`; the view (`lib/share.ts`)
+turns title, text and link into the draft (a link in the text, as several
+Android apps send it, counts as the link), offers to open a shared Nostr
+reference (`npub…`, `nostr:note…`, `https://njump.me/nevent…`) in the client,
+and uploads the files to Blossom and attaches them. Should the browser post
+before the service worker controls the page, the node answers `POST /share`
+itself (`src/http/share.ts`) with the same redirect, without the files.
 
 Identity is one of: a NIP-07 browser extension, a signer app over NIP-46, a
 private key kept in the browser's local storage, or a public key only

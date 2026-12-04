@@ -16,7 +16,8 @@
  * every path here is derived from that scope.
  */
 
-const SHELL_CACHE = "scuttlesaurus-shell-v2";
+// v3 drops shells of v2 that may hold an HTML blob instead of index.html.
+const SHELL_CACHE = "scuttlesaurus-shell-v3";
 const SHARE_CACHE = "scuttlesaurus-share";
 /** The base path of the client: `/` or `/app/`. */
 const SCOPE = new URL(self.registration.scope).pathname;
@@ -102,6 +103,26 @@ function isShellFile(pathname) {
     file === "favicon.svg" || file === "manifest.webmanifest";
 }
 
+/** A Blossom blob at the root: a SHA-256 in hex, maybe with an extension. */
+const BLOB_PATH = /^\/[0-9a-f]{64}(\.[A-Za-z0-9]+)?$/;
+
+/** Paths of the node's own, never of the client. */
+const NODE_PATHS = /^\/(api|sparql|\.well-known)(\/|$)/;
+
+/**
+ * Whether a navigation goes to a route of the client, which the node answers
+ * with its index.html: a path below the scope whose last segment has no
+ * extension (or is `index.html`), and that is neither a Blossom blob nor a
+ * path of the node. Only such answers are kept as the app shell; an HTML blob
+ * or any other HTML page of the origin is not.
+ */
+function isClientRoute(pathname) {
+  if (!pathname.startsWith(SCOPE)) return false;
+  if (BLOB_PATH.test(pathname) || NODE_PATHS.test(pathname)) return false;
+  const last = pathname.slice(pathname.lastIndexOf("/") + 1);
+  return last === "index.html" || !/\.[A-Za-z0-9]+$/.test(last);
+}
+
 /**
  * A page load: from the network; the client's routes come back as index.html,
  * which is kept. Offline, the kept index.html lets the client route itself.
@@ -110,7 +131,10 @@ async function navigation(request) {
   try {
     const response = await fetch(request);
     const type = response.headers.get("content-type") ?? "";
-    if (response.ok && type.startsWith("text/html")) {
+    if (
+      response.ok && type.startsWith("text/html") &&
+      isClientRoute(new URL(request.url).pathname)
+    ) {
       const cache = await caches.open(SHELL_CACHE);
       await cache.put(INDEX, response.clone());
     }
