@@ -13,6 +13,8 @@ import {
 } from "@nostr/tools/pure";
 import {
   type CommunityIo,
+  fetchCommunitySets,
+  isInMemberSet,
   replaces,
   saveCommunitySets,
   setMembership,
@@ -101,4 +103,26 @@ Deno.test("saveCommunitySets: the second save starts from the sets published by 
   assertEquals(await saveCommunitySets("garden", edit([B]), io), 1);
   assertEquals(published.length, 2);
   assertEquals(pubkeysOf(published[1]), [A, B]);
+});
+
+Deno.test("isInMemberSet and fetchCommunitySets: the version published last counts while the relay returns an older one", async () => {
+  const { io, published } = laggingRelay(() => []);
+  const me = io.pubkey()!;
+  assertEquals(await isInMemberSet(me, COMMUNITY.id, A, io), false);
+  assertEquals(await setMembership(COMMUNITY, A, true, io), true);
+  assertEquals(await isInMemberSet(me, COMMUNITY.id, A, io), true);
+  // So a second click removes A rather than adding it again.
+  assertEquals(await setMembership(COMMUNITY, A, false, io), true);
+  assertEquals(await isInMemberSet(me, COMMUNITY.id, A, io), false);
+  assertEquals(pubkeysOf(published[1]), []);
+
+  const saved = await saveCommunitySets("grove", {
+    fields: { name: "Grove" },
+    addModerators: [B],
+    removeModerators: [],
+  }, io);
+  assertEquals(saved, 2);
+  const sets = await fetchCommunitySets(me, "grove", io);
+  const ids = published.slice(2).map((e) => e.id).toSorted();
+  assertEquals([sets.community?.id, sets.moderators?.id].toSorted(), ids);
 });

@@ -1145,7 +1145,8 @@ community (the `community.*` settings and the two sets that define the
 community: identifier, name, description, image, moderators). A profile page
 shows moderators a control that adds the person to, or removes them from, the
 viewer's member set, under the rule on keeping tags above (and starting from the
-version the client published last when the node still returns an older one).
+version the client published last when the node still returns an older one; the
+control and the settings show that version too).
 
 ### 2.17 Security
 

@@ -121,14 +121,18 @@ export async function fetchOwnSet(
     )[0];
 }
 
-/** The owner's two sets of community `id`. */
+/**
+ * The owner's two sets of community `id`: the versions on the node, or the
+ * ones this client published last when the node still returns older ones.
+ */
 export async function fetchCommunitySets(
   owner: string,
   id: string,
+  io: CommunityIo = nodeIo,
 ): Promise<{ community?: Event; moderators?: Event }> {
   const [community, moderators] = await Promise.all([
-    fetchOwnSet(owner, id),
-    fetchOwnSet(owner, moderatorSetId(id)),
+    latestOwnSet(owner, id, io),
+    latestOwnSet(owner, moderatorSetId(id), io),
   ]);
   return { community, moderators };
 }
@@ -157,23 +161,25 @@ export function saveCommunitySets(
   const me = io.pubkey();
   if (!me) return Promise.reject(new Error("Sign in as the owner first"));
   return serial(async () => {
-    const [community, moderators] = await Promise.all([
-      latestOwnSet(me, id, io),
-      latestOwnSet(me, moderatorSetId(id), io),
-    ]);
-    const next = communitySetsWith({ community, moderators }, id, edit, me);
+    const current = await fetchCommunitySets(me, id, io);
+    const next = communitySetsWith(current, id, edit, me);
     for (const template of next) await publishSet(io, template);
     return next.length;
   });
 }
 
-/** Whether `pubkey` is in the member set `id` of `author`. */
+/**
+ * Whether `pubkey` is in the member set `id` of `author`, as the version on
+ * the node lists it, or the one this client published last when the node
+ * still returns an older one.
+ */
 export async function isInMemberSet(
   author: string,
   id: string,
   pubkey: string,
+  io: CommunityIo = nodeIo,
 ): Promise<boolean> {
-  const set = await fetchOwnSet(author, id);
+  const set = await latestOwnSet(author, id, io);
   return set?.tags.some((tag) => tag[0] === "p" && tag[1] === pubkey) ??
     false;
 }
