@@ -803,3 +803,48 @@ test("ss-comments live: comments published while the first page loads", async ()
   socket.close();
   await reset();
 });
+
+test("ss-comments live: a missing parent and a missing profile are asked once", async () => {
+  await reset();
+  const home = relay();
+  const element = mount(
+    `<ss-comments root="${URL_ROOT}" relays="${home.url}" live></ss-comments>`,
+  );
+  await settled(element, "empty");
+  await wait(100);
+  // Replies to a parent no relay has, by an author without a profile.
+  const gone = { id: "f".repeat(64), pubkey: getPublicKey(alice) };
+  const socket = new WebSocket(home.url);
+  await new Promise((r) => socket.onopen = r);
+  for (let i = 0; i < 3; i++) {
+    socket.send(JSON.stringify([
+      "EVENT",
+      finalizeEvent({
+        kind: 1111,
+        created_at: Math.floor(Date.now() / 1000) + i,
+        content: `reply ${i}`,
+        tags: commentTags(ROOT, "", gone),
+      }, bob),
+    ]));
+    await wait(200);
+  }
+  assertEquals(element.querySelectorAll("article.ss-comment").length, 3);
+  const asked = (match: (f: Record<string, unknown>) => boolean) =>
+    home.requests.filter((filters) =>
+      filters.some((f) => match(f as Record<string, unknown>))
+    ).length;
+  const bobKey = getPublicKey(bob);
+  assertEquals(
+    asked((f) => (f.ids as string[] | undefined)?.includes(gone.id) ?? false),
+    1,
+  );
+  assertEquals(
+    asked((f) =>
+      (f.kinds as number[] | undefined)?.includes(0) === true &&
+      ((f.authors as string[] | undefined)?.includes(bobKey) ?? false)
+    ),
+    1,
+  );
+  socket.close();
+  await reset();
+});
