@@ -85,6 +85,42 @@ export interface BlossomConfig {
   maxBlobSize: number;
 }
 
+/** A lane for people outside the trusted authors: closed, or moderated. */
+export type Lane = "off" | "moderated";
+
+/** The site served from a directory (`docs/SITES.md`, 2.3). Environment only. */
+export interface SiteConfig {
+  /** Directory of the site. Undefined: no site, the web client is at `/`. */
+  dir?: string;
+  /**
+   * `Content-Security-Policy` sent on HTML responses of the site; `null`
+   * when it is turned off (`SITE_CSP=off`).
+   */
+  csp: string | null;
+}
+
+/** Discussions hosted by the node (`docs/SITES.md`, 2.2 and 2.11). */
+export interface DiscussionsConfig {
+  /** Origins besides the own origin whose pages' discussions are hosted. */
+  origins: string[];
+  /** What happens to comments of visitors in hosted page and event discussions. */
+  visitors: Lane;
+  /** NIP-13 difficulty required of held comments; 0 for none (0 to 32). */
+  powBits: number;
+  /** Days a held comment or join request is kept (1 to 90). */
+  pendingDays: number;
+  /** Days moderation log entries are kept (0 to 3650; 0 keeps none). */
+  logDays: number;
+}
+
+/** The node's community (`docs/SITES.md`, 2.2 and 2.9). */
+export interface CommunityConfig {
+  /** The `d` of the owner's member set; undefined: no community. */
+  id?: string;
+  joinRequests: Lane;
+  visitorPosts: Lane;
+}
+
 /**
  * The effective configuration: defaults, overlaid by `<dataDir>/config.json`,
  * overlaid by environment variables. The object is long-lived and mutated in
@@ -130,6 +166,9 @@ export interface Config {
   nostrConnect: boolean;
   /** Largest number of events returned for a single filter. */
   maxLimit: number;
+  site: SiteConfig;
+  discussions: DiscussionsConfig;
+  community: CommunityConfig;
 }
 
 /** The settings that can be changed at runtime through the API. */
@@ -139,6 +178,9 @@ export type ConfigPatch = {
   description?: string;
   publicUrl?: string;
   replication?: Partial<ReplicationConfig>;
+  discussions?: Partial<DiscussionsConfig>;
+  /** `id: ""` removes the community. */
+  community?: Partial<CommunityConfig>;
 };
 
 export interface ConfigManager {
@@ -300,6 +342,9 @@ export interface StoreStats {
   authors: number;
 }
 
+/** Whether a stored event is removed; see {@link EventStore.removal}. */
+export type Removal = "shown" | "removed" | "absent";
+
 /** Nostr events on top of a {@link TripleStore}. */
 export interface EventStore {
   /** The underlying graph. */
@@ -313,12 +358,31 @@ export interface EventStore {
   has(id: string): boolean;
   /**
    * Events matching any of the filters, with NIP-01 semantics: per filter
-   * newest first and capped by `limit`; superseded and retracted events are
-   * never returned. The union is deduplicated and sorted newest first.
+   * newest first and capped by `limit`; superseded and retracted events, and
+   * comments a moderator removed (see {@link removal}), are never returned.
+   * The union is deduplicated and sorted newest first.
    */
   query(filters: Filter[]): Promise<NostrEvent[]>;
   /** Number of events {@link query} would return without `limit` (NIP-45). */
   count(filters: Filter[]): Promise<number>;
+  /**
+   * Whether a stored event is removed by a moderator (`docs/SITES.md`, 2.11):
+   * `removed` when it has a `nostr:removedAt` without a `nostr:restoredAt`
+   * that is equal or greater, `shown` when it is stored and not removed,
+   * `absent` when it is not stored.
+   */
+  removal(id: string): Promise<Removal>;
+  /**
+   * Add `<event> nostr:removedAt <at>`. The time written is later than every
+   * `restoredAt` the event has, so that the removal counts even within the
+   * second of an earlier restore. Nothing is written for an unknown event.
+   */
+  markRemoved(id: string, at: number): Promise<void>;
+  /**
+   * Add `<event> nostr:restoredAt <at>`, at least as late as every
+   * `removedAt` the event has. Nothing is written for an unknown event.
+   */
+  markRestored(id: string, at: number): Promise<void>;
   /** Current follow list (NIP-02) of each given pubkey that has one. */
   follows(pubkeys: string[]): Promise<Map<string, string[]>>;
   /** Current public mute list (NIP-51, kind 10000) of a pubkey. */
@@ -377,6 +441,203 @@ export interface SocialGraph {
 }
 
 // ---------------------------------------------------------------------------
+// Community
+// ---------------------------------------------------------------------------
+
+/** The role of a pubkey on this node (`docs/SITES.md`, 2.10). */
+export type Role = "owner" | "moderator" | "member" | "visitor";
+
+/** The community as `GET /api/community` describes it (`docs/SITES.md`, 2.15). */
+export interface CommunityInfo {
+  id: string;
+  /** `30000:<owner hex>:<id>`. */
+  address: string;
+  owner: string;
+  /** Hex, owner first. */
+  moderators: string[];
+  /** Number of members, moderators included. */
+  members: number;
+  /** The `title` tag of the owner's member set, else the id. */
+  name: string;
+  description?: string;
+  image?: string;
+  joinRequests: Lane;
+  visitorPosts: Lane;
+}
+
+/**
+ * Who is owner, moderator, member or visitor, computed from the owner's sets
+ * (NIP-51 kind 30000) and mute list (`docs/SITES.md`, 2.10). Without a
+ * community (or without an owner) the owner is the only moderator and member.
+ */
+export interface CommunityRoles {
+  /** The community address, or undefined when the node has no community. */
+  address(): string | undefined;
+  role(pubkey: string): Role;
+  /** Owner, moderators and listed members not muted by the owner. */
+  isMember(pubkey: string): boolean;
+  /** The owner and the moderators of the owner's moderator set. */
+  isModerator(pubkey: string): boolean;
+  /** Whether the pubkey is on the owner's public mute list (kind 10000). */
+  isMuted(pubkey: string): boolean;
+  /** Hex pubkeys, owner first. Empty without an owner. */
+  moderators(): readonly string[];
+  /** Every member, moderators included. */
+  members(): ReadonlySet<string>;
+  /** The community, or undefined when the node has none. */
+  info(): CommunityInfo | undefined;
+  /** Recompute from the store; resolves when done. */
+  recompute(): Promise<void>;
+  /** Called after a recomputation changed a role. */
+  onChange(listener: () => void): () => void;
+  close(): void;
+}
+
+// ---------------------------------------------------------------------------
+// Discussions
+// ---------------------------------------------------------------------------
+
+/** A comment held for moderation (`docs/SITES.md`, 2.11). */
+export interface HeldComment {
+  event: NostrEvent;
+  /** Unix seconds, the node's clock. */
+  receivedAt: number;
+  /** The client address it came from, for the per-client limit (relay only). */
+  client?: string;
+}
+
+/** A request of a visitor to join the community (`docs/SITES.md`, 2.15). */
+export interface JoinRequest {
+  pubkey: string;
+  message: string;
+  /** Unix seconds, the node's clock. */
+  receivedAt: number;
+  client?: string;
+}
+
+/** What a moderator did, as the moderation log records it. */
+export type ModerationAction =
+  | "admit"
+  | "reject"
+  | "remove"
+  | "restore"
+  | "reject-request";
+
+/** One entry of the moderation log (`docs/SITES.md`, 2.11). */
+export interface LogEntry {
+  /** Unix seconds, the node's clock. */
+  at: number;
+  action: ModerationAction;
+  /** Event id, or pubkey for `reject-request`; hex. */
+  target: string;
+  /** Hex pubkey of the moderator. */
+  moderator: string;
+  /** The NIP-98 event of the call. */
+  authorization: NostrEvent;
+  /** The request body, verbatim. */
+  body: string | null;
+}
+
+/** The status of a comment as `GET /api/discussions/status/<id>` reports it. */
+export type CommentStatus = "published" | "pending" | "removed" | "unknown";
+
+/**
+ * The decision on an event a client published to the relay
+ * (`docs/SITES.md`, 2.11). `pass`: it is not a comment of a hosted
+ * discussion, so the relay's usual policy applies. `admit`: store it.
+ * `held`: it is kept for moderation (or already was); answer `OK true` with
+ * the message. `refuse`: answer `OK false` with the message.
+ */
+export type Submission =
+  | { verdict: "pass" }
+  | { verdict: "admit" }
+  | { verdict: "held"; message: string }
+  | { verdict: "refuse"; message: string };
+
+/** Where an event published over the relay came from. */
+export interface SubmissionSource {
+  /**
+   * The origin the client reached the node at (the WebSocket request); the
+   * own origin when `publicUrl` is not set.
+   */
+  origin?: string;
+  /** The client address, for the per-client limit. */
+  client?: string;
+}
+
+/** The authorized call of a moderator through the API, for the log. */
+export interface ModeratorCall {
+  moderator: string;
+  /** The NIP-98 event of the call. */
+  authorization: NostrEvent;
+  /** The request body, verbatim, or null without one. */
+  body: string | null;
+  /** The origin of the API request; the own origin without `publicUrl`. */
+  origin?: string;
+}
+
+/** The outcome of `POST /api/community/requests`. */
+export type JoinOutcome =
+  | { status: "member" }
+  | { status: "pending" }
+  /** Join requests are off, or there is no community. */
+  | { status: "closed" }
+  | { status: "muted" }
+  /** `retryAfter` in seconds. */
+  | { status: "rate-limited"; retryAfter: number };
+
+/**
+ * Hosted discussions: admission of comments, the moderation store, the acts
+ * of moderators, the moderation log and join requests
+ * (`docs/SITES.md`, 2.9 to 2.11 and 2.15).
+ */
+export interface Discussions {
+  /** Decide on an event a client published to the relay, before storing it. */
+  submit(event: NostrEvent, source: SubmissionSource): Promise<Submission>;
+  /** The same decision for replication: held and refused events stay out. */
+  readonly gate: IngestGate;
+  status(id: string): Promise<CommentStatus>;
+  /** Held comments, oldest first. */
+  held(): Promise<HeldComment[]>;
+  /**
+   * Admit a comment: a held one, or one that is neither held nor stored and
+   * is a validly signed, well-formed comment of a hosted discussion. Resolves
+   * to a reason when it cannot be admitted.
+   */
+  admit(
+    event: unknown,
+    call: ModeratorCall,
+  ): Promise<{ ok: true } | { ok: false; reason: string }>;
+  /** Erase a held comment; false when it is not held. */
+  reject(id: string, call: ModeratorCall): Promise<boolean>;
+  /**
+   * Remove a stored, shown comment, whether or not its discussion is hosted
+   * now; false otherwise.
+   */
+  remove(id: string, call: ModeratorCall): Promise<boolean>;
+  /** Restore a removed comment; false when it is not removed. */
+  restore(id: string, call: ModeratorCall): Promise<boolean>;
+  /** Log entries, newest first; only those older than `before` when given. */
+  log(options: { before?: number; limit: number }): Promise<LogEntry[]>;
+  /** Erase all log entries, or those older than `before`. */
+  eraseLog(before?: number): Promise<void>;
+  /** Pending join requests, oldest first. */
+  requests(): Promise<JoinRequest[]>;
+  /** Whether the pubkey has a pending join request. */
+  hasRequest(pubkey: string): boolean;
+  /** A join request of `pubkey`, sent from the client address `client`. */
+  requestToJoin(
+    pubkey: string,
+    message: string,
+    client: string,
+  ): Promise<JoinOutcome>;
+  /** Erase a join request; false when there is none. */
+  rejectRequest(pubkey: string, call: ModeratorCall): Promise<boolean>;
+  /** Stop the timers and wait for pending writes. */
+  close(): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
 // Replication
 // ---------------------------------------------------------------------------
 
@@ -404,6 +665,25 @@ export interface PublishResult {
   relay: string;
   ok: boolean;
   message?: string;
+}
+
+/**
+ * Decides on an event received by replication before it is stored
+ * (`docs/SITES.md`, 2.11): `store` lets it through to the store, `held` means
+ * the gate kept it for moderation, `drop` means it is refused. Held and
+ * dropped events count as fetched.
+ */
+export type IngestGate = (
+  event: NostrEvent,
+  relay: string,
+) => Promise<"store" | "held" | "drop">;
+
+/** What the replicator is connected to besides the store and social graph. */
+export interface ReplicatorLinks {
+  /** Members are replicated as authors at distance 1; moderators' sets too. */
+  community?: CommunityRoles;
+  /** Admission of comments of hosted discussions. */
+  gate?: IngestGate;
 }
 
 /** Proactively pulls the events of the social graph and pushes local ones. */
@@ -444,6 +724,8 @@ export interface Node {
   configManager: ConfigManager;
   events: EventStore;
   graph: SocialGraph;
+  community: CommunityRoles;
+  discussions: Discussions;
   replicator: Replicator;
   relay: RelayServer;
   blossom: BlossomServer;

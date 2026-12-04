@@ -1,6 +1,8 @@
 /**
  * Settings: the node's configuration and relay list for its owner (signed in
- * with the owner's key), and for everybody the appearance and the identity in this browser.
+ * with the owner's key), including hosted discussions and the community
+ * (docs/SITES.md, 2.16 "In the web client"), and for everybody the appearance
+ * and the identity in this browser.
  *
  * @module
  */
@@ -19,6 +21,8 @@ import { Button } from "../components/Button.tsx";
 import { CopyField } from "../components/CopyField.tsx";
 import { EmptyState } from "../components/EmptyState.tsx";
 import { ConnectionDetails, copyText } from "../components/LoginDialog.tsx";
+import { CommunitySettings } from "../components/CommunitySettings.tsx";
+import { DiscussionSettings } from "../components/DiscussionSettings.tsx";
 import { NodeSettingsForm } from "../components/NodeSettingsForm.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { RelayListEditor } from "../components/RelayListEditor.tsx";
@@ -32,7 +36,8 @@ import {
   session,
 } from "../lib/session.ts";
 import { remoteInfo, signerState } from "../lib/remote_signer.ts";
-import { isOwner, ownerPubkey } from "../lib/node.ts";
+import { BASE } from "../lib/base_path.ts";
+import { isOwner, ownerPubkey, status } from "../lib/node.ts";
 import { displayNameOf, useProfile } from "../lib/profiles.ts";
 import { toNpub } from "../lib/nostr.ts";
 import { followSystem, setTheme, themeChoice } from "../lib/theme.ts";
@@ -63,6 +68,7 @@ function NodeSection() {
   return (
     <section class="card settings-card" aria-labelledby="settings-node">
       <h2 id="settings-node" class="settings-card__title">Node</h2>
+      <SiteNote />
       <p>Only the owner of this node can change its settings.</p>
       {owner
         ? (
@@ -140,15 +146,33 @@ function OwnerSettings() {
     );
   }
   return (
-    <section class="card settings-card" aria-labelledby="settings-node">
-      <h2 id="settings-node" class="settings-card__title">Node</h2>
-      <p class="muted">
-        Changes apply at once and are saved in the node's configuration file.
-        Settings set by the environment are locked; the node's owner can see
-        them here but not change them.
-      </p>
-      <NodeSettingsForm config={config.data} />
-    </section>
+    <>
+      <section class="card settings-card" aria-labelledby="settings-node">
+        <h2 id="settings-node" class="settings-card__title">Node</h2>
+        <p class="muted">
+          Changes apply at once and are saved in the node's configuration file.
+          Settings set by the environment are locked; the node's owner can see
+          them here but not change them.
+        </p>
+        <SiteNote />
+        <NodeSettingsForm config={config.data} />
+      </section>
+      <DiscussionSettings config={config.data} />
+      <CommunitySettings config={config.data} />
+    </>
+  );
+}
+
+/** Says that the node serves a website, which the client sits next to. */
+function SiteNote() {
+  if (!status.value?.site) return null;
+  const origin = globalThis.location.origin;
+  return (
+    <p class="settings-site" data-testid="site-note">
+      This node serves a website at{" "}
+      <a href={`${origin}/`} class="mono">{origin}/</a>; this app is at{" "}
+      <span class="mono">{origin + BASE}</span>.
+    </p>
   );
 }
 

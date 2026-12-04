@@ -10,6 +10,7 @@ import type {
   PublishResult,
   ReplicationStatus,
   Replicator,
+  ReplicatorLinks,
   SocialGraph,
 } from "../types.ts";
 import { type ReplicatorOptions, resolveOptions } from "./options.ts";
@@ -22,6 +23,7 @@ export class NodeReplicator implements Replicator {
   readonly #graph: SocialGraph;
   readonly #config: Config;
   readonly #options: ReturnType<typeof resolveOptions>;
+  readonly #links: ReplicatorLinks;
   #run: Run | undefined;
   /** The shutdown of the previous run; the next run starts after it. */
   #closing: Promise<void> = Promise.resolve();
@@ -31,11 +33,13 @@ export class NodeReplicator implements Replicator {
     graph: SocialGraph,
     config: Config,
     options?: ReplicatorOptions,
+    links: ReplicatorLinks = {},
   ) {
     this.#events = events;
     this.#graph = graph;
     this.#config = config;
     this.#options = resolveOptions(options);
+    this.#links = links;
   }
 
   start(): void {
@@ -46,6 +50,7 @@ export class NodeReplicator implements Replicator {
       graph: this.#graph,
       config: this.#config,
       options: this.#options,
+      links: this.#links,
     });
     this.#run.begin(this.#closing);
   }

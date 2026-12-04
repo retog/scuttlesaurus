@@ -3,12 +3,19 @@
  * configuration and a lock that serializes every write.
  * @module
  */
-import type { Config, SocialGraph, TripleStore } from "../types.ts";
+import type {
+  CommunityRoles,
+  Config,
+  SocialGraph,
+  TripleStore,
+} from "../types.ts";
 
 /** The dependencies of every Blossom handler. */
 export interface Context {
   readonly triples: TripleStore;
   readonly graph: SocialGraph;
+  /** Members may upload as graph authors may (`docs/SITES.md`, 2.10). */
+  readonly community?: CommunityRoles;
   /** The live configuration object; read fields at the time of use. */
   readonly config: Config;
   /**

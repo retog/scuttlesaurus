@@ -1,19 +1,24 @@
 /**
- * Starts a complete node: configuration, storage, social graph, replication,
- * relay, Blossom and the HTTP server, wired together. Used by `main.ts` and by
- * the tests. Contract: `docs/ARCHITECTURE.md`.
+ * Starts a complete node: configuration, storage, social graph, community
+ * roles, replication, relay, Blossom and the HTTP server, wired together. Used
+ * by `main.ts` and by the tests. Contract: `docs/ARCHITECTURE.md`; roles:
+ * `docs/SITES.md`, 2.10.
  * @module
  */
 import { loadConfig } from "./config.ts";
 import { openEventStore, openTripleStore } from "./store/mod.ts";
 import { createSocialGraph } from "./social/mod.ts";
+import { createCommunityRoles } from "./community/mod.ts";
+import { openDiscussions } from "./discussions/mod.ts";
 import { createReplicator } from "./replication/mod.ts";
 import { createRelayServer } from "./relay/mod.ts";
 import { createBlossomServer } from "./blossom/mod.ts";
 import { createHttpHandler } from "./http/mod.ts";
 import type {
+  CommunityRoles,
   Config,
   ConfigManager,
+  Discussions,
   EventStore,
   Node,
   NostrEvent,
@@ -55,6 +60,8 @@ export async function startNode(
   }
 
   let graph: SocialGraph | undefined;
+  let community: CommunityRoles | undefined;
+  let discussions: Discussions | undefined;
   let replicator: Replicator | undefined;
   let relay: Node["relay"] | undefined;
   let server: Deno.HttpServer | undefined;
@@ -62,20 +69,31 @@ export async function startNode(
   try {
     graph = createSocialGraph(events, config);
     await graph.recompute();
+    community = createCommunityRoles(events, config);
+    await community.recompute();
 
-    replicator = createReplicator(events, graph, config);
+    discussions = await openDiscussions({ events, graph, community, config });
+
+    replicator = createReplicator(events, graph, config, undefined, {
+      community,
+      gate: discussions.gate,
+    });
     const replicating = replicator;
     relay = createRelayServer({
       events,
       graph,
       config,
+      community,
+      discussions,
       onAccepted: (event) => forward(replicating, config, event),
     });
-    const blossom = createBlossomServer({ triples, graph, config });
+    const blossom = createBlossomServer({ triples, graph, config, community });
     const node: Node = {
       configManager,
       events,
       graph,
+      community,
+      discussions,
       replicator,
       relay,
       blossom,
@@ -85,10 +103,19 @@ export async function startNode(
       { hostname: config.hostname, port: config.port, onListen() {} },
       createHttpHandler(node),
     );
-    reactions = reactToChanges(configManager, graph, replicator);
+    reactions = reactToChanges(configManager, graph, community, replicator);
     replicator.start();
 
-    const parts = { server, reactions, replicator, relay, graph, events };
+    const parts = {
+      server,
+      reactions,
+      replicator,
+      relay,
+      community,
+      discussions,
+      graph,
+      events,
+    };
     const address = server.addr;
     if (address.transport !== "tcp") {
       throw new Error("the node must listen on a TCP port");
@@ -102,7 +129,16 @@ export async function startNode(
       close: () => (closing ??= shutdown(parts)),
     };
   } catch (error) {
-    await shutdown({ server, reactions, replicator, relay, graph, events });
+    await shutdown({
+      server,
+      reactions,
+      replicator,
+      relay,
+      community,
+      discussions,
+      graph,
+      events,
+    });
     throw error;
   }
 }
@@ -113,13 +149,15 @@ interface Parts {
   reactions?: { stop(): Promise<void> };
   replicator?: Replicator;
   relay?: Node["relay"];
+  community?: CommunityRoles;
+  discussions?: Discussions;
   graph?: SocialGraph;
   events?: EventStore;
 }
 
 /**
  * Stops the parts that exist: no new requests first, then replication, the
- * relay, the social graph and the store. Failures are logged and do not stop
+ * relay, the community roles, the social graph and the store. Failures are logged and do not stop
  * the rest.
  */
 async function shutdown(parts: Parts): Promise<void> {
@@ -128,6 +166,8 @@ async function shutdown(parts: Parts): Promise<void> {
     ["configuration listener", () => parts.reactions?.stop()],
     ["replicator", () => parts.replicator?.stop()],
     ["relay", () => parts.relay?.close()],
+    ["community roles", () => parts.community?.close()],
+    ["moderation store", () => parts.discussions?.close()],
     ["social graph", () => parts.graph?.close()],
     ["event store", () => parts.events?.close()],
   ];
@@ -171,12 +211,13 @@ function forward(
 
 /**
  * Restarts replication whenever the configuration changes, after the social
- * graph is recomputed. Reactions run one after another, so two quick changes
+ * graph and the community roles (owner, `community.id`) are recomputed. Reactions run one after another, so two quick changes
  * cannot interleave. `stop` stops listening and waits for a running reaction.
  */
 function reactToChanges(
   configManager: ConfigManager,
   graph: SocialGraph,
+  community: CommunityRoles,
   replicator: Replicator,
 ): { stop(): Promise<void> } {
   let queue: Promise<void> = Promise.resolve();
@@ -186,6 +227,7 @@ function reactToChanges(
       if (stopped) return;
       try {
         await graph.recompute();
+        await community.recompute();
         await replicator.stop();
         replicator.start();
       } catch (error) {

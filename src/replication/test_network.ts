@@ -12,11 +12,14 @@ import {
   generateSecretKey,
   getPublicKey,
 } from "@nostr/tools/pure";
+import { createCommunityRoles } from "../community/mod.ts";
 import { createRelayServer } from "../relay/mod.ts";
+import { ownerOnlyRoles } from "../community/mod.ts";
 import { createSocialGraph } from "../social/mod.ts";
 import { openEventStore } from "../store/mod.ts";
 import { MemoryTripleStore, staticGraph, testConfig } from "../testing/mod.ts";
 import type {
+  CommunityRoles,
   Config,
   EventStore,
   Filter,
@@ -146,7 +149,12 @@ export async function startUpstream(
   const graph = staticGraph(
     Object.fromEntries(allowed.map((p) => [p.pubkey, 1])),
   );
-  const relay = createRelayServer({ events: recording, graph, config });
+  const relay = createRelayServer({
+    events: recording,
+    graph,
+    config,
+    community: ownerOnlyRoles(config),
+  });
   let accepted = 0;
   const server = Deno.serve(
     { port: 0, hostname: "127.0.0.1", onListen() {} },
@@ -208,6 +216,8 @@ export interface Downstream {
   graph: SocialGraph;
   config: Config;
   replicator: Replicator;
+  /** The roles, when the node was started with a community. */
+  community?: CommunityRoles;
   dataDir: string;
   /** Stop everything and delete the data directory. */
   close(): Promise<void>;
@@ -224,6 +234,8 @@ export async function startDownstream(
     start?: boolean;
     /** The triple store to use instead of a fresh in-process one. */
     triples?: TripleStore;
+    /** A community identifier: the node gets roles and replicates members. */
+    community?: string;
   } = {},
 ): Promise<Downstream> {
   const dataDir = options.dataDir ?? await Deno.makeTempDir();
@@ -244,19 +256,27 @@ export async function startDownstream(
     config,
   );
   const graph = createSocialGraph(events, config, { debounceMs: 20 });
+  let community: CommunityRoles | undefined;
+  if (options.community !== undefined) {
+    config.community.id = options.community;
+    community = createCommunityRoles(events, config, { debounceMs: 20 });
+    await community.recompute();
+  }
   const replicator = createReplicator(events, graph, config, {
     ...FAST,
     ...options.tuning,
-  });
+  }, { community });
   if (options.start ?? true) replicator.start();
   return {
     events,
     graph,
     config,
     replicator,
+    community,
     dataDir,
     async close() {
       await replicator.stop();
+      community?.close();
       graph.close();
       await events.close();
       await Deno.remove(dataDir, { recursive: true }).catch(() => {});

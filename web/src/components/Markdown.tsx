@@ -7,6 +7,7 @@
 import DOMPurify from "dompurify";
 import { Marked } from "marked";
 import { useMemo } from "preact/hooks";
+import { appHref } from "../lib/base_path.ts";
 import { handleLinkClick } from "../lib/router.tsx";
 import { routeForNip19, shortNpub } from "../lib/nostr.ts";
 
@@ -37,8 +38,9 @@ marked.use({
     },
     renderer(token) {
       const uri = (token as unknown as { uri: string }).uri;
-      const href = routeForNip19(uri);
-      if (!href) return escapeHtml(uri);
+      const path = routeForNip19(uri);
+      if (!path) return escapeHtml(uri);
+      const href = appHref(path);
       const ref = uri.slice(6);
       const label = ref.startsWith("npub") || ref.startsWith("nprofile")
         ? "@" + shortNpub(ref)
@@ -48,7 +50,8 @@ marked.use({
   }],
   walkTokens(token) {
     if (token.type === "link" && token.href.startsWith("nostr:")) {
-      token.href = routeForNip19(token.href) ?? "#";
+      const path = routeForNip19(token.href);
+      token.href = path ? appHref(path) : "#";
     }
   },
 });

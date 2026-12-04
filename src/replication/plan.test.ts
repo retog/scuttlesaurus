@@ -3,7 +3,11 @@
  * @module
  */
 import { assertEquals } from "@std/assert";
-import { type PlanInput, planRelays } from "./plan.ts";
+import { ownerOnlyRoles } from "../community/mod.ts";
+import { testConfig } from "../testing/mod.ts";
+import type { CommunityRoles } from "../types.ts";
+import { type PlanInput, planRelays, replicatedAuthors } from "./plan.ts";
+import { fullWanted, withFollowSets } from "./wanted.ts";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
@@ -195,4 +199,50 @@ Deno.test("bootstrap relays on private addresses are always allowed", () => {
     allowPrivateRelays: false,
   }));
   assertEquals(summary(plan), { [local]: [A] });
+});
+
+/** Roles with the given members and moderators (`docs/SITES.md`, 2.10). */
+function roles(members: string[], moderators: string[]): CommunityRoles {
+  return {
+    ...ownerOnlyRoles(testConfig({ owner: A })),
+    members: () => new Set([...moderators, ...members]),
+    isMember: (pubkey) =>
+      members.includes(pubkey) ||
+      moderators.includes(pubkey),
+    moderators: () => moderators,
+    isModerator: (pubkey) => moderators.includes(pubkey),
+  };
+}
+
+Deno.test("members outside the graph are replicated at distance 1", () => {
+  const inRange = new Map([[A, 0], [B, 2]]);
+  const authors = replicatedAuthors(inRange, roles([B, C], [A, D]));
+  assertEquals(
+    Object.fromEntries(authors),
+    { [A]: 0, [B]: 2, [C]: 1, [D]: 1 },
+    "graph authors keep their distance, members join at 1",
+  );
+  assertEquals(inRange.size, 2, "the graph's map is not changed");
+  assertEquals(
+    Object.fromEntries(replicatedAuthors(inRange, undefined)),
+    { [A]: 0, [B]: 2 },
+  );
+  const plan = planRelays(input({ authors }));
+  assertEquals(summary(plan), { [BOOT]: [A, B, C, D] });
+});
+
+Deno.test("moderators are asked for their follow sets as well", () => {
+  const horizon = [0, 30, 7];
+  const near = fullWanted(1, horizon);
+  const moderator = withFollowSets(near);
+  assertEquals(moderator.replaceable, [...near.replaceable, 30000]);
+  assertEquals(moderator.regular, near.regular);
+  assertEquals(moderator.horizonDays, 30);
+  assertEquals(moderator.key, `${near.key}+sets`);
+  const far = withFollowSets(fullWanted(2, horizon));
+  assertEquals(far.replaceable.includes(30000), true);
+  assertEquals(far.horizonDays, 7);
+  const owner = fullWanted(0, horizon);
+  assertEquals(withFollowSets(owner), owner, "the owner gets every kind");
+  assertEquals(withFollowSets(moderator), moderator, "added once");
 });

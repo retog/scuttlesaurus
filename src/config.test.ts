@@ -581,3 +581,116 @@ Deno.test("qlever-dir store: invalid and conflicting settings throw", async () =
     );
   }
 });
+
+Deno.test("site, discussion and community settings come from the environment", () =>
+  withDataDir(async (dir) => {
+    const { config, locked } = await loadConfig({
+      DATA_DIR: dir,
+      SITE_DIR: "./site",
+      SITE_CSP: "off",
+      DISCUSSION_ORIGINS: "https://Example.org/, http://localhost:8080",
+      DISCUSSION_VISITORS: "moderated",
+      DISCUSSION_POW_BITS: "8",
+      DISCUSSION_PENDING_DAYS: "3",
+      DISCUSSION_LOG_DAYS: "0",
+      COMMUNITY: "garden",
+      COMMUNITY_JOIN_REQUESTS: "moderated",
+      COMMUNITY_VISITOR_POSTS: "moderated",
+    });
+    assertEquals(config.site, { dir: "./site", csp: null });
+    assertEquals(config.discussions, {
+      origins: ["https://example.org", "http://localhost:8080"],
+      visitors: "moderated",
+      powBits: 8,
+      pendingDays: 3,
+      logDays: 0,
+    });
+    assertEquals(config.community, {
+      id: "garden",
+      joinRequests: "moderated",
+      visitorPosts: "moderated",
+    });
+    assert(locked.has("community.id"));
+    assert(locked.has("discussions.origins"));
+    assert(!locked.has("site.dir"));
+  }));
+
+Deno.test("site, discussion and community defaults", () =>
+  withDataDir(async (dir) => {
+    const { config } = await loadConfig({ DATA_DIR: dir });
+    assertEquals(config.site, {
+      dir: undefined,
+      csp: "script-src 'self'; object-src 'none'; base-uri 'self'",
+    });
+    assertEquals(config.discussions.visitors, "off");
+    assertEquals(config.discussions.pendingDays, 14);
+    assertEquals(config.discussions.logDays, 365);
+    assertEquals(config.community.id, undefined);
+  }));
+
+Deno.test("invalid community and discussion values are refused", async () => {
+  for (
+    const env of [
+      { COMMUNITY: "Garden" },
+      { COMMUNITY: "garden-moderators" },
+      { COMMUNITY: "a".repeat(33) },
+      { DISCUSSION_VISITORS: "open" },
+      { DISCUSSION_POW_BITS: "33" },
+      { DISCUSSION_PENDING_DAYS: "0" },
+      { DISCUSSION_LOG_DAYS: "3651" },
+      { DISCUSSION_ORIGINS: "https://example.org/path" },
+      { DISCUSSION_ORIGINS: "ftp://example.org" },
+    ]
+  ) {
+    await withDataDir(async (dir) => {
+      await assertRejects(() => loadConfig({ DATA_DIR: dir, ...env }));
+    });
+  }
+});
+
+Deno.test("a SITE_CSP that cannot be a header value is refused", async () => {
+  for (
+    const csp of [
+      "script-src \u2018self\u2019",
+      "script-src 'self'\u0001",
+      "script-src 'self'\u007f",
+      "script-src 'self'\r\nX-Other: 1",
+    ]
+  ) {
+    await withDataDir(async (dir) => {
+      await assertRejects(
+        () => loadConfig({ DATA_DIR: dir, SITE_CSP: csp }),
+        Error,
+        "SITE_CSP",
+      );
+    });
+  }
+  await withDataDir(async (dir) => {
+    const { config } = await loadConfig({
+      DATA_DIR: dir,
+      SITE_CSP: "script-src 'self'\tdata:",
+    });
+    assertEquals(config.site.csp, "script-src 'self'\tdata:");
+  });
+});
+
+Deno.test("community and discussion settings are changed and cleared by update", () =>
+  withDataDir(async (dir) => {
+    const manager = await loadConfig({ DATA_DIR: dir });
+    await manager.update({
+      community: { id: "garden", visitorPosts: "moderated" },
+      discussions: { origins: ["https://a.example"], powBits: 4 },
+    });
+    assertEquals(manager.config.community.id, "garden");
+    assertEquals(manager.config.community.visitorPosts, "moderated");
+    assertEquals(manager.config.discussions.origins, ["https://a.example"]);
+    assertEquals(manager.config.discussions.powBits, 4);
+    const again = await loadConfig({ DATA_DIR: dir });
+    assertEquals(again.config.community.id, "garden");
+    await manager.update({ community: { id: "" } });
+    assertEquals(manager.config.community.id, undefined);
+    assertEquals(
+      (await loadConfig({ DATA_DIR: dir })).config.community.id,
+      undefined,
+    );
+  }));

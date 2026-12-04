@@ -11,7 +11,7 @@ import {
 } from "@nostr/tools/pure";
 import { encodeBase64 } from "@std/encoding/base64";
 import { MemoryTripleStore, staticGraph, testConfig } from "../testing/mod.ts";
-import type { BlossomServer, Config } from "../types.ts";
+import type { BlossomServer, CommunityRoles, Config } from "../types.ts";
 import { createBlossomServer } from "./mod.ts";
 
 /** A key pair that can sign authorizations. */
@@ -74,12 +74,14 @@ export interface Fixture {
 
 /**
  * Run a test against a fresh server. `members` maps pubkeys to their distance
- * from the owner; the temporary data directory is removed afterwards.
+ * from the owner; `community`, if given, are the roles of the node. The
+ * temporary data directory is removed afterwards.
  */
 export async function withFixture(
   members: Record<string, number>,
   test: (fixture: Fixture) => Promise<void>,
   overrides: Partial<Config> = {},
+  community?: CommunityRoles,
 ): Promise<void> {
   const dataDir = await Deno.makeTempDir();
   const config = testConfig({ dataDir, ...overrides });
@@ -88,6 +90,7 @@ export async function withFixture(
     triples,
     graph: staticGraph(members),
     config,
+    community,
   });
   try {
     await test({ server, config, triples, dataDir });

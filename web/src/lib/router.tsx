@@ -1,114 +1,33 @@
 /**
  * A small History-API router.
  *
- * The route table ({@link ROUTES}) is the single list of paths of the client;
- * `web/src/routes.ts` maps each route name to its view. Use {@link Link} for
- * in-app links, {@link navigate} for programmatic navigation and
- * {@link route} (or {@link useRoute}) to read where we are.
+ * The route table (`ROUTES` in `route_match.ts`) is the single list of paths
+ * of the client; `web/src/routes.ts` maps each route name to its view. Use
+ * {@link Link} for in-app links, {@link navigate} for programmatic navigation
+ * and {@link route} (or {@link useRoute}) to read where we are.
+ *
+ * All of them work with in-app paths (`/reads`), whatever base path the
+ * client is served under (`/`, or `/app/` next to a site; see
+ * `base_path.ts`): links and navigation add the base, the route removes it.
  *
  * Scroll positions are restored on back/forward; pushing a new entry scrolls
  * to the top.
+ *
+ * Contract: docs/SITES.md, 2.3 (the web client under `/app/`).
  *
  * @module
  */
 import { computed, signal } from "@preact/signals";
 import type { AnchorHTMLAttributes, ComponentChildren } from "preact";
+import { appHref, BASE, stripBase } from "./base_path.ts";
+import { resolveRoute, type Route } from "./route_match.ts";
 
-/** Names of all routes. */
-export type RouteName =
-  | "home"
-  | "note"
-  | "reads"
-  | "article"
-  | "write"
-  | "profile"
-  | "notifications"
-  | "search"
-  | "network"
-  | "settings"
-  | "share"
-  | "gallery"
-  | "notFound";
-
-/**
- * The route table. Patterns use `:name` for a parameter and `:name?` for an
- * optional one. The first match wins.
- */
-export const ROUTES: readonly { name: RouteName; pattern: string }[] = [
-  { name: "home", pattern: "/" },
-  { name: "note", pattern: "/n/:id" },
-  { name: "reads", pattern: "/reads" },
-  { name: "article", pattern: "/a/:naddr" },
-  { name: "write", pattern: "/write/:naddr?" },
-  { name: "profile", pattern: "/p/:id" },
-  { name: "notifications", pattern: "/notifications" },
-  { name: "search", pattern: "/search" },
-  { name: "network", pattern: "/network" },
-  { name: "settings", pattern: "/settings" },
-  { name: "share", pattern: "/share" },
-  { name: "gallery", pattern: "/dev/gallery" },
-];
-
-/** The current location, resolved against the route table. */
-export interface Route {
-  name: RouteName;
-  /** Decoded path parameters; optional ones that are absent are missing. */
-  params: Record<string, string>;
-  pathname: string;
-  /** Parsed query string, e.g. `route.value.query.get("q")`. */
-  query: URLSearchParams;
-  hash: string;
-}
-
-/** Match `pathname` against a pattern; returns params or `null`. */
-export function matchPattern(
-  pattern: string,
-  pathname: string,
-): Record<string, string> | null {
-  const want = pattern.split("/").filter(Boolean);
-  const have = pathname.split("/").filter(Boolean);
-  const params: Record<string, string> = {};
-  for (let i = 0; i < want.length; i++) {
-    const part = want[i];
-    if (part.startsWith(":")) {
-      const optional = part.endsWith("?");
-      const key = part.slice(1, optional ? -1 : undefined);
-      if (have[i] === undefined) {
-        if (optional) continue;
-        return null;
-      }
-      try {
-        params[key] = decodeURIComponent(have[i]);
-      } catch {
-        params[key] = have[i];
-      }
-    } else if (part !== have[i]) {
-      return null;
-    }
-  }
-  return have.length > want.length ? null : params;
-}
+export { matchPattern, ROUTES } from "./route_match.ts";
+export type { Route, RouteName } from "./route_match.ts";
+export { appHref } from "./base_path.ts";
 
 function resolve(url: URL): Route {
-  for (const { name, pattern } of ROUTES) {
-    const params = matchPattern(pattern, url.pathname);
-    if (params) {
-      return {
-        name,
-        params,
-        pathname: url.pathname,
-        query: url.searchParams,
-        hash: url.hash,
-      };
-    }
-  }
-  return {
-    name: "notFound",
-    params: {},
-    pathname: url.pathname,
-    query: url.searchParams,
-    hash: url.hash,
-  };
+  return resolveRoute(url, BASE);
 }
 
 const location_ = signal(new URL(globalThis.location.href));
@@ -149,12 +68,16 @@ addEventListener("popstate", (event) => {
   restore(scrollPositions.get(entryKey) ?? 0);
 });
 
-/** Navigate to an in-app path (with optional query and hash). */
+/**
+ * Navigate to an in-app path (with optional query and hash), such as
+ * `/reads?tag=bees`. The base path is added here. An absolute URL of another
+ * origin is loaded as a page.
+ */
 export function navigate(
   to: string,
   options: { replace?: boolean } = {},
 ): void {
-  const url = new URL(to, globalThis.location.href);
+  const url = new URL(appHref(to), globalThis.location.href);
   if (url.origin !== globalThis.location.origin) {
     globalThis.location.assign(url.href);
     return;
@@ -172,9 +95,31 @@ export function navigate(
 }
 
 /**
+ * Scroll to the element a fragment names and put the fragment into the
+ * address, without loading a page. A `<base>` element makes the browser
+ * resolve `href="#x"` against the base path instead of the current page, so
+ * fragment links are handled here.
+ */
+function goToFragment(hash: string): void {
+  const id = decodeURIComponent(hash.slice(1));
+  const target = id ? document.getElementById(id) : null;
+  // Relative URLs given to the History API resolve against <base> too.
+  const { pathname, search } = globalThis.location;
+  history.replaceState(history.state, "", pathname + search + hash);
+  if (target) {
+    target.scrollIntoView();
+    if (target.tabIndex < 0 && !target.hasAttribute("tabindex")) {
+      target.setAttribute("tabindex", "-1");
+    }
+    target.focus({ preventScroll: true });
+  }
+}
+
+/**
  * Click handler that turns clicks on same-origin anchors inside a container
  * into in-app navigation. Used by {@link Link} and by components that render
- * HTML (Markdown).
+ * HTML (Markdown). Links below the base path become in-app navigation; links
+ * elsewhere on the origin (the site, `/sparql`, the API) load normally.
  */
 export function handleLinkClick(event: MouseEvent): void {
   if (
@@ -188,14 +133,24 @@ export function handleLinkClick(event: MouseEvent): void {
     return;
   }
   const href = anchor.getAttribute("href");
-  if (!href || href.startsWith("#")) return;
-  const url = new URL(href, globalThis.location.href);
+  if (!href) return;
+  if (href.startsWith("#")) {
+    event.preventDefault();
+    goToFragment(href);
+    return;
+  }
+  const url = new URL(href, document.baseURI);
   if (url.origin !== globalThis.location.origin) return;
+  const path = stripBase(BASE, url.pathname);
+  if (path === null) return;
   event.preventDefault();
-  navigate(url.pathname + url.search + url.hash);
+  navigate(path + url.search + url.hash);
 }
 
-/** Props of {@link Link}: an anchor with `to` instead of `href`. */
+/**
+ * Props of {@link Link}: an anchor with `to` (an in-app path such as
+ * `/reads`) instead of `href`.
+ */
 export interface LinkProps
   extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href" | "role"> {
   to: string;
@@ -207,7 +162,7 @@ export function Link({ to, children, onClick, ...rest }: LinkProps) {
   return (
     <a
       {...rest}
-      href={to}
+      href={appHref(to)}
       onClick={(event) => {
         const native = event as unknown as MouseEvent;
         (onClick as unknown as ((e: MouseEvent) => void) | undefined)?.(native);
@@ -220,8 +175,8 @@ export function Link({ to, children, onClick, ...rest }: LinkProps) {
 }
 
 /**
- * Whether `pathname` is at or below `base` (`/` only matches exactly).
- * Handy for `aria-current` on navigation items.
+ * Whether the in-app `pathname` is at or below the in-app path `base` (`/`
+ * only matches exactly). Handy for `aria-current` on navigation items.
  */
 export function isActive(base: string, pathname: string): boolean {
   return base === "/"

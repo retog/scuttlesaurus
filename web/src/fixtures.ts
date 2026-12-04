@@ -4,7 +4,7 @@
  *
  * @module
  */
-import type { NodeGraph, NodeStatus } from "./lib/api.ts";
+import type { ConfigResponse, NodeGraph, NodeStatus } from "./lib/api.ts";
 import { type NoteEvent, toNpub } from "./lib/nostr.ts";
 import type { ArticleSummary } from "./components/ArticleCard.tsx";
 import { toNaddr } from "./lib/nostr.ts";
@@ -277,6 +277,38 @@ export const STATUS: NodeStatus = {
     relays: [],
   },
   connections: 1,
+  site: false,
+  community: null,
+  discussions: { origins: ["http://localhost:7777"], visitors: "off" },
+};
+
+/** The owner's settings as `GET /api/config` would answer. */
+export const CONFIG: ConfigResponse = {
+  settings: {
+    owner: PEOPLE.you.pubkey,
+    name: STATUS.name,
+    description: STATUS.description,
+    publicUrl: null,
+    replication: {
+      enabled: true,
+      hops: 3,
+      maxAuthors: 5000,
+      horizonDays: [0, 365, 90, 30],
+      bootstrapRelays: ["wss://relay.damus.io/"],
+      maxRelays: 20,
+      forward: "owner",
+      allowPrivateRelays: false,
+    },
+    discussions: {
+      origins: ["https://blog.example.org"],
+      visitors: "moderated",
+      powBits: 20,
+      pendingDays: 14,
+      logDays: 365,
+    },
+    community: { id: "garden", joinRequests: "moderated", visitorPosts: "off" },
+  },
+  locked: ["discussions.powBits"],
 };
 
 /** The social graph of the fixture world. */

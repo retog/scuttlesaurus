@@ -39,11 +39,18 @@
   flex-wrap: wrap;
   gap: var(--s-1);
 }
+.note-item__pinned {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+}
 .note-item__repost .author-name__name {
   color: var(--text-muted);
   font-weight: 600;
 }
 .note-item__delete {
+  display: flex;
+  gap: var(--s-1);
   position: absolute;
   right: var(--s-3);
   bottom: 13px;

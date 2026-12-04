@@ -90,6 +90,11 @@ export const TERMS = {
   supersededBy: "supersededBy",
   /** event → the kind 5 event of the same author that retracted it */
   deletedBy: "deletedBy",
+  /**
+   * comment → xsd:integer, unix seconds, when a moderator restored a removed
+   * comment (`docs/SITES.md`, 2.11). See `removedAt` below.
+   */
+  restoredAt: "restoredAt",
 
   // --- kind 0, profile metadata (NIP-01, NIP-24) --------------------------
   name: "name",
@@ -130,7 +135,12 @@ export const TERMS = {
   uploadedBy: "uploadedBy",
   /** upload receipt → xsd:integer, unix seconds */
   uploadedAt: "uploadedAt",
-  /** upload receipt → xsd:integer, unix seconds; the receipt is void */
+  /**
+   * upload receipt → xsd:integer, unix seconds; the receipt is void. Also
+   * comment → xsd:integer, unix seconds: a moderator removed the comment from
+   * a hosted discussion (`docs/SITES.md`, 2.11); it is removed while no
+   * `restoredAt` is equal or greater.
+   */
   removedAt: "removedAt",
 } as const;
 

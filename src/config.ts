@@ -37,6 +37,10 @@ const DEFAULT_QLEVER_BASE_URI = "https://example.org/data/";
 const DEFAULT_DESCRIPTION =
   "A personal Nostr relay that replicates its owner's social neighbourhood.";
 
+/** The policy sent on HTML responses of the site (`docs/SITES.md`, 2.17). */
+export const DEFAULT_SITE_CSP =
+  "script-src 'self'; object-src 'none'; base-uri 'self'";
+
 /** Built-in defaults. `owner` and `publicUrl` have none and are left unset. */
 const DEFAULTS: Raw = {
   hostname: "127.0.0.1",
@@ -66,6 +70,15 @@ const DEFAULTS: Raw = {
   trustedProxies: "auto",
   nostrConnect: true,
   maxLimit: 500,
+  site: { csp: DEFAULT_SITE_CSP },
+  discussions: {
+    origins: [],
+    visitors: "off",
+    powBits: 0,
+    pendingDays: 14,
+    logDays: 365,
+  },
+  community: { joinRequests: "off", visitorPosts: "off" },
 };
 
 /** The settings that `config.json` holds and `update` may change. */
@@ -82,6 +95,14 @@ const CHANGEABLE = [
   "replication.maxRelays",
   "replication.forward",
   "replication.allowPrivateRelays",
+  "discussions.origins",
+  "discussions.visitors",
+  "discussions.powBits",
+  "discussions.pendingDays",
+  "discussions.logDays",
+  "community.id",
+  "community.joinRequests",
+  "community.visitorPosts",
 ] as const;
 
 /** Converts a raw environment string into a value for a setting. */
@@ -172,6 +193,44 @@ const ENV_SETTINGS: readonly EnvSetting[] = [
     parse: parseMegabytes,
   },
   { variable: "MAX_LIMIT", key: "maxLimit", parse: parseInteger },
+  { variable: "SITE_DIR", key: "site.dir", parse: parseText },
+  { variable: "SITE_CSP", key: "site.csp", parse: parseCsp },
+  {
+    variable: "DISCUSSION_ORIGINS",
+    key: "discussions.origins",
+    parse: parseList(parseText),
+  },
+  {
+    variable: "DISCUSSION_VISITORS",
+    key: "discussions.visitors",
+    parse: parseText,
+  },
+  {
+    variable: "DISCUSSION_POW_BITS",
+    key: "discussions.powBits",
+    parse: parseInteger,
+  },
+  {
+    variable: "DISCUSSION_PENDING_DAYS",
+    key: "discussions.pendingDays",
+    parse: parseInteger,
+  },
+  {
+    variable: "DISCUSSION_LOG_DAYS",
+    key: "discussions.logDays",
+    parse: parseInteger,
+  },
+  { variable: "COMMUNITY", key: "community.id", parse: parseText },
+  {
+    variable: "COMMUNITY_JOIN_REQUESTS",
+    key: "community.joinRequests",
+    parse: parseText,
+  },
+  {
+    variable: "COMMUNITY_VISITOR_POSTS",
+    key: "community.visitorPosts",
+    parse: parseText,
+  },
 ];
 
 /** The validator for each setting, by dotted path. */
@@ -204,6 +263,16 @@ const CHECKS: Record<string, Check> = {
   "blossom.enabled": checkBoolean,
   "blossom.maxBlobSize": checkRange(1, Number.MAX_SAFE_INTEGER),
   maxLimit: checkRange(1, Number.MAX_SAFE_INTEGER),
+  "site.dir": checkNonEmptyText,
+  "site.csp": checkCsp,
+  "discussions.origins": checkOrigins,
+  "discussions.visitors": checkOneOf(["off", "moderated"]),
+  "discussions.powBits": checkRange(0, 32),
+  "discussions.pendingDays": checkRange(1, 90),
+  "discussions.logDays": checkRange(0, 3650),
+  "community.id": checkCommunityId,
+  "community.joinRequests": checkOneOf(["off", "moderated"]),
+  "community.visitorPosts": checkOneOf(["off", "moderated"]),
 };
 
 /**
@@ -257,6 +326,10 @@ export async function loadConfig(
     config.description = next.description;
     config.publicUrl = next.publicUrl;
     Object.assign(config.replication, next.replication);
+    Object.assign(config.discussions, next.discussions);
+    config.community.id = next.community.id;
+    config.community.joinRequests = next.community.joinRequests;
+    config.community.visitorPosts = next.community.visitorPosts;
 
     for (const listener of [...listeners]) {
       try {
@@ -391,8 +464,10 @@ function readEnvironment(
  * values by dotted path; a value may be `undefined` to mean "cleared".
  */
 function checkSettings(source: Raw, fail: Fail): Map<string, unknown> {
-  if (source.replication !== undefined && !isRecord(source.replication)) {
-    throw fail("replication", source.replication, "must be an object");
+  for (const group of ["replication", "discussions", "community"]) {
+    if (source[group] !== undefined && !isRecord(source[group])) {
+      throw fail(group, source[group], "must be an object");
+    }
   }
   const checked = new Map<string, unknown>();
   for (const key of CHANGEABLE) {
@@ -449,6 +524,22 @@ function assemble(dataDir: string, file: Raw, env: Raw): Config {
     trustedProxies: at("trustedProxies"),
     nostrConnect: at("nostrConnect"),
     maxLimit: at("maxLimit"),
+    site: {
+      dir: at<string | undefined>("site.dir"),
+      csp: at<string | null>("site.csp"),
+    },
+    discussions: {
+      origins: at("discussions.origins"),
+      visitors: at("discussions.visitors"),
+      powBits: at("discussions.powBits"),
+      pendingDays: at("discussions.pendingDays"),
+      logDays: at("discussions.logDays"),
+    },
+    community: {
+      id: at<string | undefined>("community.id"),
+      joinRequests: at("community.joinRequests"),
+      visitorPosts: at("community.visitorPosts"),
+    },
   };
 }
 
@@ -537,6 +628,11 @@ function parseList(item: Parse): Parse {
       .map((part) => part.trim())
       .filter((part) => part !== "")
       .map(item);
+}
+
+/** `off` turns the header off (`null`); anything else is the header value. */
+function parseCsp(raw: string): string | null {
+  return raw.toLowerCase() === "off" ? null : raw;
 }
 
 /** `on`, `true` and `1` enable; `off`, `false` and `0` disable. */
@@ -690,6 +786,69 @@ function checkHorizonDays(value: unknown): number[] {
     !value.every((day) => Number.isInteger(day) && day >= 0)
   ) {
     throw new Error("must be a non-empty list of non-negative integers");
+  }
+  return value;
+}
+
+/**
+ * A `Content-Security-Policy` value or `null` (off). The value must be usable
+ * as an HTTP header value: printable ASCII, spaces and tabs only. Anything
+ * else (a typographic quote, a control character) would make every site
+ * response fail.
+ */
+function checkCsp(value: unknown): string | null {
+  if (value === null) return null;
+  if (
+    typeof value !== "string" || value.trim() === "" ||
+    !/^[\t\x20-\x7e]*$/.test(value)
+  ) {
+    throw new Error(
+      "must be a header value (printable ASCII, spaces and tabs) or off",
+    );
+  }
+  return value.trim();
+}
+
+/**
+ * A list of web origins (`https://host[:port]`), normalized as `URL.origin`
+ * gives them. A URL with a path other than `/` is refused.
+ */
+function checkOrigins(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new Error("must be a list of origins");
+  const origins: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") throw new Error("must be a list of origins");
+    let url: URL;
+    try {
+      url = new URL(item.trim());
+    } catch {
+      throw new Error(`${JSON.stringify(item)} is not an origin`);
+    }
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      (url.pathname !== "/" && url.pathname !== "") || url.search !== "" ||
+      url.hash !== "" || url.username !== "" || url.password !== ""
+    ) {
+      throw new Error(`${JSON.stringify(item)} is not an http or https origin`);
+    }
+    if (!origins.includes(url.origin)) origins.push(url.origin);
+  }
+  return origins;
+}
+
+/**
+ * A community identifier, `^[a-z0-9-]{1,32}$` and not ending in
+ * `-moderators`. The empty string removes the community (`undefined`).
+ */
+function checkCommunityId(value: unknown): string | undefined {
+  if (value === "") return undefined;
+  if (
+    typeof value !== "string" || !/^[a-z0-9-]{1,32}$/.test(value) ||
+    value.endsWith("-moderators")
+  ) {
+    throw new Error(
+      "must be 1 to 32 characters a-z, 0-9 or -, not ending in -moderators",
+    );
   }
   return value;
 }

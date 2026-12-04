@@ -1,12 +1,18 @@
 /**
  * One client WebSocket. Reads frames and answers `EVENT` (NIP-01 publishing,
- * with the social-graph policy), `REQ` and `CLOSE` (NIP-01 subscriptions) and
+ * with the policy of graph authors and members and the admission of comments
+ * of `docs/SITES.md`, 2.11), `REQ` and `CLOSE` (NIP-01 subscriptions) and
  * `COUNT` (NIP-45). Live events reach it through {@link ClientConnection.deliver}.
  * @module
  */
 import { matchFilters } from "@nostr/tools/filter";
 import type { Filter } from "@nostr/tools/filter";
-import type { AddResult, NostrEvent } from "../types.ts";
+import type {
+  AddResult,
+  NostrEvent,
+  Submission,
+  SubmissionSource,
+} from "../types.ts";
 import type { RelayServerOptions } from "./mod.ts";
 import { ClientLimits, MAX_WATCHED_PER_CLIENT } from "./client_limits.ts";
 import type { ReplayBuffer } from "./replay_buffer.ts";
@@ -51,6 +57,8 @@ export class ClientConnection {
   readonly #watching = new Set<string>();
   /** The allowance this connection shares with its client address. */
   readonly #limits: ClientLimits;
+  /** Where the client is and which origin it reached the node at. */
+  readonly #source: SubmissionSource;
   #closed = false;
 
   /**
@@ -59,6 +67,8 @@ export class ClientConnection {
    * @param onGone Called once when the connection has ended.
    * @param replay The relay's buffer of recent Nostr Connect events.
    * @param limits The allowance of the client address this connection is from.
+   * @param source The client address and the origin of the WebSocket request,
+   *   for the admission of comments (`docs/SITES.md`, 2.11).
    */
   constructor(
     socket: WebSocket,
@@ -66,12 +76,14 @@ export class ClientConnection {
     onGone: (connection: ClientConnection) => void,
     replay: ReplayBuffer,
     limits: ClientLimits = new ClientLimits(),
+    source: SubmissionSource = {},
   ) {
     this.#socket = socket;
     this.#options = options;
     this.#onGone = onGone;
     this.#replay = replay;
     this.#limits = limits;
+    this.#source = source;
     socket.onmessage = (event) => this.#onFrame(event.data);
     socket.onclose = () => this.#finish();
     socket.onerror = () => this.#finish();
@@ -166,7 +178,9 @@ export class ClientConnection {
       return this.#send(["OK", id, false, withMachinePrefix(parsed.error)]);
     }
     const { event } = parsed;
-    const { config, events, graph } = this.#options;
+    const { config, events, graph, community, discussions } = this.#options;
+    const inGraph = (pubkey: string) =>
+      graph.distance(pubkey) !== undefined || community.isMember(pubkey);
     // NIP-46: a signer's key and a client's throwaway key are outside the
     // owner's graph, so a well-formed Nostr Connect event is let through for
     // any author, even before the node has an owner (first-run setup with a
@@ -177,7 +191,7 @@ export class ClientConnection {
       : "disabled";
     if (
       connectProblem === undefined &&
-      graph.distance(event.pubkey) === undefined &&
+      !inGraph(event.pubkey) &&
       !this.#limits.takeConnectToken()
     ) {
       return this.#send([
@@ -196,7 +210,26 @@ export class ClientConnection {
           "blocked: this relay has no owner yet",
         ]);
       }
-      if (graph.distance(event.pubkey) === undefined) {
+      // Comments of hosted discussions: admitted, held or refused (2.11).
+      const decision = discussions
+        ? await this.#submit(event)
+        : { verdict: "pass" as const };
+      if (decision === undefined) return;
+      if (decision.verdict === "held") {
+        // Kept apart from the graph: not stored, not sent to subscriptions,
+        // not forwarded.
+        return this.#send(["OK", id, true, decision.message]);
+      }
+      if (decision.verdict === "refuse") {
+        return this.#send(["OK", id, false, decision.message]);
+      }
+      // An event this node already stores (such as a comment a moderator
+      // admitted) is a duplicate for whoever re-sends it, not a refusal
+      // (NIP-01; `docs/SITES.md`, 2.11 and 2.14).
+      if (
+        decision.verdict === "pass" && !inGraph(event.pubkey) &&
+        !events.has(event.id)
+      ) {
         const reason = event.kind === NOSTR_CONNECT_KIND && config.nostrConnect
           ? `invalid: ${connectProblem}`
           : `blocked: author is not within ${config.replication.hops} hops of this relay's owner`;
@@ -227,6 +260,21 @@ export class ClientConnection {
         answered = true;
         this.#send(["OK", id, false, `error: ${errorMessage(error)}`]);
       }
+    }
+  }
+
+  /**
+   * The admission decision on an event (`docs/SITES.md`, 2.11). Undefined
+   * when it failed; the client has been answered then.
+   */
+  async #submit(
+    event: NostrEvent,
+  ): Promise<Submission | undefined> {
+    try {
+      return await this.#options.discussions!.submit(event, this.#source);
+    } catch (error) {
+      this.#send(["OK", event.id, false, `error: ${errorMessage(error)}`]);
+      return undefined;
     }
   }
 
