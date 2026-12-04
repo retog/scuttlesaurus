@@ -23,8 +23,8 @@ export interface SiteOptions {
   csp: string | null;
 }
 
-/** The media type of a site file without an extension (2.3). */
-const EXTENSIONLESS_TYPE = "text/html; charset=utf-8";
+/** How many bytes of a site file without an extension are looked at (2.3). */
+const SNIFF_BYTES = 512;
 
 /** The outcome of resolving a URL path: a file, a redirect, or nothing. */
 type Resolution =
@@ -58,17 +58,62 @@ export async function serveSite(
   }
   if (resolution.kind === "file") {
     let response = await serveFile(request, resolution.path);
-    // A file without an extension is a page (a clean URL such as `/about`):
-    // with `nosniff` a browser would otherwise show it as plain text.
+    // A file without an extension gets its media type from its first bytes:
+    // a page (a clean URL such as `/about`), JSON (such as
+    // `/.well-known/apple-app-site-association`) or plain text (`LICENSE`).
+    // The file is read apart from the response, so ranges, `304` and `HEAD`
+    // are unchanged.
     if (
       extname(resolution.path) === "" &&
       !response.headers.has("content-type")
     ) {
-      response = withHeaders(response, { "Content-Type": EXTENSIONLESS_TYPE });
+      response = withHeaders(response, {
+        "Content-Type": await extensionlessType(resolution.path),
+      });
     }
     return siteHeaders(response, options);
   }
   return await notFound(request, options);
+}
+
+/**
+ * The media type of a site file without an extension (2.3), from its first
+ * {@link SNIFF_BYTES} bytes once a UTF-8 byte order mark and leading
+ * whitespace are skipped: `<` is HTML, `{` or `[` is JSON, anything else
+ * (an empty file too) is plain text.
+ */
+export async function extensionlessType(path: string): Promise<string> {
+  let prefix: Uint8Array;
+  try {
+    using file = await Deno.open(path, { read: true });
+    const buffer = new Uint8Array(SNIFF_BYTES);
+    let filled = 0;
+    while (filled < buffer.length) {
+      const read = await file.read(buffer.subarray(filled));
+      if (read === null) break;
+      filled += read;
+    }
+    prefix = buffer.subarray(0, filled);
+  } catch {
+    prefix = new Uint8Array();
+  }
+  return typeOfPrefix(prefix);
+}
+
+/** The media type of an extensionless file starting with `prefix`. */
+function typeOfPrefix(prefix: Uint8Array): string {
+  let i = 0;
+  if (prefix[0] === 0xef && prefix[1] === 0xbb && prefix[2] === 0xbf) i = 3;
+  // Whitespace as HTML and JSON define it: space, tab, LF, FF, CR.
+  while (
+    i < prefix.length &&
+    (prefix[i] === 0x20 || prefix[i] === 0x09 || prefix[i] === 0x0a ||
+      prefix[i] === 0x0c || prefix[i] === 0x0d)
+  ) i++;
+  const first = prefix[i];
+  if (first === 0x3c) return "text/html; charset=utf-8"; // <
+  if (first === 0x7b || first === 0x5b) return "application/json"; // { [
+  return "text/plain; charset=utf-8";
 }
 
 /**
@@ -209,7 +254,8 @@ async function notFound(
  * `Content-Security-Policy` (`docs/SITES.md`, 2.17) on every response that
  * is not of a known non-document type. A response without a media type has
  * the policy too: a browser may sniff it as HTML when navigated to. (A site
- * file without an extension is sent as HTML, so it has the policy anyway.)
+ * file without an extension that starts with `<` is sent as HTML, so it has
+ * the policy; one sent as JSON or plain text is not rendered with scripts.)
  */
 function siteHeaders(response: Response, options: SiteOptions): Response {
   const headers: Record<string, string> = {
