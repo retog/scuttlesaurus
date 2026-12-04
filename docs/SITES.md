@@ -615,13 +615,15 @@ A top-level post in a community, complete:
 and says no more, so this document fixes it. The page URL is, in this order: the
 element's `root` attribute if it is a URL; the `href` of the page's
 `<link rel="canonical">`, resolved; the page's location without its query
-string. It is then normalized: scheme in lower case, host and port as the URL
-parser serialises them (lower case, an internationalized host in punycode, a
-percent-encoded host decoded, a default port removed), the fragment removed, an
+string. It is then normalized: scheme in lower case; the host in lower case and
+in Unicode, a label starting with `xn--` decoded (IDNA ToUnicode) and
+percent-encoding in the host decoded, so `https://xn--bcher-kva.example/p` (what
+`location` reports) and `https://BÜCHER.example/p` both become
+`https://bücher.example/p`; a default port removed; the fragment removed; an
 empty path written as `/`. Nothing else is changed: the path and the query are
 kept as written, so a trailing slash and the case of the path are significant. A
-value with an ASCII control character (tab, CR and LF included) is not a page
-URL.
+host with a label that cannot be decoded, or a value with a control character
+anywhere (tab, CR and LF included), makes the URL unusable as a root.
 
 **The community** is defined by two NIP-51 follow sets (kind 30000) signed by
 the owner. The first, with `d` = `community.id`, names the community and is the

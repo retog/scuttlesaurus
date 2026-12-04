@@ -79,11 +79,15 @@ Deno.test("parseAddress and pageOrigin", () => {
     pageOrigin("http://example.org:8080/"),
     "http://example.org:8080",
   );
-  // The host as the URL parser serialises it, as the element writes it in
-  // the `I` tag (2.9): punycode, a percent-encoded host decoded.
+  // The element writes the host in Unicode in the `I` tag (2.9); the origin
+  // is the parser's, so the Unicode and the punycode form agree.
   assertEquals(
     pageOrigin("https://bücher.example/p"),
     "https://xn--bcher-kva.example",
+  );
+  assertEquals(
+    pageOrigin("https://bücher.example/p"),
+    pageOrigin("https://xn--bcher-kva.example/"),
   );
   assertEquals(pageOrigin("https://ex%61mple.com/p"), "https://example.com");
   assertEquals(pageOrigin("isbn:9780141036144"), undefined);
