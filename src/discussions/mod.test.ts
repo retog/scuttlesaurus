@@ -423,19 +423,95 @@ Deno.test("remove and restore a stored comment of a hosted discussion", () =>
     );
   }));
 
-Deno.test("remove works whether or not the discussion is hosted now", () =>
-  withDiscussions(async ({ discussions, events, config }) => {
-    // The origin was listed when the comment was admitted, and is dropped.
+Deno.test("remove: a comment a moderator admitted stays removable after its origin is dropped", () =>
+  withDiscussions(async ({ discussions, config, reopen }) => {
+    // The log keeps nothing: the moderation store remembers the act.
+    config.discussions.logDays = 0;
     config.discussions.origins = ["https://other.example"];
-    const onListed = pageComment(friend, "https://other.example/page");
-    // The root was never stored, or was deleted since.
-    const onGone = eventComment(member, signedEvent(friend));
-    for (const comment of [onListed, onGone]) await events.add(comment);
+    const comment = pageComment(keyPair(), "https://other.example/page");
+    assertEquals(
+      (await discussions.submit(comment, fromRelay)).verdict,
+      "held",
+    );
+    assertEquals(await discussions.admit(comment, callBy(moderator)), {
+      ok: true,
+    });
     config.discussions.origins = [];
-    for (const comment of [onListed, onGone]) {
+    // Remembered across a restart too.
+    const reopened = await reopen();
+    assert(await reopened.remove(comment.id, callBy(moderator)));
+    assertEquals(await reopened.status(comment.id), "removed");
+  }));
+
+Deno.test("remove: a comment on a root this node never hosted is not removable", () =>
+  withDiscussions(async ({ discussions, events }) => {
+    // A graph author's comments: on a root never stored, on a foreign page.
+    const onUnknown = eventComment(friend, signedEvent(friend));
+    const onForeign = pageComment(friend, "https://elsewhere.example/");
+    for (const comment of [onUnknown, onForeign]) {
+      await events.add(comment);
+      assertFalse(await discussions.remove(comment.id, callBy(moderator)));
+      assertEquals(await discussions.status(comment.id), "published");
+    }
+  }));
+
+Deno.test("remove: a malformed stored comment naming a hosted root is removable", () =>
+  withDiscussions(async ({ discussions, events }) => {
+    // Stored before malformed comments were refused: a second root tag.
+    const twoRoots = signedEvent(friend, {
+      kind: 1111,
+      tags: [["I", "x"], ["A", community], ["K", "30000"]],
+    });
+    // No k tag, on the own page.
+    const noK = signedEvent(friend, {
+      kind: 1111,
+      tags: [["I", PAGE], ["K", "web"]],
+    });
+    for (const comment of [twoRoots, noK]) {
+      await events.add(comment);
       assert(await discussions.remove(comment.id, callBy(moderator)));
       assertEquals(await discussions.status(comment.id), "removed");
     }
+  }));
+
+Deno.test("a malformed comment costs a bounded number of store queries, none for others", () =>
+  withDiscussions(async ({ discussions, events }) => {
+    let queries = 0;
+    const query = events.query.bind(events);
+    events.query = (filters) => {
+      queries++;
+      return query(filters);
+    };
+    const relay = "wss://relay.example/";
+    const addresses = (count: number) =>
+      Array.from(
+        { length: count },
+        (_, i) => ["A", `30023:${owner.pubkey}:article-${i}`],
+      );
+    // Many root tags: refused before any lookup, from anybody.
+    const many = signedEvent(friend, { kind: 1111, tags: addresses(1300) });
+    const message = await refusal(discussions, many);
+    assert(message.startsWith("invalid:"), message);
+    assertEquals(await discussions.gate(many, relay), "drop");
+    assertEquals(queries, 0);
+    // At most four root tags: at most one query each.
+    const four = signedEvent(friend, { kind: 1111, tags: addresses(4) });
+    assertEquals(await discussions.submit(four, fromRelay), {
+      verdict: "pass",
+    });
+    assert(queries <= 4, `${queries} queries`);
+    // Somebody outside the graph: no lookup; the relay refuses by the usual
+    // policy, replication drops it.
+    queries = 0;
+    const outsider = signedEvent(keyPair(), {
+      kind: 1111,
+      tags: addresses(3),
+    });
+    assertEquals(await discussions.submit(outsider, fromRelay), {
+      verdict: "pass",
+    });
+    assertEquals(await discussions.gate(outsider, relay), "drop");
+    assertEquals(queries, 0);
   }));
 
 Deno.test("a malformed comment naming a hosted root is refused over the relay and in replication", () =>

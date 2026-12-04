@@ -694,11 +694,20 @@ the node, and has a set of trusted authors, by the first matching row:
 | A page URL whose origin is the own origin or in `discussions.origins`             | Graph authors and members | `discussions.visitors`   |
 | An event or address that is stored and whose author is a graph author or a member | Graph authors and members | `discussions.visitors`   |
 
-A kind 1111 event that is not well-formed but names, in any of its `I`, `E` or
-`A` tags, a root that would match a row is refused with `invalid:`, from the
-relay or from replication, whoever wrote it. Any other comment is not hosted and
-is treated as events are today: accepted from graph authors and members, refused
-from others.
+A kind 1111 event that is not well-formed is decided before the usual policy,
+from the relay or from replication:
+
+1. It has more than 4 root tags (`I`, `E` and `A`, usable or not): refused with
+   `invalid:`, whoever wrote it. Looking up a root can cost a store query, so
+   the lookups below are bounded.
+2. Its author is neither a graph author nor a member: its tags are not looked
+   at. Over the relay it is refused as any event of such an author; in
+   replication it is dropped.
+3. It names, in any of its root tags, a root that would match a row: refused
+   with `invalid:`.
+
+Any other comment is not hosted and is treated as events are today: accepted
+from graph authors and members, refused from others.
 
 **Deciding.** For a hosted comment that is not stored yet, from the relay or
 from replication alike:
@@ -729,10 +738,13 @@ A comment already held is answered with `OK true`, `duplicate: …`.
 
 **The moderation store** is `<dataDir>/moderation.json`, outside the graph
 because the graph only grows and rejected submissions must be erasable. It holds
-held comments (the full event and the time received) and join requests
-([2.15](#215-api)). An entry is erased when it is admitted, when it is rejected,
-when it is older than `discussions.pendingDays`, when its NIP-40 expiration has
-passed, and when its author is muted by the owner.
+held comments (the full event and the time received), join requests
+([2.15](#215-api)), and the ids of comments a moderator admitted, removed or
+restored on this node, with the time of the last such act. An entry is erased
+when it is admitted, when it is rejected, when it is older than
+`discussions.pendingDays`, when its NIP-40 expiration has passed, and when its
+author is muted by the owner. The ids of comments acted on are not erased by
+age.
 
 **Acts of a moderator**, through the API of [2.15](#215-api):
 
@@ -742,10 +754,13 @@ passed, and when its author is muted by the owner.
   it is a validly signed, well-formed comment of a hosted discussion. This is
   how a comment seen on another relay becomes part of the site.
 - _Reject_ a held comment: it is erased, and nothing of it reaches the graph.
-- _Remove_ a stored comment that is not removed: the store adds
-  `<comment> nostr:removedAt <unix time>`. Whether its discussion is still
-  hosted does not matter: its root may have been deleted, its author may have
-  left the graph, or its origin may no longer be listed.
+- _Remove_ a stored kind 1111 event that is not removed, when either any of its
+  `I`, `E` or `A` tags, well-formed comment or not, names a root that matches a
+  row now, or a moderator admitted, removed or restored it on this node before
+  (the moderation store remembers it). The second keeps a comment removable when
+  its discussion is no longer hosted: its root deleted, its author out of the
+  graph, its origin no longer listed. Any other event cannot be removed. The
+  store adds `<comment> nostr:removedAt <unix time>`.
 - _Restore_ a removed comment: the store adds
   `<comment> nostr:restoredAt <unix time>`.
 
@@ -1031,7 +1046,7 @@ requests with a body the `payload` tag is REQUIRED, and the node MUST verify it.
 | `GET /api/discussions/status/<event id>`  | none      | `{ "status": "published" \| "pending" \| "removed" \| "unknown" }`                                     |
 | `POST /api/discussions/admit`             | moderator | Body `{ "event": NostrEvent }`; `204`, or `422` if it cannot be admitted                               |
 | `POST /api/discussions/reject`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not held                                                      |
-| `POST /api/discussions/remove`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not a stored comment that is shown                            |
+| `POST /api/discussions/remove`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not a stored comment that is shown and removable (2.11)       |
 | `POST /api/discussions/restore`           | moderator | Body `{ "id": hex }`; `204`, or `404` if not a removed comment                                         |
 | `GET /api/discussions/log`                | moderator | `{ "entries": LogEntry[] }`, newest first; `?before=<unix>` and `?limit=<n>` (default 50, at most 200) |
 | `DELETE /api/discussions/log`             | owner     | `204`; erases all entries, or with `?before=<unix>` the older ones                                     |

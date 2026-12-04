@@ -85,11 +85,29 @@ export async function hostingOf(
 }
 
 /**
+ * At most this many root tags (`I`, `E`, `A`) in a kind 1111 event that is
+ * not a well-formed comment; one with more is refused outright, so that the
+ * scan of {@link namesHostedRoot} costs a bounded number of store queries
+ * (2.11).
+ */
+export const MAX_ROOT_TAGS = 4;
+
+/** How many root tags (`I`, `E`, `A`) an event has, usable or not. */
+export function rootTagCount(event: NostrEvent): number {
+  return event.tags.filter(([name]) =>
+    name === "I" || name === "E" || name === "A"
+  ).length;
+}
+
+/**
  * Whether a kind 1111 event that is not a well-formed comment names, in any
  * of its root tags (`I`, `E`, `A`), a discussion the node hosts. Such an event
  * must be refused: otherwise a second root tag, or a missing `k`, would turn
  * a comment on a hosted discussion into an ordinary event that the plain
  * graph-author rules let through (2.11).
+ *
+ * Each root tag may cost a store query; callers refuse events with more than
+ * {@link MAX_ROOT_TAGS} root tags before asking.
  */
 export async function namesHostedRoot(
   context: HostingContext,
@@ -100,6 +118,20 @@ export async function namesHostedRoot(
   if (event.kind !== COMMENT_KIND || commentRoot(event) !== undefined) {
     return false;
   }
+  return await namesAnyHostedRoot(context, event, requestOrigin, reachedAt);
+}
+
+/**
+ * Whether any root tag (`I`, `E`, `A`) of an event, well-formed comment or
+ * not, names a discussion the node hosts now. One store query per root tag
+ * at most.
+ */
+export async function namesAnyHostedRoot(
+  context: HostingContext,
+  event: NostrEvent,
+  requestOrigin: string | undefined,
+  reachedAt: readonly string[] = [],
+): Promise<boolean> {
   for (const tag of event.tags) {
     const root = rootOfTag(tag);
     if (

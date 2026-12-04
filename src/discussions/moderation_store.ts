@@ -10,6 +10,12 @@
  * replication or by a client, is not held a second time: admission "is
  * decided once" (2.11).
  *
+ * And it keeps the ids of comments a moderator admitted, removed or restored
+ * on this node (only the id and the time of the last act), so that such a
+ * comment can still be removed after its discussion stopped being hosted
+ * (2.11, "Remove"). These are never erased by age: they are as few as the
+ * acts of moderators, and the log may keep nothing.
+ *
  * Writes replace the file atomically (a temporary file renamed over it) and
  * are serialized; changes made while a write runs are written by the next.
  * @module
@@ -58,6 +64,8 @@ interface Document {
   log: LogEntry[];
   /** Rejected comments: their id and when they were rejected. */
   rejected?: { id: string; at: number }[];
+  /** Comments a moderator admitted, removed or restored: id and last act. */
+  moderated?: { id: string; at: number }[];
 }
 
 /** Held comments, join requests and the log, in memory and on disk. */
@@ -71,6 +79,11 @@ export class ModerationStore {
   log: LogEntry[] = [];
   /** When each rejected comment was rejected, by id, oldest first. */
   readonly rejected = new Map<string, number>();
+  /**
+   * When a moderator last admitted, removed or restored each comment, by id;
+   * see the module documentation.
+   */
+  readonly moderated = new Map<string, number>();
   #writing: Promise<void> = Promise.resolve();
   #queued: Promise<void> | undefined;
 
@@ -144,6 +157,14 @@ export class ModerationStore {
         typeof entry.at === "number"
       ) {
         this.rejected.set(entry.id, entry.at);
+      }
+    }
+    for (const entry of list(value.moderated)) {
+      if (
+        isRecord(entry) && typeof entry.id === "string" &&
+        typeof entry.at === "number"
+      ) {
+        this.moderated.set(entry.id, entry.at);
       }
     }
   }
@@ -235,6 +256,7 @@ export class ModerationStore {
       requests: [...this.requests.values()],
       log: this.log,
       rejected: [...this.rejected].map(([id, at]) => ({ id, at })),
+      moderated: [...this.moderated].map(([id, at]) => ({ id, at })),
     };
     const temporary = `${this.path}.${crypto.randomUUID()}.tmp`;
     await Deno.mkdir(join(this.path, ".."), { recursive: true });

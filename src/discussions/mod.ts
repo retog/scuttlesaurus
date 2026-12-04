@@ -24,8 +24,15 @@ import type {
   SubmissionSource,
 } from "../types.ts";
 import { MAX_FUTURE_SECONDS } from "../store/event_store.ts";
-import { commentRoot, meetsPow, pageOrigin } from "./comment.ts";
-import { type Hosting, hostingOf, namesHostedRoot } from "./hosting.ts";
+import { COMMENT_KIND, commentRoot, meetsPow, pageOrigin } from "./comment.ts";
+import {
+  type Hosting,
+  hostingOf,
+  MAX_ROOT_TAGS,
+  namesAnyHostedRoot,
+  namesHostedRoot,
+  rootTagCount,
+} from "./hosting.ts";
 import { ModerationStore } from "./moderation_store.ts";
 
 export { ModerationStore } from "./moderation_store.ts";
@@ -60,6 +67,8 @@ const MUTED_MESSAGE = "blocked: the author is muted on this node";
 const REJECTED_MESSAGE = "blocked: this comment was rejected by a moderator";
 const MALFORMED_MESSAGE =
   "invalid: a comment on a hosted discussion needs exactly one root tag (I, E or A), a K and a k tag (NIP-22)";
+const TOO_MANY_ROOTS_MESSAGE =
+  `invalid: a comment may have ${MAX_ROOT_TAGS} root tags (I, E or A) at most`;
 
 /** What hosted discussions are built from. */
 export interface DiscussionsOptions {
@@ -254,18 +263,8 @@ class NodeDiscussions implements Discussions {
     if (decided !== undefined) return decided;
     const hosting = await this.#hosting(event, source.origin);
     if (hosting === undefined) {
-      // A malformed comment that names a hosted root in any root tag would
-      // otherwise pass by the plain graph-author rules (2.11).
-      if (
-        await namesHostedRoot(
-          this.#context,
-          event,
-          source.origin,
-          source.origin === undefined ? [...this.#reachedAt] : [],
-        )
-      ) {
-        return { verdict: "refuse", message: MALFORMED_MESSAGE };
-      }
+      const malformed = await this.#decideMalformed(event, source);
+      if (malformed !== undefined) return malformed;
       // Replication may not know the own origin. A muted author is refused in
       // every hosted row, so a comment of one is refused whatever its root.
       return source.replicated && commentRoot(event) !== undefined &&
@@ -304,6 +303,43 @@ class NodeDiscussions implements Discussions {
     });
     await this.#save();
     return { verdict: "held", message: HELD_MESSAGE };
+  }
+
+  /**
+   * The decision on a kind 1111 event that is not a well-formed comment, or
+   * undefined to go on with the usual policy (2.11). A malformed comment that
+   * names a hosted root in any root tag would otherwise pass by the plain
+   * graph-author rules. Looking for one costs a store query per root tag, so
+   * the number of root tags is bounded first, and the tags are only looked
+   * at for graph authors and members: everybody else is refused by the relay
+   * anyway, and dropped here in replication.
+   */
+  async #decideMalformed(
+    event: NostrEvent,
+    source: Source,
+  ): Promise<Submission | undefined> {
+    if (event.kind !== COMMENT_KIND || commentRoot(event) !== undefined) {
+      return undefined;
+    }
+    if (rootTagCount(event) > MAX_ROOT_TAGS) {
+      return { verdict: "refuse", message: TOO_MANY_ROOTS_MESSAGE };
+    }
+    const inGraph = this.#graph.distance(event.pubkey) !== undefined ||
+      this.#community.isMember(event.pubkey);
+    if (!inGraph) {
+      return source.replicated
+        ? { verdict: "refuse", message: MALFORMED_MESSAGE }
+        : undefined;
+    }
+    const named = await namesHostedRoot(
+      this.#context,
+      event,
+      source.origin,
+      source.origin === undefined ? [...this.#reachedAt] : [],
+    );
+    return named
+      ? { verdict: "refuse", message: MALFORMED_MESSAGE }
+      : undefined;
   }
 
   /**
@@ -411,6 +447,11 @@ class NodeDiscussions implements Discussions {
     target: string,
     call: ModeratorCall,
   ): Promise<void> {
+    if (action === "admit" || action === "remove" || action === "restore") {
+      // Kept apart from the log, which may be erased or keep nothing: a
+      // comment acted on here stays removable (2.11, "Remove").
+      this.#store.moderated.set(target, this.#now());
+    }
     if (this.#config.discussions.logDays > 0) {
       this.#store.log.push({
         at: this.#now(),
@@ -512,16 +553,39 @@ class NodeDiscussions implements Discussions {
     return this.#act(async () => {
       if (await this.#events.removal(id) !== "shown") return false;
       const [comment] = await this.#events.query([{ ids: [id], limit: 1 }]);
-      // Any stored comment, whether or not its discussion is hosted now: the
-      // root may have been deleted, its author may have left the graph or its
-      // origin may have been dropped, and the relay still serves the comment.
-      if (comment === undefined || commentRoot(comment) === undefined) {
+      if (comment === undefined || comment.kind !== COMMENT_KIND) return false;
+      // A comment a moderator acted on here stays removable when its
+      // discussion is no longer hosted (root deleted, author out of the
+      // graph, origin dropped). Any other comment, well-formed or not, is
+      // removable when one of its root tags names a discussion hosted now
+      // (2.11).
+      if (
+        !this.#moderatedHere(id) &&
+        !await namesAnyHostedRoot(
+          this.#context,
+          comment,
+          call.origin,
+          call.origin === undefined ? [...this.#reachedAt] : [],
+        )
+      ) {
         return false;
       }
       await this.#events.markRemoved(id, this.#now());
       await this.#record("remove", id, call);
       return true;
     });
+  }
+
+  /**
+   * Whether a moderator admitted, removed or restored the comment `id` on
+   * this node: the moderation store remembers it, or (for a store written
+   * before it did) the log has an entry of it.
+   */
+  #moderatedHere(id: string): boolean {
+    return this.#store.moderated.has(id) ||
+      this.#store.log.some((entry) =>
+        entry.target === id && entry.action !== "reject-request"
+      );
   }
 
   restore(id: string, call: ModeratorCall): Promise<boolean> {
