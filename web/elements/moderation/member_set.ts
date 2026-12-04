@@ -172,13 +172,37 @@ export interface MemberSetIo {
   sign: (template: EventTemplate) => Promise<Event>;
 }
 
+let queue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Run `task` after the member set writes already queued, so that two writes
+ * in flight do not both start from the same version and one loses the
+ * other's pubkey.
+ */
+function serial<T>(task: () => Promise<T>): Promise<T> {
+  const run = queue.then(task);
+  queue = run.catch(() => undefined);
+  return run;
+}
+
 /**
  * Add `pubkey` to the member set of `viewer` on the node whose relay is
  * `relay`: read the current set there, sign the new version, publish it
  * there. Resolves with the published event, or `null` when the set lists
- * the pubkey already; throws when the relay refuses.
+ * the pubkey already; throws when the relay refuses. Calls run one after
+ * the other: each reads the set after the previous one was published.
  */
-export async function addMember(
+export function addMember(
+  relay: string,
+  viewer: string,
+  pubkey: string,
+  community: CommunityRef,
+  io: MemberSetIo,
+): Promise<Event | null> {
+  return serial(() => addMemberNow(relay, viewer, pubkey, community, io));
+}
+
+async function addMemberNow(
   relay: string,
   viewer: string,
   pubkey: string,

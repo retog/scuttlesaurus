@@ -194,6 +194,33 @@ Deno.test("member set: read, sign, publish", async () => {
   );
 });
 
+Deno.test("member set: two admits in flight both end up in the set", async () => {
+  const sk = generateSecretKey();
+  const viewer = getPublicKey(sk);
+  const sign = (t: EventTemplate) => Promise.resolve(finalizeEvent(t, sk));
+  // A relay keeping the newest version; reads and publications take time.
+  let stored: Event[] = [];
+  const delay = () => new Promise((r) => setTimeout(r, 5));
+  const io = {
+    fetch: async () => {
+      await delay();
+      return [...stored];
+    },
+    publish: async (_relay: string, e: Event) => {
+      await delay();
+      stored = [e];
+      return { ok: true, message: "" };
+    },
+    sign,
+  };
+  await Promise.all([
+    addMember("wss://n.example/", viewer, A, COMMUNITY, io),
+    addMember("wss://n.example/", viewer, B, COMMUNITY, io),
+  ]);
+  const members = stored[0].tags.filter((t) => t[0] === "p").map((t) => t[1]);
+  assertEquals(members.toSorted(), [A, B].toSorted());
+});
+
 Deno.test("NIP-98: u, method, and a payload for every body", () => {
   const url = "https://n.example/api/discussions/reject";
   const body = JSON.stringify({ id: A });
