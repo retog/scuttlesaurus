@@ -74,6 +74,9 @@ Deno.test("page URL: path and query are kept as written (2.9: nothing else is ch
   assertEquals(normalizePageUrl("https:///a"), undefined);
   assertEquals(normalizePageUrl("https://h ex/"), undefined);
   assertEquals(normalizePageUrl("https://h.example:x/"), undefined);
+  // Host and port the URL parser refuses, or reads otherwise.
+  assertEquals(normalizePageUrl("https://h.example:99999/"), undefined);
+  assertEquals(normalizePageUrl("https://h.example\\evil/"), undefined);
   // The location loses its query, and nothing else.
   assertEquals(
     pageRootUrl(null, null, "https://h.example/a/../b%7e/?utm=x#c"),

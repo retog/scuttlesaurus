@@ -67,7 +67,8 @@ export function normalizePageUrl(value: string): string | undefined {
   const [, rawScheme, authority, path, query = ""] = parts;
   const scheme = rawScheme.toLowerCase();
   const defaultPort = DEFAULT_PORTS[scheme];
-  if (!defaultPort || authority.includes("@")) return undefined;
+  // A backslash would be read by the URL parser as the end of the host.
+  if (!defaultPort || /[@\\]/.test(authority)) return undefined;
   const hostPort = /^(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(authority);
   if (!hostPort) return undefined;
   const host = hostPort[1].toLowerCase();
@@ -75,9 +76,9 @@ export function normalizePageUrl(value: string): string | undefined {
   if (port !== "" && Number(port) === Number(defaultPort)) port = "";
   if (!host) return undefined;
   try {
-    // Only to check that the host is one (the URL parser would also
-    // rewrite the path, which 2.9 does not allow).
-    new URL(`${scheme}://${host}/`);
+    // Only to check that host and port are valid (the URL parser would
+    // also rewrite the path, which 2.9 does not allow).
+    new URL(`${scheme}://${host}${port ? `:${port}` : ""}/`);
   } catch {
     return undefined;
   }
