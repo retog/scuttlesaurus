@@ -67,8 +67,8 @@ Then open <http://localhost:7777>. See
   query can join a profile, a note and the counts of their reactions in one
   request.
 - **Storage.** By default the graph is held in memory and kept as a log. It can
-  instead be held by an external SPARQL 1.1 endpoint, or by QLever through
-  qlever-dir.
+  instead be held by an external SPARQL 1.1 endpoint, such as a plain QLever
+  server, or by QLever through qlever-dir.
 - **No external services.** The node stores everything itself, the web client
   makes no requests to third parties, and no CDN is involved.
 
@@ -145,7 +145,9 @@ is locked in the settings page. These are the settings most people change:
 The full table, with every variable, is in
 [ARCHITECTURE.md](docs/ARCHITECTURE.md#configuration-srcconfigts). To keep the
 graph in QLever through qlever-dir, set `QLEVER_DIR_URL`; see
-[INSTALL.md](docs/INSTALL.md#use-qlever-through-qlever-dir).
+[INSTALL.md](docs/INSTALL.md#use-qlever-through-qlever-dir). To run a plain
+QLever server next to the node, see
+[INSTALL.md](docs/INSTALL.md#use-a-plain-qlever-server).
 
 ## Documentation
 
@@ -168,7 +170,9 @@ graph in QLever through qlever-dir, set `QLEVER_DIR_URL`; see
 - The QLever store has been tested with qlever-dir 0.6.0 run outside Docker, on
   graphs of up to about ten thousand triples. Its Compose setup has not been
   run.
-- The external SPARQL endpoint store has unit tests. The Oxigraph example in
+- The external SPARQL endpoint store has run since 22 November 2026 against a
+  plain QLever 0.6.0 server, on a public node replicating two hops, at about 8
+  million triples by early December. The Oxigraph example in
   [docs/INSTALL.md](docs/INSTALL.md#use-an-external-triple-store) has not been
   run against an Oxigraph server.
 - The embedded store keeps the whole graph in memory, at roughly 0.5 GB per

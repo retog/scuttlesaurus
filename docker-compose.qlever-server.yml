@@ -1,0 +1,39 @@
+# Keeps the graph in a plain QLever server, which takes the node's SPARQL
+# updates directly. Use it with the base file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.qlever-server.yml up -d
+#
+# QLever persists every update to disk and rebuilds its index in the
+# background, without holding back further updates. Its port 7001 is reachable
+# on the Compose network only; nothing is published on the host. See
+# docs/INSTALL.md, "Use a plain QLever server".
+services:
+  scuttlesaurus:
+    environment:
+      # Queries and updates go to the same URL.
+      SPARQL_ENDPOINT_QUERY: http://qlever-server:7001/
+      SPARQL_ENDPOINT_UPDATE: http://qlever-server:7001/
+    depends_on:
+      qlever-server:
+        condition: service_healthy
+
+  qlever-server:
+    # Only the QLever binaries of this image are used (/qlever/qlever-index and
+    # /qlever/qlever-server); qlever-dir itself does not run.
+    image: ghcr.io/retinue-os/qlever-dir:0.6.0
+    entrypoint: ["/bin/sh", "/start.sh"]
+    volumes:
+      - ./scripts/qlever-server.sh:/start.sh:ro
+      - qlever-server-index:/index
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,urllib.parse; urllib.request.urlopen('http://127.0.0.1:7001/?'+urllib.parse.urlencode({'query':'ASK {}'}), timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 30
+      start_period: 30s
+    # A cap keeps a runaway query or rebuild inside this container.
+    # mem_limit: 7g
+    restart: unless-stopped
+
+volumes:
+  qlever-server-index:
