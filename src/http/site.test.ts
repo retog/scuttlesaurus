@@ -274,6 +274,99 @@ Deno.test("a site file without an extension is a page: text/html (2.3)", async (
   });
 });
 
+Deno.test("a site file without an extension is typed by its first bytes (2.3)", async () => {
+  const AASA = '{"applinks":{"details":[]}}';
+  await withSite({
+    "/about": "\n  <!doctype html><title>about</title>",
+    "/LICENSE": "MIT License\n\nCopyright (c) someone",
+    "/CNAME": "example.org\n",
+    "/.well-known/apple-app-site-association": AASA,
+    "/list": " [1, 2]",
+    "/empty": "",
+    "/blank": " \r\n\t ",
+    "/bom-page": "﻿<!doctype html><title>bom</title>",
+    "/bom-json": "﻿\n{}",
+    "/bom-text": "﻿hello",
+  }, async (fixture) => {
+    const expected: Record<string, string> = {
+      "/about": "text/html; charset=utf-8",
+      "/LICENSE": "text/plain; charset=utf-8",
+      "/CNAME": "text/plain; charset=utf-8",
+      "/.well-known/apple-app-site-association": "application/json",
+      "/list": "application/json",
+      "/empty": "text/plain; charset=utf-8",
+      "/blank": "text/plain; charset=utf-8",
+      "/bom-page": "text/html; charset=utf-8",
+      "/bom-json": "application/json",
+      "/bom-text": "text/plain; charset=utf-8",
+    };
+    for (const [path, type] of Object.entries(expected)) {
+      for (const method of ["GET", "HEAD"]) {
+        const response = await get(fixture, path, { method, headers: HTML });
+        const label = `${method} ${path}`;
+        assertEquals(response.status, 200, label);
+        assertEquals(response.headers.get("content-type"), type, label);
+        assertEquals(
+          response.headers.get("x-content-type-options"),
+          "nosniff",
+          label,
+        );
+        // The policy stays on HTML; JSON and plain text are non-documents.
+        assertEquals(
+          response.headers.get("content-security-policy"),
+          type.startsWith("text/html") ? DEFAULT_SITE_CSP : null,
+          label,
+        );
+        await response.body?.cancel();
+      }
+    }
+    // Looking at the first bytes does not consume the body.
+    const aasa = await get(fixture, "/.well-known/apple-app-site-association");
+    assertEquals(await aasa.text(), AASA);
+    const empty = await get(fixture, "/empty");
+    assertEquals(await empty.text(), "");
+  });
+});
+
+Deno.test("extensionless site files keep ranges, ETags and HEAD (2.3)", async () => {
+  await withSite({
+    "/LICENSE": "MIT License",
+    "/about": "<title>about</title>",
+  }, async (fixture) => {
+    const range = await get(fixture, "/LICENSE", {
+      headers: { Range: "bytes=4-10" },
+    });
+    assertEquals(range.status, 206);
+    assertEquals(
+      range.headers.get("content-type"),
+      "text/plain; charset=utf-8",
+    );
+    assertEquals(await range.text(), "License");
+
+    // A range that starts past the `<` is still typed by the whole file.
+    const tail = await get(fixture, "/about", {
+      headers: { Range: "bytes=7-11" },
+    });
+    assertEquals(tail.status, 206);
+    assertEquals(tail.headers.get("content-type"), "text/html; charset=utf-8");
+    assertEquals(await tail.text(), "about");
+
+    const head = await get(fixture, "/LICENSE", { method: "HEAD" });
+    assertEquals(head.status, 200);
+    assertEquals(await head.text(), "");
+
+    const first = await get(fixture, "/LICENSE");
+    const etag = first.headers.get("etag");
+    assertEquals(await first.text(), "MIT License");
+    assert(etag !== null);
+    const again = await get(fixture, "/LICENSE", {
+      headers: { "If-None-Match": etag },
+    });
+    assertEquals(again.status, 304);
+    await again.body?.cancel();
+  });
+});
+
 Deno.test("SITE_CSP replaces the policy and off removes it", async () => {
   await withSite(SITE, async (fixture) => {
     const response = await get(fixture, "/");

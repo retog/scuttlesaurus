@@ -466,9 +466,12 @@ Site files are resolved as SITES.md 2.3 says: `index.html` for a path ending in
 has an `index.html`, and nothing for paths with `..`, a backslash, NUL or a
 segment starting with `.` (except a first `.well-known`). A symbolic link that
 leads out of the site directory counts as missing. A file without an extension
-is sent as `text/html; charset=utf-8`. Site responses carry
-`Cache-Control: no-cache` and `X-Content-Type-Options: nosniff`; HTML responses
-also carry the `Content-Security-Policy` of `site.csp`.
+is typed by its first 512 bytes (after a UTF-8 BOM and whitespace): `<` is
+`text/html; charset=utf-8`, `{` or `[` is `application/json`, anything else
+`text/plain; charset=utf-8`. Site responses carry `Cache-Control: no-cache` and
+`X-Content-Type-Options: nosniff`; HTML responses, and any whose type is missing
+or not a known non-document type, also carry the `Content-Security-Policy` of
+`site.csp`.
 
 Every response carries `Access-Control-Allow-Origin: *`; `OPTIONS` requests are
 answered for CORS preflight.
