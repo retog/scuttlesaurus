@@ -243,6 +243,20 @@ Deno.test("with a site, the client is served under /app/ with its base rewritten
   }
 });
 
+Deno.test("with a site, a directory of the client redirects below /app/", async () => {
+  const { fixture, close } = await siteFixture();
+  try {
+    const response = await fixture.handler(
+      new Request(`${BASE}/app/assets?x=1`),
+    );
+    assert(response.status >= 300 && response.status < 400);
+    assertEquals(response.headers.get("location"), "/app/assets/?x=1");
+    await response.body?.cancel();
+  } finally {
+    await close();
+  }
+});
+
 Deno.test("without a site, index.html keeps its base", async () => {
   const fixture = await makeFixture();
   try {

@@ -71,7 +71,7 @@ export async function serveWebClient(
       showDirListing: false,
       showIndex: false,
     });
-    if (file.status !== 404) return noCache(file);
+    if (file.status !== 404) return noCache(rebaseRedirect(file, url, base));
     await file.body?.cancel();
   }
 
@@ -85,6 +85,22 @@ export async function serveWebClient(
   if (!(await isFile(index))) return plainText(503, NOT_BUILT);
   if (base === "/") return noCache(await serveFile(request, index));
   return await rebasedIndex(request, index, base);
+}
+
+/**
+ * A redirect of `serveDir` (a directory without its trailing slash) points at
+ * the path without the client's base, since the prefix was removed before the
+ * lookup. Put the base back in front of a same-origin `Location`; any other
+ * response is returned as it is.
+ */
+function rebaseRedirect(response: Response, url: URL, base: string): Response {
+  const location = response.headers.get("location");
+  if (base === "/" || location === null) return response;
+  if (response.status < 300 || response.status >= 400) return response;
+  const target = new URL(location, url);
+  if (target.origin !== url.origin) return response;
+  const path = base.slice(0, -1) + target.pathname;
+  return withHeaders(response, { Location: path + target.search });
 }
 
 /**
