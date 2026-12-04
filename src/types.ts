@@ -610,7 +610,10 @@ export interface Discussions {
   ): Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Erase a held comment; false when it is not held. */
   reject(id: string, call: ModeratorCall): Promise<boolean>;
-  /** Remove a stored, shown comment of a hosted discussion; false otherwise. */
+  /**
+   * Remove a stored, shown comment, whether or not its discussion is hosted
+   * now; false otherwise.
+   */
   remove(id: string, call: ModeratorCall): Promise<boolean>;
   /** Restore a removed comment; false when it is not removed. */
   restore(id: string, call: ModeratorCall): Promise<boolean>;

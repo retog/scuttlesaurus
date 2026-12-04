@@ -23,16 +23,22 @@ import type {
   Submission,
   SubmissionSource,
 } from "../types.ts";
+import { MAX_FUTURE_SECONDS } from "../store/event_store.ts";
 import { commentRoot, meetsPow, pageOrigin } from "./comment.ts";
-import { type Hosting, hostingOf } from "./hosting.ts";
+import { type Hosting, hostingOf, namesHostedRoot } from "./hosting.ts";
 import { ModerationStore } from "./moderation_store.ts";
 
 export { ModerationStore } from "./moderation_store.ts";
 
 /** Limits on holding comments (`docs/SITES.md`, 2.11). */
 export const MAX_HELD_BYTES = 16 * 1024;
-/** Largest difference between `created_at` and the clock (relay only). */
+/** How far `created_at` may lie behind the clock (relay only). */
 export const MAX_CLOCK_SKEW = 3600;
+/**
+ * How far `created_at` may lie ahead of the clock: what the store accepts, so
+ * that a held comment can be admitted.
+ */
+export const MAX_HELD_FUTURE = MAX_FUTURE_SECONDS;
 export const MAX_HELD_PER_AUTHOR = 3;
 /** Within the last hour, from one client address (relay only). */
 export const MAX_HELD_PER_CLIENT = 10;
@@ -52,6 +58,8 @@ const HELD_MESSAGE = "pending: held for moderation";
 const DUPLICATE_MESSAGE = "duplicate: already held for moderation";
 const MUTED_MESSAGE = "blocked: the author is muted on this node";
 const REJECTED_MESSAGE = "blocked: this comment was rejected by a moderator";
+const MALFORMED_MESSAGE =
+  "invalid: a comment on a hosted discussion needs exactly one root tag (I, E or A), a K and a k tag (NIP-22)";
 
 /** What hosted discussions are built from. */
 export interface DiscussionsOptions {
@@ -114,16 +122,32 @@ class NodeDiscussions implements Discussions {
     this.#config = options.config;
     this.#now = options.now ?? (() => Math.floor(Date.now() / 1000));
     this.#store = store;
-    this.#timer = setInterval(() => void this.prune(), PRUNE_INTERVAL_MS);
+    this.#timer = setInterval(
+      () => this.#pruneInBackground(),
+      PRUNE_INTERVAL_MS,
+    );
     Deno.unrefTimer(this.#timer);
     // Requests of new members and entries of newly muted authors go.
-    this.#unsubscribe = this.#community.onChange(() => void this.prune());
+    this.#unsubscribe = this.#community.onChange(() =>
+      this.#pruneInBackground()
+    );
     this.gate = (event) => this.#gate(event);
   }
 
   /** Erase what is due (see {@link ModerationStore.prune}) and save. */
   async prune(): Promise<void> {
     if (this.#pruneInMemory()) await this.#save();
+  }
+
+  /**
+   * {@link prune} with nobody waiting for it: a failure (such as a store that
+   * cannot be saved) is logged, never left as an unhandled rejection, which
+   * would end the process.
+   */
+  #pruneInBackground(): void {
+    this.prune().catch((error) => {
+      console.error("discussions: could not erase expired entries", error);
+    });
   }
 
   /**
@@ -146,6 +170,11 @@ class NodeDiscussions implements Discussions {
         changed = true;
       }
     }
+    // Join-request times of the last hour are all the hourly limit needs.
+    const hourAgo = this.#now() - HOUR;
+    for (const [client, times] of this.#requestTimes) {
+      if (times.every((at) => at <= hourAgo)) this.#requestTimes.delete(client);
+    }
     return changed;
   }
 
@@ -158,15 +187,19 @@ class NodeDiscussions implements Discussions {
     }
   }
 
+  get #context() {
+    return {
+      events: this.#events,
+      graph: this.#graph,
+      community: this.#community,
+      config: this.#config,
+    };
+  }
+
   #hosting(event: NostrEvent, origin?: string): Promise<Hosting | undefined> {
     this.#rememberOrigin(origin);
     return hostingOf(
-      {
-        events: this.#events,
-        graph: this.#graph,
-        community: this.#community,
-        config: this.#config,
-      },
+      this.#context,
       event,
       origin,
       origin === undefined ? [...this.#reachedAt] : [],
@@ -221,6 +254,18 @@ class NodeDiscussions implements Discussions {
     if (decided !== undefined) return decided;
     const hosting = await this.#hosting(event, source.origin);
     if (hosting === undefined) {
+      // A malformed comment that names a hosted root in any root tag would
+      // otherwise pass by the plain graph-author rules (2.11).
+      if (
+        await namesHostedRoot(
+          this.#context,
+          event,
+          source.origin,
+          source.origin === undefined ? [...this.#reachedAt] : [],
+        )
+      ) {
+        return { verdict: "refuse", message: MALFORMED_MESSAGE };
+      }
       // Replication may not know the own origin. A muted author is refused in
       // every hosted row, so a comment of one is refused whatever its root.
       return source.replicated && commentRoot(event) !== undefined &&
@@ -284,9 +329,10 @@ class NodeDiscussions implements Discussions {
       return "invalid: a comment held for moderation may be 16 KiB at most";
     }
     if (
-      !source.replicated && Math.abs(event.created_at - now) > MAX_CLOCK_SKEW
+      (!source.replicated && event.created_at < now - MAX_CLOCK_SKEW) ||
+      event.created_at > now + MAX_HELD_FUTURE
     ) {
-      return "invalid: created_at must be within one hour of the node's clock";
+      return "invalid: created_at must be at most one hour behind and 15 minutes ahead of the node's clock";
     }
     const bits = this.#config.discussions.powBits;
     if (!meetsPow(event, bits)) {
@@ -466,8 +512,12 @@ class NodeDiscussions implements Discussions {
     return this.#act(async () => {
       if (await this.#events.removal(id) !== "shown") return false;
       const [comment] = await this.#events.query([{ ids: [id], limit: 1 }]);
-      if (comment === undefined) return false;
-      if (await this.#hosting(comment, call.origin) === undefined) return false;
+      // Any stored comment, whether or not its discussion is hosted now: the
+      // root may have been deleted, its author may have left the graph or its
+      // origin may have been dropped, and the relay still serves the comment.
+      if (comment === undefined || commentRoot(comment) === undefined) {
+        return false;
+      }
       await this.#events.markRemoved(id, this.#now());
       await this.#record("remove", id, call);
       return true;

@@ -12,7 +12,14 @@ import type {
   NostrEvent,
   SocialGraph,
 } from "../types.ts";
-import { addressOf, commentRoot, pageOrigin, type Root } from "./comment.ts";
+import {
+  addressOf,
+  COMMENT_KIND,
+  commentRoot,
+  pageOrigin,
+  parseAddress,
+  type Root,
+} from "./comment.ts";
 
 /** A hosted discussion of a comment, by the first matching row of 2.11. */
 export interface Hosting {
@@ -74,6 +81,60 @@ export async function hostingOf(
 ): Promise<Hosting | undefined> {
   const root = commentRoot(event);
   if (root === undefined) return undefined;
+  return await hostingOfRoot(context, root, requestOrigin, reachedAt);
+}
+
+/**
+ * Whether a kind 1111 event that is not a well-formed comment names, in any
+ * of its root tags (`I`, `E`, `A`), a discussion the node hosts. Such an event
+ * must be refused: otherwise a second root tag, or a missing `k`, would turn
+ * a comment on a hosted discussion into an ordinary event that the plain
+ * graph-author rules let through (2.11).
+ */
+export async function namesHostedRoot(
+  context: HostingContext,
+  event: NostrEvent,
+  requestOrigin: string | undefined,
+  reachedAt: readonly string[] = [],
+): Promise<boolean> {
+  if (event.kind !== COMMENT_KIND || commentRoot(event) !== undefined) {
+    return false;
+  }
+  for (const tag of event.tags) {
+    const root = rootOfTag(tag);
+    if (
+      root !== undefined &&
+      await hostingOfRoot(context, root, requestOrigin, reachedAt) !==
+        undefined
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The root a single `I`, `E` or `A` tag names, if its value is usable. */
+function rootOfTag(tag: string[]): Root | undefined {
+  const [name, value] = tag;
+  if (typeof value !== "string" || value === "") return undefined;
+  if (name === "I") return { type: "page", value };
+  if (name === "E") {
+    return /^[0-9a-f]{64}$/.test(value)
+      ? { type: "event", id: value }
+      : undefined;
+  }
+  if (name !== "A") return undefined;
+  const address = parseAddress(value);
+  return address && { type: "address", ...address };
+}
+
+/** The hosting row of a root; see {@link hostingOf}. */
+async function hostingOfRoot(
+  context: HostingContext,
+  root: Root,
+  requestOrigin: string | undefined,
+  reachedAt: readonly string[],
+): Promise<Hosting | undefined> {
   const { config, community, graph } = context;
   const authorOrMember = (pubkey: string) =>
     graph.distance(pubkey) !== undefined || community.isMember(pubkey);

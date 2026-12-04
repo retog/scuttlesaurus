@@ -229,3 +229,32 @@ Deno.test("relay: a removed comment is not served", () =>
     reader.send(["REQ", "r2", { ids: [comment.id] }]);
     assertEquals((await reader.until("EOSE")).length, 2);
   }));
+
+Deno.test("relay: a malformed comment naming a hosted root is refused, also from graph authors", () =>
+  withDiscussionRelay(async (harness) => {
+    harness.config.community.visitorPosts = "off";
+    const address = community(harness.owner);
+    // A second root tag: without the check the comment has no parsed root and
+    // a graph author who is no member passes by the plain graph rules.
+    const twoRoots = addressComment(harness.friend, address, {
+      extraTags: [["I", "x"]],
+    });
+    // No k tag, on the own page.
+    const noK = signedEvent(harness.friend, {
+      kind: 1111,
+      tags: [["I", page(harness)], ["K", "web"], ["i", page(harness)]],
+    });
+    for (const event of [twoRoots, noK]) {
+      const ok = await publish(harness, event);
+      assertEquals(ok.slice(0, 3), ["OK", event.id, false]);
+      assert(String(ok[3]).startsWith("invalid:"), String(ok[3]));
+      assertFalse(harness.store.has(event.id));
+    }
+    // A malformed comment on a discussion the node does not host keeps the
+    // usual policy.
+    const elsewhere = signedEvent(harness.friend, {
+      kind: 1111,
+      tags: [["I", "https://elsewhere.example/"], ["I", "y"]],
+    });
+    assertEquals((await publish(harness, elsewhere))[2], true);
+  }));

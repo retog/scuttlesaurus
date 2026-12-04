@@ -516,8 +516,12 @@ never an entry further left. A public peer is never trusted, and with
 (also as IPv4-mapped or NAT64 IPv6), other IPv6 clients by their /64 network.
 When a limit refuses a local peer that sent no `X-Forwarded-For`, the node logs
 once that a proxy in front of it may be missing the header, since all its
-visitors then share one allowance. Setups and values are listed in
-[INSTALL.md](INSTALL.md), "Put it on the internet".
+visitors then share one allowance. The same trust applies to `X-Forwarded-Proto`
+and `X-Forwarded-Host`, from which the node derives the address it is reached at
+when `PUBLIC_URL` is not set (`src/base_url.ts`): from any other peer they are
+ignored and the `Host` header counts, so that a client cannot choose the own
+origin (and with it which page discussions count as hosted). Setups and values
+are listed in [INSTALL.md](INSTALL.md), "Put it on the internet".
 
 ### SPARQL endpoint
 

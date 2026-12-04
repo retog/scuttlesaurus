@@ -120,8 +120,9 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
 }
 
 /**
- * The origin the client opened the WebSocket at (`X-Forwarded-*` honoured),
- * or the public URL's: the own origin of `docs/SITES.md`, 2.1.
+ * The origin the client opened the WebSocket at (`X-Forwarded-*` honoured
+ * from a trusted proxy only, see `externalBase`), or the public URL's: the
+ * own origin of `docs/SITES.md`, 2.1.
  */
 function originOf(request: Request, config: Config): string | undefined {
   try {

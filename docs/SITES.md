@@ -694,8 +694,11 @@ the node, and has a set of trusted authors, by the first matching row:
 | A page URL whose origin is the own origin or in `discussions.origins`             | Graph authors and members | `discussions.visitors`   |
 | An event or address that is stored and whose author is a graph author or a member | Graph authors and members | `discussions.visitors`   |
 
-Any other comment is not hosted and is treated as events are today: accepted
-from graph authors and members, refused from others.
+A kind 1111 event that is not well-formed but names, in any of its `I`, `E` or
+`A` tags, a root that would match a row is refused with `invalid:`, from the
+relay or from replication, whoever wrote it. Any other comment is not hosted and
+is treated as events are today: accepted from graph authors and members, refused
+from others.
 
 **Deciding.** For a hosted comment that is not stored yet, from the relay or
 from replication alike:
@@ -713,14 +716,14 @@ silently and the per-address check does not apply.
 
 Checks before holding, each failing with `OK false` and the given prefix:
 
-| Check                                                                       | Prefix          |
-| --------------------------------------------------------------------------- | --------------- |
-| Serialized event at most 16 KiB                                             | `invalid:`      |
-| `created_at` within one hour of the node's clock (relay only)               | `invalid:`      |
-| With `discussions.powBits` > 0: NIP-13 difficulty and committed target ≥ it | `pow:`          |
-| Fewer than 3 held comments by this pubkey                                   | `rate-limited:` |
-| Fewer than 10 held comments from this client address in the last hour       | `rate-limited:` |
-| Fewer than 500 held comments in all                                         | `rate-limited:` |
+| Check                                                                          | Prefix          |
+| ------------------------------------------------------------------------------ | --------------- |
+| Serialized event at most 16 KiB                                                | `invalid:`      |
+| `created_at` at most 1 hour behind (relay only), 15 minutes ahead of the clock | `invalid:`      |
+| With `discussions.powBits` > 0: NIP-13 difficulty and committed target ≥ it    | `pow:`          |
+| Fewer than 3 held comments by this pubkey                                      | `rate-limited:` |
+| Fewer than 10 held comments from this client address in the last hour          | `rate-limited:` |
+| Fewer than 500 held comments in all                                            | `rate-limited:` |
 
 A comment already held is answered with `OK true`, `duplicate: …`.
 
@@ -739,8 +742,10 @@ passed, and when its author is muted by the owner.
   it is a validly signed, well-formed comment of a hosted discussion. This is
   how a comment seen on another relay becomes part of the site.
 - _Reject_ a held comment: it is erased, and nothing of it reaches the graph.
-- _Remove_ a stored comment of a hosted discussion that is not removed: the
-  store adds `<comment> nostr:removedAt <unix time>`.
+- _Remove_ a stored comment that is not removed: the store adds
+  `<comment> nostr:removedAt <unix time>`. Whether its discussion is still
+  hosted does not matter: its root may have been deleted, its author may have
+  left the graph, or its origin may no longer be listed.
 - _Restore_ a removed comment: the store adds
   `<comment> nostr:restoredAt <unix time>`.
 
@@ -1026,7 +1031,7 @@ requests with a body the `payload` tag is REQUIRED, and the node MUST verify it.
 | `GET /api/discussions/status/<event id>`  | none      | `{ "status": "published" \| "pending" \| "removed" \| "unknown" }`                                     |
 | `POST /api/discussions/admit`             | moderator | Body `{ "event": NostrEvent }`; `204`, or `422` if it cannot be admitted                               |
 | `POST /api/discussions/reject`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not held                                                      |
-| `POST /api/discussions/remove`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not a stored hosted comment that is shown                     |
+| `POST /api/discussions/remove`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not a stored comment that is shown                            |
 | `POST /api/discussions/restore`           | moderator | Body `{ "id": hex }`; `204`, or `404` if not a removed comment                                         |
 | `GET /api/discussions/log`                | moderator | `{ "entries": LogEntry[] }`, newest first; `?before=<unix>` and `?limit=<n>` (default 50, at most 200) |
 | `DELETE /api/discussions/log`             | owner     | `204`; erases all entries, or with `?before=<unix>` the older ones                                     |

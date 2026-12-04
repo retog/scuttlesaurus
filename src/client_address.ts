@@ -48,6 +48,11 @@ interface Recorded {
    * `X-Forwarded-For`, so every client behind it shares this key.
    */
   unforwarded: boolean;
+  /**
+   * The peer is a proxy the node trusts (a local address while proxies are
+   * trusted), so its `X-Forwarded-*` headers count.
+   */
+  proxied: boolean;
 }
 
 const recorded = new WeakMap<Request, Recorded>();
@@ -63,7 +68,8 @@ export function rememberClient(
   const peerAddress = normalize(peer.hostname);
   let address = peerAddress;
   let unforwarded = false;
-  if (hops > 0 && isLocalAddress(peerAddress)) {
+  const proxied = hops > 0 && isLocalAddress(peerAddress);
+  if (proxied) {
     const header = (request.headers.get("x-forwarded-for") ?? "").trim();
     const entries = header === "" ? [] : header.split(",");
     const chosen = entries.length === 0
@@ -72,12 +78,22 @@ export function rememberClient(
     if (chosen !== undefined && isIpAddress(chosen)) address = chosen;
     else unforwarded = true;
   }
-  recorded.set(request, { key: clientKey(address), unforwarded });
+  recorded.set(request, { key: clientKey(address), unforwarded, proxied });
 }
 
 /** The client key recorded for a request, or {@link UNKNOWN_CLIENT}. */
 export function clientAddress(request: Request): string {
   return recorded.get(request)?.key ?? UNKNOWN_CLIENT;
+}
+
+/**
+ * Whether the `X-Forwarded-*` headers of a request may be believed: the peer
+ * is a proxy the node trusts (see {@link rememberClient}). A request whose
+ * peer was not recorded (tests calling the handler, a Unix socket) is taken
+ * as coming through a proxy.
+ */
+export function fromTrustedProxy(request: Request): boolean {
+  return recorded.get(request)?.proxied ?? true;
 }
 
 const warned = new Set<string>();
