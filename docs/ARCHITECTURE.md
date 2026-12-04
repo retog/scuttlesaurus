@@ -623,7 +623,7 @@ Blossom and the relay keep their paths at the root of the origin.
 | `/notifications`           | Replies, mentions and reactions                                    |
 | `/search`                  | People, notes and articles                                         |
 | `/network`                 | The node: social graph, relays, replication, SPARQL console        |
-| `/settings`                | Owner settings: the node, discussions, the community               |
+| `/settings`                | Owner settings: the node, discussions, the community, relay list   |
 | `/share`                   | Share target: what another app shared, as the draft of a new note  |
 
 **Settings and profiles for sites.** For the owner, the settings page has a
