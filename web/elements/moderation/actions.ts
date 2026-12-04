@@ -28,7 +28,7 @@
  * @module
  */
 import type { Event } from "@nostr/tools/core";
-import { pageNode } from "../core/node.ts";
+import { nodeRole, pageNode } from "../core/node.ts";
 import { getViewer } from "../core/viewer.ts";
 import { admitComment, removeComment } from "./api.ts";
 
@@ -58,7 +58,8 @@ export interface ModeratorActionContext {
   node: string | null;
   /**
    * Whether the viewer is a moderator of `node`. Defaults to the viewer's
-   * role (`moderator` or `owner`) when `node` is the page's node, else false.
+   * role (`moderator` or `owner`) when `node` is the page's node, else false:
+   * for another node pass what {@link viewerModeratesNode} answers.
    */
   moderator?: boolean;
   /** Called after a successful action. */
@@ -77,10 +78,34 @@ export function isModeratorRole(role: string | null | undefined): boolean {
   return role === "moderator" || role === "owner";
 }
 
-/** Whether the viewer moderates `node`, as far as the library knows. */
+/**
+ * Whether the viewer moderates `node`, as far as the library knows without
+ * asking: only for the page's node, whose role the viewer carries. For any
+ * node use {@link viewerModeratesNode}.
+ */
 export function viewerModerates(node: string | null): boolean {
   if (!node || node !== pageNode()) return false;
   return isModeratorRole(getViewer().role);
+}
+
+/**
+ * Whether the viewer moderates `node`: the viewer's role for the page's node,
+ * else what `node` answers for the viewer's pubkey (`nodeRole`, its answers
+ * cached per node for a minute), as `<ss-moderation>` asks it. False without
+ * a node, without a viewer and when the node does not answer.
+ */
+export async function viewerModeratesNode(
+  node: string | null,
+): Promise<boolean> {
+  if (!node) return false;
+  if (node === pageNode()) return viewerModerates(node);
+  const pubkey = getViewer().pubkey;
+  if (!pubkey) return false;
+  try {
+    return isModeratorRole(await nodeRole(node, pubkey));
+  } catch {
+    return false;
+  }
 }
 
 /** The actions that apply to `item` for this context. */

@@ -48,7 +48,7 @@ import {
 import { sanitizeHtml } from "../core/sanitize.ts";
 import { nodeStatus, relayOf } from "../core/node.ts";
 import { getViewer } from "../core/viewer.ts";
-import { viewerModerates } from "../moderation/actions.ts";
+import { viewerModeratesNode } from "../moderation/actions.ts";
 import {
   askNodeStatus,
   entriesFor,
@@ -133,7 +133,7 @@ export function registerCommentAction(
  * (2.16): `remove` only on `home` items that the relay of the element's node
  * delivered (`nodeRelay`; only the node can remove what it stores) and
  * `admit` only on `external` items, both only when the viewer moderates the
- * element's node (`moderator`, see {@link viewerModerates}); `dismiss` only
+ * element's node (`moderator`, see {@link viewerModeratesNode}); `dismiss` only
  * on the viewer's outbox entries.
  */
 export function actionAllowed(
@@ -246,6 +246,8 @@ export class SsComments extends SsElement {
   #read: string[] = [];
   #home = new Set<string>();
   #nodeRelay?: string;
+  /** Whether the viewer moderates the element's node (asked per load). */
+  #moderator = false;
   #profiles = new Map<string, ProfileFields>();
   /** Parent ids and authors already asked for in this load: asked once. */
   #askedParents = new Set<string>();
@@ -299,12 +301,14 @@ export class SsComments extends SsElement {
     this.#isCurrent = isCurrent;
     clearTimeout(this.#renderTimer);
     this.onCleanup(onViewerRelays(() => void this.refresh()));
-    const [relays, nodeRelay] = await Promise.all([
+    const [relays, nodeRelay, moderator] = await Promise.all([
       relaysOf(this),
       this.#nodeRelayOf(),
+      viewerModeratesNode(this.node),
     ]);
     if (!isCurrent()) return;
     this.#nodeRelay = nodeRelay;
+    this.#moderator = moderator;
     const root = await resolveRoot(this.getAttribute("root"), {
       node: this.node,
       location: globalThis.location?.href ?? "",
@@ -655,9 +659,8 @@ export class SsComments extends SsElement {
 
   /** Remove the controls of actions this viewer may not use (2.16). */
   #pruneActions(): void {
-    // The role is the one on the page's node: it says nothing about another
-    // node named by this element's `node` attribute.
-    const moderator = viewerModerates(this.node);
+    // The viewer's role on the element's node, which need not be the page's.
+    const moderator = this.#moderator;
     for (const node of this.renderer.insertedNodes()) {
       const item = this.#itemOf.get(node);
       if (!item || node.nodeType !== 1) continue;

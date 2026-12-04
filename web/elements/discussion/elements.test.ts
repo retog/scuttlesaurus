@@ -775,6 +775,46 @@ test("ss-comments: no moderator controls for another node than the page's", asyn
   }
 });
 
+test("ss-comments: a moderator of the element's node gets its controls off-site", async () => {
+  await reset();
+  // No ss-node on the page: the role comes from the element's node.
+  const nodeRelay = relay();
+  const viewerRelay = relay();
+  const node = nodeRelay.url.replace("ws://", "http://").replace(/\/$/, "");
+  try {
+    http.set(`${node}/api/community/role/${VIEWER}`, { role: "moderator" });
+    invalidateNode();
+    await loginWithExtension();
+    await refreshViewer();
+    const onNode = comment(alice, "on the node");
+    const outside = comment(bob, "outside");
+    nodeRelay.events.push(onNode);
+    viewerRelay.events.push(outside);
+    setViewerRelays({
+      home: true,
+      nip65: false,
+      read: [viewerRelay.url],
+      write: [],
+    });
+    const comments = mount(
+      `<ss-comments root="${URL_ROOT}" node="${node}" relays="${nodeRelay.url}"></ss-comments>`,
+    );
+    await settled(comments, "ready");
+    const actionsOf = (id: string) =>
+      Array.from(
+        comments.querySelectorAll(
+          `article[data-ss-id="${id}"] [data-ss-action]`,
+        ),
+      ).map((c) => c.getAttribute("data-ss-action"));
+    assertEquals(actionsOf(onNode.id), ["reply", "remove"]);
+    assertEquals(actionsOf(outside.id), ["reply", "admit"]);
+  } finally {
+    invalidateNode();
+    await reset();
+    await refreshViewer();
+  }
+});
+
 test("ss-relays: no connection to relays beyond the effective viewer relays", async () => {
   await reset();
   const home = relay();

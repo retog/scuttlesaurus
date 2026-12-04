@@ -1111,11 +1111,14 @@ from the node and keep all its tags.
 In a log item, `data-ss-action="restore"` sends `POST /api/discussions/restore`
 for the entry's comment.
 
-For moderators, items of `<ss-comments>` accept two more actions:
-`data-ss-action="remove"` on a `home` item of a node
+For moderators of the element's node, items of `<ss-comments>` accept two more
+actions: `data-ss-action="remove"` on a `home` item of a node
 (`POST /api/discussions/remove`) and `data-ss-action="admit"` on an `external`
 item (`POST /api/discussions/admit` with the event). Elements carrying these
-actions are removed from the item for everybody else.
+actions are removed from the item for everybody else. Whether the viewer
+moderates the element's node is asked of that node
+(`GET /api/community/role/<hex>`, as for `<ss-moderation>`), also when it is not
+the page's node.
 
 #### `<ss-join>`
 
