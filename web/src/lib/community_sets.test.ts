@@ -4,6 +4,8 @@ import type { Event } from "@nostr/tools/core";
 import {
   communityAddress,
   communityFieldsOf,
+  communitySetsEdit,
+  communitySetsWith,
   communitySetWith,
   listedPubkeys,
   memberSetWith,
@@ -216,4 +218,93 @@ Deno.test("listedPubkeys takes valid p tags once", () => {
     [A, B],
   );
   assertEquals(listedPubkeys(undefined), []);
+});
+
+Deno.test("communitySetsEdit names only what the form changed", () => {
+  const before = {
+    name: "Garden",
+    description: "Old",
+    image: "",
+    moderators: [A, B],
+  };
+  assertEquals(communitySetsEdit(before, before), {
+    fields: {},
+    addModerators: [],
+    removeModerators: [],
+  });
+  assertEquals(
+    communitySetsEdit(before, {
+      ...before,
+      description: "New",
+      moderators: [B, C],
+    }),
+    {
+      fields: { description: "New" },
+      addModerators: [C],
+      removeModerators: [A],
+    },
+  );
+});
+
+Deno.test("communitySetsWith keeps what changed elsewhere meanwhile", () => {
+  // Loaded with moderators [A] and name "Garden"; meanwhile B was added as a
+  // moderator and the description was set elsewhere.
+  const current = {
+    community: set([
+      ["d", "garden"],
+      ["title", "Garden"],
+      ["description", "Set elsewhere"],
+      ["p", A],
+    ]),
+    moderators: set([["d", "garden-moderators"], ["p", A], ["p", B]]),
+  };
+  // Only the name was edited: the moderator set is not republished.
+  const renamed = communitySetsWith(
+    current,
+    "garden",
+    {
+      fields: { name: "Rose garden" },
+      addModerators: [],
+      removeModerators: [],
+    },
+    OWNER,
+    NOW,
+  );
+  assertEquals(renamed.map((t) => t.tags), [[
+    ["d", "garden"],
+    ["title", "Rose garden"],
+    ["description", "Set elsewhere"],
+    ["p", A],
+  ]]);
+  // C added and A removed in the form: B stays.
+  const moderated = communitySetsWith(
+    current,
+    "garden",
+    {
+      fields: {},
+      addModerators: [C],
+      removeModerators: [A],
+    },
+    OWNER,
+    NOW,
+  );
+  assertEquals(moderated.map((t) => t.tags), [[
+    ["d", "garden-moderators"],
+    ["p", B],
+    ["p", C],
+  ]]);
+  assertEquals(
+    communitySetsWith(
+      current,
+      "garden",
+      {
+        fields: { name: "Garden" },
+        addModerators: [B],
+        removeModerators: [],
+      },
+      OWNER,
+      NOW,
+    ),
+    [],
+  );
 });

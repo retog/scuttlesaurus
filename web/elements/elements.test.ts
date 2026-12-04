@@ -10,6 +10,8 @@ import { invalidateNode } from "./core/node.ts";
 import { setProfileReader } from "./core/viewer.ts";
 import { toNpub } from "../src/lib/nostr.ts";
 import { loginWithExtension, logout } from "../src/lib/session.ts";
+import { startFakeRelay } from "./testing/fake_relay.ts";
+import { publishEvent } from "./moderation/member_set.ts";
 import "./main.ts";
 
 const NODE = "https://n.example";
@@ -331,6 +333,111 @@ Deno.test("ss-feed: templates get the counts", async () => {
       "/post.html?id=note1",
     ),
   );
+});
+
+Deno.test({
+  name:
+    "ss-feed live: an edited article is replaced, a deleted note removed, later pages kept",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  fn: async () => {
+    // linkedom's Event class on globalThis breaks Deno's WebSocket events:
+    // Deno gets its own back for this test.
+    const domEvent = globalThis.Event;
+    globalThis.Event = Object.getPrototypeOf(MessageEvent);
+    const relay = startFakeRelay();
+    const now = Math.floor(Date.now() / 1000);
+    const article = (id: string, at: number) => ({
+      id,
+      kind: 30023,
+      at,
+      tags: [["d", "post"], ["title", `Post ${id[0]}`]],
+    });
+    const note = (id: string, at: number) => ({ id, kind: 1, at, tags: [] });
+    const [X, Y, N, O, P] = ["4", "5", "6", "7", "8"].map((c) => c.repeat(64));
+    const all = [
+      article(X, now - 100),
+      article(Y, now - 1),
+      note(N, now - 200),
+      note(O, now - 300),
+      note(P, now - 400),
+    ];
+    // What the graph shows: first the old version X and the note N.
+    let listed = [X, N, O, P];
+    reset((query) => {
+      if (query.includes("SELECT ?e ?at WHERE")) {
+        const before = /\?at < (\d+)/.exec(query)?.[1];
+        const limit = Number(/LIMIT (\d+)/.exec(query)![1]);
+        const rows = all.filter((e) => listed.includes(e.id))
+          .filter((e) => !before || e.at < Number(before))
+          .toSorted((a, b) => b.at - a.at)
+          .slice(0, limit);
+        return select(
+          ["e", "at"],
+          rows.map((e) => ({ e: iri(eventIri(e.id)), at: lit(e.at) })),
+        );
+      }
+      if (query.includes("SELECT ?e ?author ?kind ?at ?content ?tags")) {
+        return select(
+          ["e", "author", "kind", "at", "content", "tags"],
+          all.filter((e) => query.includes(eventIri(e.id))).map((e) => ({
+            e: iri(eventIri(e.id)),
+            author: iri(pubkeyIri(OWNER)),
+            kind: lit(e.kind),
+            at: lit(e.at),
+            content: lit(`text ${e.id[0]}`),
+            tags: lit(JSON.stringify(e.tags)),
+          })),
+        );
+      }
+      return select([], []);
+    }, {
+      owner: OWNER,
+      relayUrl: relay.url,
+      publicSparql: true,
+      site: true,
+    });
+    const feed = mount(
+      `<ss-feed node="${NODE}" kinds="1 30023" limit="2" live><button data-ss-part="more">More</button></ss-feed>`,
+    );
+    const shown = () =>
+      Array.from(feed.querySelectorAll("[data-ss-id]")).map((a) =>
+        a.getAttribute("data-ss-id")
+      );
+    try {
+      await settled(feed, "ready", "error");
+      feed.querySelector<HTMLElement>("[data-ss-part=more]")!.click();
+      await new Promise((r) => setTimeout(r, 50));
+      assertEquals(shown(), [X, N, O, P]);
+      for (let i = 0; i < 100 && relay.requests.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert(relay.requests.length > 0, "the feed subscribes");
+      assert(relay.requests[0][0].kinds?.includes(5), "deletions too");
+
+      // The article is edited (Y replaces X) and the note N deleted.
+      listed = [Y, O, P];
+      const answer = await publishEvent(relay.url, {
+        id: Y,
+        pubkey: OWNER,
+        kind: 30023,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [["d", "post"]],
+        content: "",
+        sig: "0".repeat(128),
+      });
+      assert(answer.ok);
+      for (let i = 0; i < 150 && shown()[0] !== Y; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      // P, beyond the first page, stays.
+      assertEquals(shown(), [Y, O, P]);
+    } finally {
+      feed.remove();
+      await relay.close();
+      globalThis.Event = domEvent;
+    }
+  },
 });
 
 Deno.test("ss-login: default parts, anonymous state", async () => {
