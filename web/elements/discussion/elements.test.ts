@@ -734,6 +734,47 @@ test("ss-comments: remove only on items the node's relay delivered", async () =>
   }
 });
 
+test("ss-comments: no moderator controls for another node than the page's", async () => {
+  await reset();
+  const pageRelay = relay();
+  const otherRelay = relay();
+  const httpOf = (r: FakeRelay) =>
+    r.url.replace("ws://", "http://").replace(/\/$/, "");
+  const pageNode = httpOf(pageRelay);
+  const otherNode = httpOf(otherRelay);
+  const meta = document.createElement("meta");
+  meta.setAttribute("name", "ss-node");
+  meta.setAttribute("content", pageNode);
+  document.head.append(meta);
+  try {
+    // A moderator of the page's node, nobody on the other node.
+    http.set(`${pageNode}/api/community/role/${VIEWER}`, {
+      role: "moderator",
+    });
+    invalidateNode();
+    await loginWithExtension();
+    await refreshViewer();
+    const onOther = comment(alice, "on the other node");
+    otherRelay.events.push(onOther);
+    const comments = mount(
+      `<ss-comments root="${URL_ROOT}" node="${otherNode}" relays="${otherRelay.url}" viewer-relays="off"></ss-comments>`,
+    );
+    await settled(comments, "ready");
+    const actionsOf = (id: string) =>
+      Array.from(
+        comments.querySelectorAll(
+          `article[data-ss-id="${id}"] [data-ss-action]`,
+        ),
+      ).map((c) => c.getAttribute("data-ss-action"));
+    assertEquals(actionsOf(onOther.id), ["reply"]);
+  } finally {
+    meta.remove();
+    invalidateNode();
+    await reset();
+    await refreshViewer();
+  }
+});
+
 test("ss-relays: no connection to relays beyond the effective viewer relays", async () => {
   await reset();
   const home = relay();
@@ -804,6 +845,86 @@ test("ss-comments live: new comments and deletions as they arrive", async () => 
   socket.send(JSON.stringify(["EVENT", deletion]));
   await wait(300);
   assertEquals(ids(), [first.id]);
+  socket.close();
+  await reset();
+});
+
+test("ss-comments live: comments published while the first page loads", async () => {
+  await reset();
+  const fast = relay();
+  // The first page (and only comment requests) of this relay takes 1.3 s,
+  // so the second of the load's end differs from that of its start.
+  const slow = relay({
+    eoseDelay: (filters) =>
+      filters.some((f) => f.kinds?.includes(1111)) ? 1300 : 0,
+  });
+  const first = comment(alice, "first");
+  slow.events.push(first);
+  const element = mount(
+    `<ss-comments root="${URL_ROOT}" relays="${fast.url} ${slow.url}" live></ss-comments>`,
+  );
+  await wait(200);
+  // Another client publishes to the fast relay while the page still loads.
+  const during = finalizeEvent({
+    kind: 1111,
+    created_at: Math.floor(Date.now() / 1000),
+    content: "during",
+    tags: commentTags(ROOT, ""),
+  }, bob);
+  const socket = new WebSocket(fast.url);
+  await new Promise((r) => socket.onopen = r);
+  socket.send(JSON.stringify(["EVENT", during]));
+  await settled(element, "ready");
+  await wait(300);
+  const ids = Array.from(element.querySelectorAll("article.ss-comment")).map((
+    a,
+  ) => a.getAttribute("data-ss-id"));
+  assertEquals(ids.sort(), [first.id, during.id].sort());
+  socket.close();
+  await reset();
+});
+
+test("ss-comments live: a missing parent and a missing profile are asked once", async () => {
+  await reset();
+  const home = relay();
+  const element = mount(
+    `<ss-comments root="${URL_ROOT}" relays="${home.url}" live></ss-comments>`,
+  );
+  await settled(element, "empty");
+  await wait(100);
+  // Replies to a parent no relay has, by an author without a profile.
+  const gone = { id: "f".repeat(64), pubkey: getPublicKey(alice) };
+  const socket = new WebSocket(home.url);
+  await new Promise((r) => socket.onopen = r);
+  for (let i = 0; i < 3; i++) {
+    socket.send(JSON.stringify([
+      "EVENT",
+      finalizeEvent({
+        kind: 1111,
+        created_at: Math.floor(Date.now() / 1000) + i,
+        content: `reply ${i}`,
+        tags: commentTags(ROOT, "", gone),
+      }, bob),
+    ]));
+    await wait(200);
+  }
+  assertEquals(element.querySelectorAll("article.ss-comment").length, 3);
+  const asked = (match: (f: Record<string, unknown>) => boolean) =>
+    home.requests.filter((filters) =>
+      filters.some((f) => match(f as Record<string, unknown>))
+    ).length;
+  const bobKey = getPublicKey(bob);
+  assertEquals(
+    asked((f) => (f.ids as string[] | undefined)?.includes(gone.id) ?? false),
+    1,
+  );
+  assertEquals(
+    asked((f) =>
+      (f.kinds as number[] | undefined)?.includes(0) === true &&
+      ((f.authors as string[] | undefined)?.includes(bobKey) ?? false)
+    ),
+    1,
+  );
   socket.close();
   await reset();
 });

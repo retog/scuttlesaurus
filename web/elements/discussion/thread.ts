@@ -205,17 +205,21 @@ export class RelayCursors {
 
   /**
    * Record what `relay` delivered for one page. Without `eose` the relay
-   * failed for that page: it is not exhausted and keeps its cursor. With
-   * `eose`, fewer than `limit` events mean it is exhausted.
+   * failed for that page: it is not exhausted, and its cursor only moves
+   * down to what it delivered. A moved cursor is asked again including its
+   * own timestamp (the partial page may have left events there), so the
+   * single-timestamp flag of an earlier page no longer applies. With `eose`,
+   * fewer than `limit` events mean it is exhausted.
    */
   record(relay: string, createdAts: readonly number[], eose: boolean): void {
     const state = this.get(relay);
     if (!eose) {
       if (createdAts.length > 0) {
         const low = Math.min(...createdAts);
-        state.cursor = state.cursor === undefined
-          ? low
-          : Math.min(state.cursor, low);
+        if (state.cursor === undefined || low < state.cursor) {
+          state.cursor = low;
+          state.singleTimestamp = false;
+        }
       }
       return;
     }

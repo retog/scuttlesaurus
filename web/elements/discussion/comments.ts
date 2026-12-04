@@ -14,8 +14,9 @@
  * (per-relay cursors, `thread.ts`), then missing parents (`{"ids":[…]}`,
  * batches of 100, at most 3 rounds), then deletions of the new items
  * (`{"kinds":[5],"#e":[…]}`, batches of 100), then the authors' profiles.
- * The viewer's own mute list (kind 10000) hides items. With `live`, new
- * comments and deletions (of the newest 500 items) are followed.
+ * A parent id or an author is asked for once per load, also for new live
+ * comments. The viewer's own mute list (kind 10000) hides items. With
+ * `live`, new comments and deletions (of the newest 500 items) are followed.
  *
  * Items are event items (2.6) with `source`, `relays`, `parent`, `depth`,
  * `orphan`, `reply-count` and, for the viewer's own comments, `status`.
@@ -25,7 +26,7 @@
  * `ss-reply` on `document` with `{ event }`; `dismiss` removes the viewer's
  * own outbox entry. `remove` and `admit` are moderator actions (2.16): the
  * elements carrying them are removed from the item for everybody but
- * moderators (and `remove` from external items and from items the node's
+ * moderators of the element's node (and `remove` from external items and from items the node's
  * relay did not deliver, `admit` from home items); what they do is registered with {@link registerCommentAction} by the
  * moderation elements.
  *
@@ -46,7 +47,8 @@ import {
 } from "../core/fields.ts";
 import { sanitizeHtml } from "../core/sanitize.ts";
 import { nodeStatus, relayOf } from "../core/node.ts";
-import { getViewer, type Viewer } from "../core/viewer.ts";
+import { getViewer } from "../core/viewer.ts";
+import { viewerModerates } from "../moderation/actions.ts";
 import {
   askNodeStatus,
   entriesFor,
@@ -126,30 +128,26 @@ export function registerCommentAction(
   };
 }
 
-/** Whether `viewer` may see moderator actions. */
-export function isModerator(viewer: Pick<Viewer, "role">): boolean {
-  return viewer.role === "moderator" || viewer.role === "owner";
-}
-
 /**
  * Whether a control with `data-ss-action="<action>"` stays in an item
  * (2.16): `remove` only on `home` items that the relay of the element's node
  * delivered (`nodeRelay`; only the node can remove what it stores) and
- * `admit` only on `external` items, both for moderators only; `dismiss` only
+ * `admit` only on `external` items, both only when the viewer moderates the
+ * element's node (`moderator`, see {@link viewerModerates}); `dismiss` only
  * on the viewer's outbox entries.
  */
 export function actionAllowed(
   action: string,
   item: Item,
-  viewer: Pick<Viewer, "role">,
+  moderator: boolean,
   inOutbox: boolean,
   nodeRelay = false,
 ): boolean {
   switch (action) {
     case "remove":
-      return isModerator(viewer) && item.source === "home" && nodeRelay;
+      return moderator && item.source === "home" && nodeRelay;
     case "admit":
-      return isModerator(viewer) && item.source === "external";
+      return moderator && item.source === "external";
     case "dismiss":
       return inOutbox;
     default:
@@ -249,6 +247,9 @@ export class SsComments extends SsElement {
   #home = new Set<string>();
   #nodeRelay?: string;
   #profiles = new Map<string, ProfileFields>();
+  /** Parent ids and authors already asked for in this load: asked once. */
+  #askedParents = new Set<string>();
+  #askedProfiles = new Set<string>();
   #muted = new Set<string>();
   #outbox = new Map<string, OutboxEntry>();
   #context: ItemContext = {};
@@ -332,8 +333,13 @@ export class SsComments extends SsElement {
     this.#thread = new Thread(root);
     this.#cursors = new RelayCursors(limit);
     this.#profiles = new Map();
+    this.#askedParents = new Set();
+    this.#askedProfiles = new Set();
     this.#outbox = new Map();
     const viewer = getViewer().pubkey;
+    // `live` follows from before the first page is asked: what is published
+    // while it loads is not missed (the thread merges the overlap by id).
+    const since = now();
     const [context, mute] = await Promise.all([
       this.itemContext(),
       viewer ? readNewest(10000, viewer, read) : Promise.resolve(undefined),
@@ -362,7 +368,7 @@ export class SsComments extends SsElement {
       doc.removeEventListener("ss-relay", onRelay);
       clearTimeout(this.#renderTimer);
     });
-    if (this.flag("live")) this.#subscribe(isCurrent);
+    if (this.flag("live")) this.#subscribe(isCurrent, since);
   }
 
   /** The relay of the element's node (2.4), normalized, if it has a node. */
@@ -415,18 +421,7 @@ export class SsComments extends SsElement {
       }
     }));
     if (!isCurrent()) return;
-    // Parents.
-    const asked = new Set<string>();
-    for (let round = 0; round < PARENT_ROUNDS; round++) {
-      const missing = thread.missingParents().filter((id) => !asked.has(id));
-      if (missing.length === 0) break;
-      for (const id of missing) asked.add(id);
-      for (const batch of batches(missing, 100)) {
-        const answers = await fetchEach(read, [{ ids: batch }]);
-        this.#addAll(answers);
-      }
-      if (!isCurrent()) return;
-    }
+    if (!await this.#loadParents(isCurrent)) return;
     // Deletions of the new items.
     const fresh = thread.entries().map((e) => e.event.id)
       .filter((id) => !before.has(id));
@@ -440,6 +435,26 @@ export class SsComments extends SsElement {
     await this.#loadProfiles();
   }
 
+  /**
+   * Missing parents, at most {@link PARENT_ROUNDS} rounds; an id is asked
+   * once per load (a parent no relay had is not asked again for every new
+   * reply). Returns whether the load is still current.
+   */
+  async #loadParents(isCurrent: () => boolean): Promise<boolean> {
+    const thread = this.#thread!;
+    const asked = this.#askedParents;
+    for (let round = 0; round < PARENT_ROUNDS; round++) {
+      const missing = thread.missingParents().filter((id) => !asked.has(id));
+      if (missing.length === 0) break;
+      for (const id of missing) asked.add(id);
+      for (const batch of batches(missing, 100)) {
+        this.#addAll(await fetchEach(this.#read, [{ ids: batch }]));
+      }
+      if (!isCurrent()) return false;
+    }
+    return true;
+  }
+
   #addAll(answers: Map<string, { events: Event[] }>): boolean {
     let added = false;
     for (const [url, answer] of answers) {
@@ -451,11 +466,13 @@ export class SsComments extends SsElement {
   }
 
   async #loadProfiles(): Promise<void> {
+    const asked = this.#askedProfiles;
     const authors = new Set(
       this.#thread!.entries().map((e) => e.event.pubkey)
-        .filter((pubkey) => !this.#profiles.has(pubkey)),
+        .filter((pubkey) => !this.#profiles.has(pubkey) && !asked.has(pubkey)),
     );
     if (authors.size === 0) return;
+    for (const pubkey of authors) asked.add(pubkey);
     const viewerRead = this.getAttribute("viewer-relays") === "off"
       ? []
       : this.#relays!.viewer.read;
@@ -638,7 +655,9 @@ export class SsComments extends SsElement {
 
   /** Remove the controls of actions this viewer may not use (2.16). */
   #pruneActions(): void {
-    const viewer = getViewer();
+    // The role is the one on the page's node: it says nothing about another
+    // node named by this element's `node` attribute.
+    const moderator = viewerModerates(this.node);
     for (const node of this.renderer.insertedNodes()) {
       const item = this.#itemOf.get(node);
       if (!item || node.nodeType !== 1) continue;
@@ -651,7 +670,7 @@ export class SsComments extends SsElement {
         const action = control.getAttribute("data-ss-action") ?? "";
         const inOutbox = this.#outbox.has(item.id ?? "");
         const nodeRelay = this.#nodeDelivered(item.id);
-        if (!actionAllowed(action, item, viewer, inOutbox, nodeRelay)) {
+        if (!actionAllowed(action, item, moderator, inOutbox, nodeRelay)) {
           control.remove();
         }
       }
@@ -715,8 +734,8 @@ export class SsComments extends SsElement {
   }
 
   /** `live`: new comments from every read relay (2.13). */
-  #subscribe(isCurrent: () => boolean): void {
-    const filter = { ...rootFilter(this.#root!), since: now() };
+  #subscribe(isCurrent: () => boolean, since: number): void {
+    const filter = { ...rootFilter(this.#root!), since };
     for (const url of this.#read) {
       const close = poolRelay(url).subscribe([filter], {
         onEvent: (event) => {
@@ -733,13 +752,9 @@ export class SsComments extends SsElement {
     this.onCleanup(() => this.#liveDeletions?.());
   }
 
+  /** After a new live comment: its missing parents and profiles, each asked once. */
   async #completeLive(isCurrent: () => boolean): Promise<void> {
-    const missing = this.#thread!.missingParents();
-    if (missing.length > 0) {
-      for (const batch of batches(missing, 100)) {
-        this.#addAll(await fetchEach(this.#read, [{ ids: batch }]));
-      }
-    }
+    if (!await this.#loadParents(isCurrent)) return;
     await this.#loadProfiles();
     if (isCurrent()) this.#scheduleRender();
   }
