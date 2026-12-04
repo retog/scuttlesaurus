@@ -61,6 +61,11 @@ Deno.test("decodePunycode: what is not valid Punycode is refused", () => {
   assertEquals(decodePunycode("99999999999"), undefined);
   assertEquals(decodePunycode("zzzzzzzzzzz"), undefined);
   assertEquals(decodePunycode("99999a"), undefined);
+  // A leading delimiter, with no basic code point before it, is a digit
+  // like any other character and not a valid one (RFC 3492, 6.2).
+  assertEquals(decodePunycode("-"), undefined);
+  assertEquals(decodePunycode("-bpovf"), undefined);
+  assertEquals(decodePunycode("-kva"), undefined);
   // Nothing to decode.
   assertEquals(decodePunycode(""), "");
 });

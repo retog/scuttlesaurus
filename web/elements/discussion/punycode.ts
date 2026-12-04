@@ -45,8 +45,10 @@ function digitOf(code: number): number | undefined {
  */
 export function decodePunycode(input: string): string | undefined {
   const output: number[] = [];
+  // The basic code points are those before the last delimiter; with none
+  // before it, a delimiter is not one but a (bad) digit (RFC 3492, 6.2).
   const end = input.lastIndexOf("-");
-  const basicEnd = end < 0 ? 0 : end;
+  const basicEnd = end > 0 ? end : 0;
   for (let j = 0; j < basicEnd; j++) {
     const code = input.charCodeAt(j);
     if (code >= 0x80) return undefined;
@@ -55,7 +57,7 @@ export function decodePunycode(input: string): string | undefined {
   let n = INITIAL_N;
   let i = 0;
   let bias = INITIAL_BIAS;
-  let pos = end < 0 ? 0 : end + 1;
+  let pos = end > 0 ? end + 1 : 0;
   while (pos < input.length) {
     const oldi = i;
     let w = 1;
