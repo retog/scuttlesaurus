@@ -223,20 +223,27 @@ export function metaHomeRelays(
 
 /**
  * The home relays of `element` (2.12): its `relays` attribute, else
- * `<meta name="ss-relays">`, else on-site the node's relay, else none.
+ * `<meta name="ss-relays">`, else on-site the node's relay, else none. As
+ * for viewer relays, only `wss:` URLs are used, and `ws:` when the page
+ * (`protocol`) is not served over HTTPS: a browser refuses the others.
  */
-export async function homeRelaysOf(element: Element): Promise<string[]> {
+export async function homeRelaysOf(
+  element: Element,
+  protocol: string | undefined = pageProtocol(),
+): Promise<string[]> {
+  const allowed = (list: string[]) =>
+    list.filter((url) => allowedScheme(url, protocol));
   if (element.hasAttribute("relays")) {
-    const listed = parseRelayList(element.getAttribute("relays"));
+    const listed = allowed(parseRelayList(element.getAttribute("relays")));
     if (listed.length > 0) return listed;
   }
-  const meta = metaHomeRelays(element.ownerDocument);
+  const meta = allowed(metaHomeRelays(element.ownerDocument));
   if (meta.length > 0) return meta;
   const node = nodeOf(element);
   if (!ON_SITE || !node) return [];
   const status = await nodeStatus(node).catch(() => undefined);
   const url = normalizeRelayUrl(relayOf(node, status));
-  return url ? [url] : [];
+  return url ? allowed([url]) : [];
 }
 
 /** Protocol of the page (`https:`, `http:`, …), if known. */

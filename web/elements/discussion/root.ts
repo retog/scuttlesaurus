@@ -18,7 +18,7 @@ import type { Event } from "@nostr/tools/core";
 import type { Filter } from "@nostr/tools/filter";
 import { decodeNip19, isHex64 } from "../../src/lib/nostr.ts";
 import { nodeStatus, relayOf } from "../core/node.ts";
-import { normalizeRelayUrl } from "./relays.ts";
+import { allowedScheme, normalizeRelayUrl, pageProtocol } from "./relays.ts";
 
 /** The root of a discussion, with what its tags need. */
 export type Root =
@@ -46,58 +46,80 @@ export type RootRequest =
   }
   | { type: "address"; kind: number; pubkey: string; identifier: string };
 
+/** The parts of an absolute URL with an authority (RFC 3986, appendix B). */
+const URL_PARTS =
+  /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/i;
+
+/** The default port of each scheme a page root may have. */
+const DEFAULT_PORTS: Record<string, string> = { http: "80", https: "443" };
+
 /**
  * A page URL normalized as 2.9 says: scheme and host in lower case, a
  * default port removed, the fragment removed, an empty path written as `/`.
- * The path, its case, a trailing slash and the query are kept. `undefined`
- * for anything that is not an absolute `http:` or `https:` URL.
+ * Nothing else is changed: the path (dot segments, percent-encoding, case, a
+ * trailing slash) and the query are kept as written. `undefined` for
+ * anything that is not an absolute `http:` or `https:` URL with a host and
+ * without user information.
  */
 export function normalizePageUrl(value: string): string | undefined {
-  let url: URL;
+  const parts = URL_PARTS.exec(value.trim());
+  if (!parts) return undefined;
+  const [, rawScheme, authority, path, query = ""] = parts;
+  const scheme = rawScheme.toLowerCase();
+  const defaultPort = DEFAULT_PORTS[scheme];
+  if (!defaultPort || authority.includes("@")) return undefined;
+  const hostPort = /^(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(authority);
+  if (!hostPort) return undefined;
+  const host = hostPort[1].toLowerCase();
+  let port = hostPort[2] ?? "";
+  if (port !== "" && Number(port) === Number(defaultPort)) port = "";
+  if (!host) return undefined;
   try {
-    url = new URL(value.trim());
+    // Only to check that the host is one (the URL parser would also
+    // rewrite the path, which 2.9 does not allow).
+    new URL(`${scheme}://${host}/`);
   } catch {
     return undefined;
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-  if (url.username || url.password) return undefined;
-  // The URL parser lower-cases scheme and host, drops default ports and
-  // writes an empty path as "/"; only the fragment is left to remove.
-  url.hash = "";
-  return url.href.replace(/#$/, "");
+  return `${scheme}://${host}${port ? `:${port}` : ""}${path || "/"}${query}`;
+}
+
+/** Whether `value` is an absolute URL (it has a scheme). */
+function isAbsolute(value: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:/i.test(value);
 }
 
 /**
  * The URL of a page root (2.9): `attribute` if it is a URL, else the
- * canonical link (resolved against the page), else the page's location
- * without its query string; then normalized.
+ * canonical link (a relative one resolved against `base`, the document's
+ * base URL), else the page's location without its query string; then
+ * normalized.
  */
 export function pageRootUrl(
   attribute: string | null | undefined,
   canonicalHref: string | null | undefined,
   location: string,
+  base?: string | null,
 ): string | undefined {
   if (attribute) {
     const direct = normalizePageUrl(attribute);
     if (direct) return direct;
   }
-  if (canonicalHref) {
+  const canonical = canonicalHref?.trim();
+  if (canonical) {
     try {
       const resolved = normalizePageUrl(
-        new URL(canonicalHref.trim(), location).href,
+        isAbsolute(canonical)
+          ? canonical
+          : new URL(canonical, base || location).href,
       );
       if (resolved) return resolved;
     } catch {
       // fall through to the location
     }
   }
-  try {
-    const url = new URL(location);
-    url.search = "";
-    return normalizePageUrl(url.href);
-  } catch {
-    return undefined;
-  }
+  const withoutQuery = location.trim().replace(/[?#].*$/s, "");
+  return normalizePageUrl(withoutQuery);
 }
 
 /** What `root` names (2.13); `undefined` when it names nothing usable. */
@@ -144,8 +166,15 @@ export interface RootContext {
   location: string;
   /** `href` of `<link rel="canonical">`, if any. */
   canonical?: string | null;
+  /** The document's base URL (`document.baseURI`); default `location`. */
+  base?: string | null;
   /** The home relays of the element. */
   home: readonly string[];
+  /**
+   * The page's protocol (`https:`, …), for the schemes a relay may have
+   * (2.12); default the location's.
+   */
+  protocol?: string;
   /** Finds an event by id on `relays` (verified). */
   findEvent: (
     id: string,
@@ -171,7 +200,12 @@ export async function resolveRoot(
   switch (request.type) {
     case "page": {
       const url = request.url ??
-        pageRootUrl(null, context.canonical, context.location);
+        pageRootUrl(
+          null,
+          context.canonical,
+          context.location,
+          context.base,
+        );
       if (!url) throw new RootError("This page has no URL to discuss");
       return { type: "page", url };
     }
@@ -214,14 +248,18 @@ export async function resolveRoot(
       const add = (list: string[], url: string | undefined) => {
         if (url && !list.includes(url)) list.push(url);
       };
-      for (const url of context.home) add(chosen, url);
+      // Only schemes the page may use (2.12), as for every other relay.
+      const protocol = context.protocol ?? pageProtocol();
+      const usable = (url: string | undefined) =>
+        url && allowedScheme(url, protocol) ? url : undefined;
+      for (const url of context.home) add(chosen, usable(url));
       if (context.node) {
         const status = await nodeStatus(context.node).catch(() => undefined);
-        add(chosen, normalizeRelayUrl(relayOf(context.node, status)));
+        add(chosen, usable(normalizeRelayUrl(relayOf(context.node, status))));
       }
       const hints: string[] = [];
       for (const hint of request.relays) {
-        const url = normalizeRelayUrl(hint);
+        const url = usable(normalizeRelayUrl(hint));
         if (url && !chosen.includes(url)) add(hints, url);
       }
       if (chosen.length === 0 && hints.length === 0) {

@@ -52,13 +52,21 @@ function isEventShape(value: unknown): value is Event {
     );
 }
 
+/** The largest `created_at` a `Date` can represent (8.64e15 ms). */
+const MAX_CREATED_AT = 8.64e12;
+
 /**
- * `value` as a verified event, or `undefined`: wrong shape, larger than
+ * `value` as a verified event, or `undefined`: wrong shape, a `created_at`
+ * that is not a whole number of seconds a `Date` can represent, larger than
  * 64 KiB serialized, an id that is not the hash of the event, or a signature
  * that does not verify.
  */
 export function checkEvent(value: unknown): Event | undefined {
   if (!isEventShape(value)) return undefined;
+  if (
+    !Number.isSafeInteger(value.created_at) || value.created_at < 0 ||
+    value.created_at > MAX_CREATED_AT
+  ) return undefined;
   const event: Event = {
     id: value.id,
     pubkey: value.pubkey,
@@ -286,6 +294,10 @@ export class PoolRelay {
     return new Promise((resolve) => {
       const events = new Map<string, Event>();
       let done = false;
+      // Replaced once `subscribe` returns: it may report a failure before
+      // that (a socket that cannot even be constructed), and is then ended
+      // below.
+      let close = () => {};
       const finish = (eose: boolean) => {
         if (done) return;
         done = true;
@@ -294,12 +306,13 @@ export class PoolRelay {
         resolve({ events: [...events.values()], eose });
       };
       const timer = setTimeout(() => finish(false), timeoutMs);
-      const close = this.subscribe(filters, {
+      close = this.subscribe(filters, {
         onEvent: (event) => events.set(event.id, event),
         onEose: () => finish(true),
         onClosed: () => finish(false),
         onFailure: () => finish(false),
       });
+      if (done) close();
     });
   }
 

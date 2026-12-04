@@ -1,6 +1,10 @@
 /// <reference lib="deno.ns" />
 import { assertEquals } from "@std/assert";
-import type { Event } from "@nostr/tools/core";
+import {
+  finalizeEvent,
+  generateSecretKey,
+  getPublicKey,
+} from "@nostr/tools/pure";
 import { installMemoryStorage } from "../testing/dom.ts";
 import {
   entriesFor,
@@ -16,15 +20,25 @@ import {
   setEntryStatus,
 } from "./outbox.ts";
 
-const A = "a".repeat(64);
+const NOW = Date.now();
+const SECRET = generateSecretKey();
+const A = getPublicKey(SECRET);
+
+/** A signed event of A, the same id for the same `i`. */
+function signed(i: number) {
+  return finalizeEvent(
+    { kind: 1111, created_at: 1_700_000_000 + i, tags: [], content: "" },
+    SECRET,
+  );
+}
 
 function entry(i: number, extra: Partial<OutboxEntry> = {}): OutboxEntry {
   return {
-    event: { id: i.toString(16).padStart(64, "0"), pubkey: A } as Event,
+    event: signed(i),
     root: "I:https://h.example/",
     outcomes: [],
     status: "pending",
-    savedAt: Date.now() - i,
+    savedAt: NOW - i,
     nodes: [],
     ...extra,
   };
@@ -100,4 +114,20 @@ Deno.test("outbox: reconciling an entry when the page is loaded", async () => {
   );
   assertEquals(asked, []);
   assertEquals(nodeApiOf("ws://127.0.0.1:8080/"), "http://127.0.0.1:8080");
+});
+
+Deno.test("outbox: entries whose event fails the id or signature check are dropped", () => {
+  installMemoryStorage();
+  const good = entry(1);
+  const forgedId = entry(2);
+  forgedId.event = { ...forgedId.event, content: "changed" };
+  const forgedSig = entry(3);
+  forgedSig.event = { ...forgedSig.event, sig: signed(4).sig };
+  const noEvent = { ...entry(5), event: { id: "f".repeat(64) } };
+  localStorage.setItem(
+    "ss-outbox",
+    JSON.stringify([good, forgedId, forgedSig, noEvent]),
+  );
+  assertEquals(loadOutbox().map((e) => e.event.id), [good.event.id]);
+  assertEquals(entriesFor(good.root!, A).length, 1);
 });

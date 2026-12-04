@@ -53,6 +53,56 @@ Deno.test("page URL: attribute, else canonical (resolved), else location without
   assertEquals(pageRootUrl("page", null, location), "https://h.example/beans/");
 });
 
+Deno.test("page URL: path and query are kept as written (2.9: nothing else is changed)", () => {
+  // Dot segments, percent-encoding and characters the URL parser would
+  // encode stay as they are.
+  assertEquals(
+    normalizePageUrl("HTTPS://H.Example:443/a/./b/../c%7e/ä x?q=ä x#f"),
+    "https://h.example/a/./b/../c%7e/ä x?q=ä x",
+  );
+  assertEquals(
+    normalizePageUrl("http://h.example:80?x=1"),
+    "http://h.example/?x=1",
+  );
+  assertEquals(normalizePageUrl("http://h.example:/a"), "http://h.example/a");
+  assertEquals(
+    normalizePageUrl("https://h.example:80/"),
+    "https://h.example:80/",
+  );
+  assertEquals(normalizePageUrl("https://[::1]:443/A"), "https://[::1]/A");
+  assertEquals(normalizePageUrl("https://user@h.example/"), undefined);
+  assertEquals(normalizePageUrl("https:///a"), undefined);
+  assertEquals(normalizePageUrl("https://h ex/"), undefined);
+  assertEquals(normalizePageUrl("https://h.example:x/"), undefined);
+  // The location loses its query, and nothing else.
+  assertEquals(
+    pageRootUrl(null, null, "https://h.example/a/../b%7e/?utm=x#c"),
+    "https://h.example/a/../b%7e/",
+  );
+  // An absolute canonical link is taken as written.
+  assertEquals(
+    pageRootUrl(null, "https://h.example/x/./y", "https://h.example/"),
+    "https://h.example/x/./y",
+  );
+});
+
+Deno.test("page URL: a relative canonical link is resolved against the document base", () => {
+  assertEquals(
+    pageRootUrl(
+      null,
+      "garden/",
+      "https://h.example/beans/page?x=1",
+      "https://cdn.example/site/",
+    ),
+    "https://cdn.example/site/garden/",
+  );
+  // Without a base, the location is the base.
+  assertEquals(
+    pageRootUrl(null, "garden/", "https://h.example/beans/page?x=1"),
+    "https://h.example/beans/garden/",
+  );
+});
+
 Deno.test("root attribute: page, URL, community, note, nevent, naddr", () => {
   assertEquals(parseRootAttribute(null), { type: "page" });
   assertEquals(parseRootAttribute("page"), { type: "page" });
@@ -146,6 +196,53 @@ Deno.test("resolveRoot: event roots learn kind and author from nevent, hints or 
   assertEquals(second, [["wss://home.example/"], ["wss://hint.example/"]]);
   await assertRejects(() => resolveRoot(toNote(ID), noLookup), RootError);
   await assertRejects(() => resolveRoot("community", noLookup), RootError);
+});
+
+Deno.test("resolveRoot: relays with a scheme the page cannot use are not asked", async () => {
+  const asked: string[][] = [];
+  const findEvent = (_id: string, relays: readonly string[]) => {
+    asked.push([...relays]);
+    return Promise.resolve(undefined);
+  };
+  // On an HTTPS page, `ws:` home relays and hints are left out.
+  await assertRejects(
+    () =>
+      resolveRoot(
+        toNevent(ID, { relays: ["ws://hint.example", "wss://hint.example"] }),
+        {
+          ...noLookup,
+          protocol: "https:",
+          home: ["ws://home.example/", "wss://home.example/"],
+          findEvent,
+        },
+      ),
+    RootError,
+  );
+  assertEquals(asked, [["wss://home.example/"], ["wss://hint.example/"]]);
+  // Only a `ws:` hint on an HTTPS page: nothing to ask.
+  asked.length = 0;
+  await assertRejects(
+    () =>
+      resolveRoot(toNevent(ID, { relays: ["ws://hint.example"] }), {
+        ...noLookup,
+        protocol: "https:",
+        findEvent,
+      }),
+    RootError,
+    "needs a relay hint",
+  );
+  assertEquals(asked, []);
+  // On an HTTP page `ws:` is fine.
+  await assertRejects(
+    () =>
+      resolveRoot(toNevent(ID, { relays: ["ws://hint.example"] }), {
+        ...noLookup,
+        protocol: "http:",
+        findEvent,
+      }),
+    RootError,
+  );
+  assertEquals(asked, [["ws://hint.example/"]]);
 });
 
 const page: Root = { type: "page", url: "https://h.example/beans/" };

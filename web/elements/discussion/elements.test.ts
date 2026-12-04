@@ -23,7 +23,7 @@ import { clearViewerLists, setViewerRelays } from "./relays.ts";
 import { commentTags, type Root } from "./root.ts";
 import { loadOutbox, putEntry, removeEntry } from "./outbox.ts";
 import type { SsComments } from "./comments.ts";
-import type { TargetOutcome } from "./publish.ts";
+import { OK_TIMEOUT_MS, type TargetOutcome } from "./publish.ts";
 import { invalidateNode } from "../core/node.ts";
 import { refreshViewer } from "../core/viewer.ts";
 
@@ -430,6 +430,86 @@ test("ss-compose: refused everywhere is failed, the text is kept, retry; replies
   // Cancel clears the reply target.
   click(compose.querySelector("[data-ss-part=cancel]")!);
   assertEquals(replying.hidden, true);
+});
+
+test("ss-compose: a second post leaves the first publication running; its late answer still counts", async () => {
+  await reset();
+  // The OK timeout of 2.14, shortened for this test.
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) =>
+    realSetTimeout(
+      fn,
+      ms === OK_TIMEOUT_MS ? 300 : ms,
+    )) as typeof setTimeout;
+  try {
+    let answerFirst: (answer: [boolean, string]) => void = () => {};
+    let first: string | undefined;
+    const home = relay({
+      answer: (event) => {
+        if (first !== undefined && event.id !== first) return [true, ""];
+        first = event.id;
+        return new Promise((resolve) => answerFirst = resolve);
+      },
+    });
+    await loginWithExtension();
+    const compose = mount(
+      `<ss-compose root="${URL_ROOT}" relays="${home.url}"></ss-compose>`,
+    );
+    await settled(compose, "ready");
+    const text = compose.querySelector<HTMLTextAreaElement>(
+      "[data-ss-part=text]",
+    )!;
+    const nextPublish = () =>
+      new Promise<{ status: string; event: Event }>((resolve) =>
+        compose.addEventListener(
+          "ss-publish",
+          (e) => resolve((e as CustomEvent).detail),
+          { once: true },
+        )
+      );
+    let published = nextPublish();
+    text.value = "first";
+    click(compose.querySelector("[data-ss-part=submit]")!);
+    const one = await published;
+    // No answer in time: failed, in the outbox.
+    assertEquals(one.status, "failed");
+    assertEquals(loadOutbox().map((e) => [e.event.id, e.status]), [
+      [one.event.id, "failed"],
+    ]);
+    published = nextPublish();
+    text.value = "second";
+    click(compose.querySelector("[data-ss-part=submit]")!);
+    const two = await published;
+    assertEquals(two.status, "published");
+    const late: string[] = [];
+    compose.addEventListener("ss-relay", (e) => {
+      const detail = (e as CustomEvent).detail;
+      late.push(`${detail.event.id === one.event.id} ${detail.outcome}`);
+    });
+    // The first one's answer comes now: it is published after all.
+    answerFirst([true, ""]);
+    await wait(150);
+    assertEquals(late, ["true accepted"]);
+    assertEquals(loadOutbox(), []);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
+
+test("ss-comments: a relative canonical link is resolved against the document base", async () => {
+  await reset();
+  const home = relay();
+  document.head.innerHTML = '<base href="https://cdn.example/site/">' +
+    '<link rel="canonical" href="garden/">';
+  try {
+    const comments = mount(`<ss-comments relays="${home.url}"></ss-comments>`);
+    assertEquals(await settled(comments, "empty", "error"), "empty");
+    assertEquals(home.requests[0]?.[0]?.["#I"], [
+      "https://cdn.example/site/garden/",
+    ]);
+  } finally {
+    document.head.replaceChildren();
+  }
 });
 
 test("ss-compose without root: a kind 1 note to the home relays", async () => {
