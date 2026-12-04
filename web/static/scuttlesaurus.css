@@ -1,0 +1,214 @@
+/*
+ * scuttlesaurus.css: a small, neutral starting point for the markup of the
+ * element library (docs/SITES.md, 2.4 to 2.8 and 2.16). The library itself injects no
+ * styles; link this file if you want it, and override what you like. It uses
+ * the page's fonts and colours (currentColor), and only the documented class
+ * names and attributes.
+ */
+
+[data-ss-part][hidden],
+.ss-dialog [hidden] {
+  display: none !important;
+}
+
+:where([data-ss-state="loading"]) {
+  opacity: 0.6;
+}
+
+/* Event items (2.6) */
+.ss-note {
+  padding: 0.75rem 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+.ss-note-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  font-size: 0.9em;
+}
+.ss-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: inherit;
+  text-decoration: none;
+}
+.ss-author-name {
+  font-weight: 600;
+}
+.ss-avatar {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: none;
+}
+.ss-permalink,
+.ss-time {
+  color: inherit;
+  opacity: 0.7;
+  text-decoration: none;
+}
+.ss-title {
+  margin: 0.5rem 0 0.25rem;
+  font-size: 1.15em;
+}
+.ss-content {
+  margin-top: 0.4rem;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.ss-content img,
+.ss-content video {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0.5rem 0;
+  border-radius: 0.4rem;
+}
+.ss-content pre {
+  overflow-x: auto;
+}
+[data-ss-depth="1"] {
+  margin-left: 1.25rem;
+}
+[data-ss-depth="2"] {
+  margin-left: 2.5rem;
+}
+:is([data-ss-depth="3"], [data-ss-depth="4"], [data-ss-depth="5"]) {
+  margin-left: 3.75rem;
+}
+
+/* Profiles (2.7) */
+.ss-profile {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding: 0.5rem 0;
+}
+.ss-profile .ss-about {
+  grid-column: 1 / -1;
+  margin: 0;
+  opacity: 0.85;
+}
+.ss-profile .ss-about:empty {
+  display: none;
+}
+
+/* ss-query (2.7) */
+.ss-query-table {
+  border-collapse: collapse;
+}
+.ss-query-table th,
+.ss-query-table td {
+  padding: 0.25rem 0.6rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  text-align: left;
+}
+
+/* Controls */
+.ss-button {
+  font: inherit;
+  padding: 0.35rem 0.8rem;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: 0.4rem;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-block;
+}
+.ss-button:hover {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.ss-input {
+  font: inherit;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: 0.4rem;
+  background: transparent;
+  color: inherit;
+}
+.ss-viewer {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.ss-error,
+.ss-warning {
+  color: #b3261e;
+}
+.ss-hint {
+  opacity: 0.75;
+  font-size: 0.9em;
+}
+
+/* The sign-in dialog (2.8) */
+.ss-dialog {
+  max-width: min(28rem, 92vw);
+  padding: 1rem 1.25rem;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 0.6rem;
+}
+.ss-dialog::backdrop {
+  background: rgb(0 0 0 / 0.35);
+}
+.ss-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.ss-dialog-title {
+  margin: 0;
+  font-size: 1.2em;
+}
+.ss-dialog-section {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+.ss-dialog-section h3 {
+  margin: 0;
+  font-size: 1em;
+}
+.ss-dialog-section p {
+  margin: 0;
+}
+.ss-qr {
+  width: 12rem;
+  max-width: 100%;
+  background: #fff;
+}
+.ss-status:empty {
+  display: none;
+}
+
+/* Moderation and community elements (2.16) */
+.ss-request {
+  padding: 0.75rem 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+.ss-root,
+.ss-message {
+  margin: 0.4rem 0 0;
+  overflow-wrap: anywhere;
+}
+.ss-root {
+  font-size: 0.9em;
+  opacity: 0.8;
+}
+.ss-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+[data-ss-action][data-ss-busy] {
+  opacity: 0.6;
+}

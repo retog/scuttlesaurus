@@ -87,6 +87,15 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     trustedProxies: "auto",
     nostrConnect: true,
     maxLimit: 500,
+    site: { csp: "script-src 'self'; object-src 'none'; base-uri 'self'" },
+    discussions: {
+      origins: [],
+      visitors: "off",
+      powBits: 0,
+      pendingDays: 14,
+      logDays: 365,
+    },
+    community: { joinRequests: "off", visitorPosts: "off" },
     ...overrides,
   };
 }

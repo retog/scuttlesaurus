@@ -2,18 +2,30 @@
  * One start-to-stop life of the replicator: loads the sync state, plans which
  * relays to connect to, keeps a {@link RelayFeed} per planned relay and
  * replans, debounced, when the social graph or a relay list changes.
- * Contract: `docs/ARCHITECTURE.md`, "Replication".
+ * Contract: `docs/ARCHITECTURE.md`, "Replication"; community members and the
+ * admission gate: `docs/SITES.md`, 2.10 and 2.11.
  * @module
  */
-import type { Config, EventStore, RelayStatus, SocialGraph } from "../types.ts";
+import type {
+  Config,
+  EventStore,
+  RelayStatus,
+  ReplicatorLinks,
+  SocialGraph,
+} from "../types.ts";
 import { coalesce } from "./coalesce.ts";
 import { describe, type RelayConnection } from "./connection.ts";
 import { RelayFeed } from "./feed.ts";
 import { Ingest } from "./ingest.ts";
 import type { ResolvedOptions } from "./options.ts";
-import { planRelays } from "./plan.ts";
+import { planRelays, replicatedAuthors } from "./plan.ts";
 import { SyncState } from "./sync_state.ts";
-import { discoveryWanted, fullWanted, type Wanted } from "./wanted.ts";
+import {
+  discoveryWanted,
+  fullWanted,
+  type Wanted,
+  withFollowSets,
+} from "./wanted.ts";
 
 /** NIP-65 relay list: a change moves where an author is fetched from. */
 const RELAY_LIST = 10002;
@@ -24,6 +36,8 @@ export interface RunDependencies {
   graph: SocialGraph;
   config: Config;
   options: ResolvedOptions;
+  /** The community's roles and the admission gate (`docs/SITES.md`, 2.10, 2.11). */
+  links?: ReplicatorLinks;
 }
 
 /** A relay that was left out of the plan after repeated failures. */
@@ -61,7 +75,7 @@ export class Run {
 
   constructor(deps: RunDependencies) {
     this.#deps = deps;
-    this.#ingest = new Ingest(deps.events);
+    this.#ingest = new Ingest(deps.events, deps.links?.gate);
     this.#replan = coalesce(() => this.#planAndApply());
   }
 
@@ -116,13 +130,16 @@ export class Run {
     if (days.length > 0 && days.every((d) => d > 0)) {
       this.#sync.prune(nowSeconds() - Math.max(...days) * 86400);
     }
+    const community = this.#deps.links?.community;
     this.#unsubscribe.push(
       graph.onChange(() => this.#requestReplan()),
+      community?.onChange(() => this.#requestReplan()) ?? (() => {}),
       events.subscribe((event, info) => {
         // Where somebody publishes decides which relay is asked for them.
         if (
           info.stored && event.kind === RELAY_LIST &&
-          effectiveAuthors(graph, config).has(event.pubkey)
+          (effectiveAuthors(graph, config).has(event.pubkey) ||
+            community?.isMember(event.pubkey))
         ) this.#requestReplan();
       }),
     );
@@ -142,8 +159,12 @@ export class Run {
   async #planAndApply(): Promise<void> {
     if (this.#closed || !this.#sync) return;
     try {
-      const { events, graph, config, options } = this.#deps;
-      const authors = effectiveAuthors(graph, config);
+      const { events, graph, config, options, links } = this.#deps;
+      const community = links?.community;
+      const authors = replicatedAuthors(
+        effectiveAuthors(graph, config),
+        community,
+      );
       const pubkeys = [...authors.keys()];
       const [relayLists, scores] = await Promise.all([
         events.relayLists(pubkeys),
@@ -169,12 +190,13 @@ export class Run {
       for (const [url, planned] of plan) {
         const assignment = new Map<string, Wanted>();
         for (const author of planned.authors) {
+          const wanted = fullWanted(
+            authors.get(author) ?? 1,
+            config.replication.horizonDays,
+          );
           assignment.set(
             author,
-            fullWanted(
-              authors.get(author) ?? 1,
-              config.replication.horizonDays,
-            ),
+            community?.isModerator(author) ? withFollowSets(wanted) : wanted,
           );
         }
         if (planned.bootstrap) {

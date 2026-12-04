@@ -39,6 +39,57 @@ Deno.test("GET /api/status describes a node without an owner", async () => {
   }
 });
 
+Deno.test("GET /api/status reports no site, no community and the own origin", async () => {
+  const fixture = await makeFixture();
+  try {
+    const response = await fixture.handler(new Request(`${BASE}/api/status`));
+    const status = JSON.parse(await body(response));
+    assertEquals(status.site, false);
+    assertEquals(status.community, null);
+    assertEquals(status.discussions, { origins: [BASE], visitors: "off" });
+  } finally {
+    await fixture.close();
+  }
+});
+
+Deno.test("GET /api/status reports the site, the community and the origins", async () => {
+  const owner = newSigner();
+  const siteDir = await Deno.makeTempDir({ prefix: "scuttle-site-" });
+  const fixture = await makeFixture({
+    env: {
+      OWNER: owner.pubkey,
+      SITE_DIR: siteDir,
+      COMMUNITY: "gardeners",
+      PUBLIC_URL: "https://garden.example.org/node/",
+      DISCUSSION_ORIGINS: "https://blog.example.org,https://garden.example.org",
+      DISCUSSION_VISITORS: "moderated",
+    },
+  });
+  try {
+    const response = await fixture.handler(new Request(`${BASE}/api/status`));
+    const status = JSON.parse(await body(response));
+    assertEquals(status.site, true);
+    assertEquals(status.community, `30000:${owner.pubkey}:gardeners`);
+    assertEquals(status.discussions, {
+      origins: ["https://garden.example.org", "https://blog.example.org"],
+      visitors: "moderated",
+    });
+  } finally {
+    await fixture.close();
+    await Deno.remove(siteDir, { recursive: true });
+  }
+});
+
+Deno.test("GET /api/status has no community without an owner", async () => {
+  const fixture = await makeFixture({ env: { COMMUNITY: "gardeners" } });
+  try {
+    const response = await fixture.handler(new Request(`${BASE}/api/status`));
+    assertEquals(JSON.parse(await body(response)).community, null);
+  } finally {
+    await fixture.close();
+  }
+});
+
 Deno.test("GET /api/status counts authors by hop and reports the owner", async () => {
   const owner = newSigner();
   const fixture = await makeFixture({

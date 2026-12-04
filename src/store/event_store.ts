@@ -4,7 +4,9 @@
  *
  * Nothing is ever deleted from the graph. A newer replaceable event adds
  * `nostr:supersededBy` to the older one, a deletion request adds
- * `nostr:deletedBy` to its targets, and queries exclude both.
+ * `nostr:deletedBy` to its targets, and queries exclude both. A comment a
+ * moderator removes gets `nostr:removedAt` (and `nostr:restoredAt` when it is
+ * restored); queries exclude it while it is removed (`docs/SITES.md`, 2.11).
  *
  * @module
  */
@@ -17,6 +19,7 @@ import type {
   EventStore,
   Filter,
   NostrEvent,
+  Removal,
   SparqlBinding,
   StoreStats,
   TripleStore,
@@ -48,11 +51,11 @@ import {
   type ParsedFilter,
   parseFilter,
 } from "./filter_sparql.ts";
-import { dateLiteral, dayNumberToIso, iri } from "./ntriples.ts";
+import { dateLiteral, dayNumberToIso, integer, iri } from "./ntriples.ts";
 import { repairBookkeeping } from "./repair.ts";
 
 /** Events may be at most this far ahead of the clock (seconds). */
-const MAX_FUTURE_SECONDS = 15 * 60;
+export const MAX_FUTURE_SECONDS = 15 * 60;
 /** Distinct days loaded per query when reading the id set at start. */
 const LOAD_DAYS_PER_QUERY = 16;
 /** Widest window, in days, of the widening search for unselective filters. */
@@ -597,6 +600,52 @@ class Store implements EventStore {
       }
     }
     return matched.size;
+  }
+
+  // --- removal by moderators (docs/SITES.md, 2.11) ---------------------------
+
+  /** The `removedAt` and `restoredAt` times of a stored event. */
+  async #markers(
+    id: string,
+  ): Promise<{ removed: number[]; restored: number[] }> {
+    const rows = await this.triples.select(
+      `${PREFIXES}SELECT ?p ?at WHERE { VALUES ?p { ${N("removedAt")} ${
+        N("restoredAt")
+      } } ${iri(eventIri(id))} ?p ?at }`,
+    );
+    const removed: number[] = [];
+    const restored: number[] = [];
+    for (const row of rows) {
+      const at = Number(row.at.value);
+      if (!Number.isFinite(at)) continue;
+      (row.p.value === term("removedAt") ? removed : restored).push(at);
+    }
+    return { removed, restored };
+  }
+
+  async removal(id: string): Promise<Removal> {
+    if (!this.has(id)) return "absent";
+    const { removed, restored } = await this.#markers(id);
+    const latestRestore = Math.max(-Infinity, ...restored);
+    return removed.some((at) => at > latestRestore) ? "removed" : "shown";
+  }
+
+  async markRemoved(id: string, at: number): Promise<void> {
+    if (!this.has(id)) return;
+    const { restored } = await this.#markers(id);
+    const time = Math.max(Math.floor(at), ...restored.map((r) => r + 1));
+    await this.triples.insert(
+      `${iri(eventIri(id))} ${N("removedAt")} ${integer(time)} .\n`,
+    );
+  }
+
+  async markRestored(id: string, at: number): Promise<void> {
+    if (!this.has(id)) return;
+    const { removed } = await this.#markers(id);
+    const time = Math.max(Math.floor(at), ...removed);
+    await this.triples.insert(
+      `${iri(eventIri(id))} ${N("restoredAt")} ${integer(time)} .\n`,
+    );
   }
 
   // --- social lookups -------------------------------------------------------

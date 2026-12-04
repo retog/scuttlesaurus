@@ -127,7 +127,9 @@ Deno.test("GET /api/config lists the settings and the locked ones", async () => 
     assertEquals(document.settings.name, "Locked name");
     assertEquals(document.settings.publicUrl, null);
     assertEquals(Object.keys(document.settings).sort(), [
+      "community",
       "description",
+      "discussions",
       "name",
       "owner",
       "publicUrl",
@@ -227,6 +229,139 @@ Deno.test("PUT /api/config refuses locked settings and bad values with 400", asy
     const notJson = await put("{");
     assertEquals(notJson.status, 400);
     await notJson.text();
+  } finally {
+    await fixture.close();
+  }
+});
+
+/** A function sending `PUT /api/config` signed by `owner`. */
+function configPutter(
+  handler: (request: Request) => Promise<Response>,
+  owner: ReturnType<typeof newSigner>,
+): (body: string) => Promise<Response> {
+  return async (body) =>
+    handler(
+      new Request(CONFIG_URL, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: nip98Header(
+            nip98Event(owner, {
+              url: CONFIG_URL,
+              method: "PUT",
+              payload: await hashOf(body),
+            }),
+          ),
+        },
+        body,
+      }),
+    );
+}
+
+Deno.test("GET and PUT /api/config carry discussions and community", async () => {
+  const owner = newSigner();
+  const fixture = await makeFixture({ env: { OWNER: owner.pubkey } });
+  try {
+    const put = configPutter(fixture.handler, owner);
+    type Settings = {
+      discussions: Record<string, unknown>;
+      community: Record<string, unknown>;
+    };
+    const initial = await jsonOf(
+      await fixture.handler(
+        new Request(CONFIG_URL, {
+          headers: {
+            Authorization: nip98Header(nip98Event(owner, { url: CONFIG_URL })),
+          },
+        }),
+      ),
+      200,
+    ) as { settings: Settings };
+    assertEquals(initial.settings.discussions, {
+      origins: [],
+      visitors: "off",
+      powBits: 0,
+      pendingDays: 14,
+      logDays: 365,
+    });
+    assertEquals(initial.settings.community, {
+      id: null,
+      joinRequests: "off",
+      visitorPosts: "off",
+    });
+
+    const changed = await jsonOf(
+      await put(JSON.stringify({
+        discussions: {
+          origins: ["https://blog.example.org"],
+          visitors: "moderated",
+          powBits: 8,
+        },
+        community: { id: "gardeners", joinRequests: "moderated" },
+      })),
+      200,
+    ) as { settings: Settings };
+    assertEquals(changed.settings.discussions.origins, [
+      "https://blog.example.org",
+    ]);
+    assertEquals(changed.settings.discussions.visitors, "moderated");
+    assertEquals(changed.settings.discussions.powBits, 8);
+    assertEquals(changed.settings.community, {
+      id: "gardeners",
+      joinRequests: "moderated",
+      visitorPosts: "off",
+    });
+    assertEquals(fixture.node.configManager.config.community.id, "gardeners");
+
+    for (const id of [null, ""]) {
+      await put(JSON.stringify({ community: { id: "again" } })).then((r) =>
+        r.text()
+      );
+      const cleared = await jsonOf(
+        await put(JSON.stringify({ community: { id } })),
+        200,
+      ) as { settings: Settings };
+      assertEquals(cleared.settings.community.id, null);
+      assertEquals(fixture.node.configManager.config.community.id, undefined);
+    }
+  } finally {
+    await fixture.close();
+  }
+});
+
+Deno.test("PUT /api/config checks discussions and community", async () => {
+  const owner = newSigner();
+  const fixture = await makeFixture({
+    env: { OWNER: owner.pubkey, DISCUSSION_POW_BITS: "4" },
+  });
+  try {
+    const put = configPutter(fixture.handler, owner);
+    const cases: [unknown, string][] = [
+      [{ discussions: "on" }, "discussions must be an object"],
+      [{ community: [] }, "community must be an object"],
+      [{ community: { id: 7 } }, "community.id must be a string or null"],
+      [{ community: { id: "Bad Id" } }, "community.id"],
+      [{ community: { id: "a-moderators" } }, "community.id"],
+      [{ discussions: { visitors: "open" } }, "discussions.visitors"],
+      [{ discussions: { origins: ["ftp://x"] } }, "discussions.origins"],
+      [{ discussions: { powBits: 8 } }, "discussions.powBits"],
+    ];
+    for (const [patch, message] of cases) {
+      const response = await put(JSON.stringify(patch));
+      assertEquals(response.status, 400, JSON.stringify(patch));
+      assertStringIncludes((await response.json()).error, message);
+    }
+    const document = await jsonOf(
+      await fixture.handler(
+        new Request(CONFIG_URL, {
+          headers: {
+            Authorization: nip98Header(nip98Event(owner, { url: CONFIG_URL })),
+          },
+        }),
+      ),
+      200,
+    ) as { locked: string[] };
+    assert(document.locked.includes("discussions.powBits"));
   } finally {
     await fixture.close();
   }

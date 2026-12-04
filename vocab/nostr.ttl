@@ -347,6 +347,11 @@ nostr:uploadedAt a rdf:Property ;
 
 nostr:removedAt a rdf:Property ;
     rdfs:label "removed at" ;
-    rdfs:comment "Added when the uploader deletes the blob, in Unix seconds. The receipt no longer keeps the blob alive." ;
-    rdfs:domain nostr:BlobUpload ;
+    rdfs:comment "Unix seconds. On an upload receipt: added when the uploader deletes the blob; the receipt no longer keeps the blob alive. On a comment (kind 1111) of a discussion the node hosts: added when a moderator removes it; the comment is removed while it has no nostr:restoredAt that is equal or greater, and is then never served. The marker does not say who acted." ;
+    rdfs:range xsd:integer .
+
+nostr:restoredAt a rdf:Property ;
+    rdfs:label "restored at" ;
+    rdfs:comment "Unix seconds. Added to a removed comment when a moderator restores it; a nostr:removedAt that is not greater no longer counts. The marker does not say who acted." ;
+    rdfs:domain nostr:Event ;
     rdfs:range xsd:integer .

@@ -68,8 +68,11 @@ function problemOf(key: ProfileKey, value: string): string | undefined {
   return undefined;
 }
 
-/** A picture or banner: preview, a link field, upload and remove. */
-function ImageField(
+/**
+ * A picture or banner: preview, a link field, upload and remove. Also used
+ * for the community's image in the settings.
+ */
+export function ImageField(
   { label, kind, value, pubkey, onChange }: {
     label: string;
     kind: "picture" | "banner";

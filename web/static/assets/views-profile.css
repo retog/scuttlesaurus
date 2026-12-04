@@ -241,6 +241,27 @@
   border-color: var(--danger);
 }
 
+/* --- Community member button (moderators; docs/SITES.md 2.16) --------------------------- */
+.member-button {
+  justify-content: center;
+}
+.member-button__off {
+  display: none;
+}
+.member-button--on:hover .member-button__on,
+.member-button--on:focus-visible .member-button__on {
+  display: none;
+}
+.member-button--on:hover .member-button__off,
+.member-button--on:focus-visible .member-button__off {
+  display: inline;
+}
+.member-button--on:hover,
+.member-button--on:focus-visible {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
 /* --- Edit profile ------------------------------------------------------------------------- */
 .edit-profile {
   display: flex;

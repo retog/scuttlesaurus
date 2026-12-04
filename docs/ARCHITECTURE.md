@@ -11,6 +11,12 @@ Scuttlesaurus is one program that is, at the same time,
 
 All three share one store: a monotonically growing RDF graph.
 
+With `SITE_DIR` the node also serves a website of the owner's own files, with a
+library of custom elements for its content, discussions that visitors may join
+under moderation, and a community with members and moderators. That part is
+specified in [SITES.md](SITES.md); this document describes how it fits into the
+modules.
+
 ```
                        ┌──────────────────────────── one port ───────────────────────────┐
 other Nostr clients ──▶│  WebSocket /        NIP-01 relay  ─┐                              │
@@ -35,11 +41,13 @@ browser (web client) ─▶│  GET /…             web client     │         
 | QLever store        | QLever through qlever-dir (`QLEVER_DIR_URL`): the node writes N-Triples files                      | No update endpoint to run; the graph is a directory of plain files          |
 | What is replicated  | Authors within `hops` follow hops of the owner, capped at `maxAuthors` by proximity                | Scuttlebutt's social-distance replication                                   |
 | Where it is fetched | Each author's NIP-65 write relays (outbox model), chosen to cover all authors with few connections | Nostr's replacement for Scuttlebutt pubs                                    |
-| Who may write       | Authors within range; everybody may read                                                           | The social graph is the spam filter                                         |
+| Who may write       | Authors within range and community members; everybody may read                                     | The social graph is the spam filter                                         |
 | Client reads        | SPARQL over `/sparql`                                                                              | Joins (profile + note + counts) in one request                              |
 | Client writes       | Signed events over WebSocket to the node's own relay                                               | The node is a normal relay; nothing client-specific                         |
 | Signing             | NIP-07 extension, a NIP-46 signer app (Amber and others), or a key held in the browser             | The server never sees a private key; with a signer app the browser has none |
 | Web client          | Preact + TypeScript, bundled with `deno bundle`, no external requests                              | No third-party CDN, works offline on a LAN                                  |
+| Website elements    | Custom elements in the light DOM, one bundled ES module, no styles of their own                    | The site's own markup and stylesheet decide how everything looks            |
+| Moderation          | Held comments, join requests and the log in a file beside the graph, not in it                     | The graph only grows; what was rejected must be erasable                    |
 
 ## Source layout
 
@@ -47,18 +55,23 @@ browser (web client) ─▶│  GET /…             web client     │         
 main.ts                 entry point: wires the modules together
 src/types.ts            the interfaces between modules
 src/vocab.ts            RDF vocabulary and IRI helpers (shared with the web client)
+src/page_url.ts         the normalized URL of a page root (shared with the web client)
+src/punycode.ts         Punycode decoding for page_url.ts (shared with the web client)
 src/config.ts           configuration
 src/base_url.ts         the node's external base URL (public URL or forwarding headers)
 src/client_address.ts   the client address of a request, for per-client limits
 src/nostr_auth.ts       the `Authorization: Nostr …` header shared by NIP-98 and Blossom
 src/store/              TripleStore implementations, event ⇄ triples, filter → SPARQL, EventStore
 src/social/             SocialGraph
+src/community/          CommunityRoles: owner, moderators and members from NIP-51 sets
+src/discussions/        hosted discussions: admission, the moderation store, acts of moderators
 src/replication/        Replicator: relay selection, backfill, live subscriptions, publishing
 src/relay/              RelayServer: NIP-01 over WebSocket, NIP-11
 src/blossom/            BlossomServer
-src/http/               routing, /sparql, /api, NIP-98, static files
+src/http/               routing, /sparql, /api, NIP-98, the web client, the library, the site
 web/src/                the web client (Preact)
-web/static/             index.html, styles, icons (copied to web/dist by the build)
+web/elements/           the element library, bundled to /scuttlesaurus.js
+web/static/             index.html, styles, icons, scuttlesaurus.css (copied to web/dist by the build)
 scripts/                build.ts, dev.ts, seed.ts
 vocab/nostr.ttl         the vocabulary as RDF
 docs/                   this documentation
@@ -218,6 +231,10 @@ rate limit in front if that matters.
   window of `nostr:date` values instead of sorting everything. The NIP-50
   `search` field is supported as a case-insensitive substring match.
 - `has` answers from an in-memory set of event ids, loaded at start.
+- `markRemoved` and `markRestored` add `nostr:removedAt` and `nostr:restoredAt`
+  to a stored comment when a moderator removes or restores it, and `removal`
+  says whether it is removed now. `query` never returns a removed comment (see
+  [DATA-MODEL.md](DATA-MODEL.md#bookkeeping-added-by-the-store)).
 
 Rough capacity of the embedded store: about 0.5 GB of memory per million
 triples. An event is around ten triples, a follow or mute list one triple per
@@ -245,11 +262,52 @@ configuration changes, and when the store has repaired bookkeeping that a failed
 insert left out (`EventStore.onRepaired`): until that repair an old and a new
 version of a list both count as current. Without an owner the graph is empty.
 
+Members of the community are not part of the graph: they have no distance and
+their follow lists do not extend it.
+
+## Community (`src/community/`)
+
+`CommunityRoles` holds who is owner, moderator, member or visitor
+([SITES.md](SITES.md#210-roles)). The moderators are the owner and the pubkeys
+of the owner's kind 30000 set with `d` = `<community.id>-moderators`. The
+members are the moderators and the pubkeys of every moderator's kind 30000 set
+with `d` = `community.id`, except those on the owner's mute list. A moderator
+the owner has muted stays a moderator and a member. Without a community, or
+without an owner, the owner is the only moderator and member.
+
+The roles are recomputed, debounced by two seconds, when one of these sets, the
+owner's mute list or a deletion request of a moderator is stored, and after a
+bookkeeping repair; and at once when the configuration changes. A change of
+roles changes nothing already stored.
+
+## Discussions (`src/discussions/`)
+
+A comment (kind 1111) whose root is the community address, a page of the own
+origin or of `discussions.origins`, or a stored event of a graph author or
+member belongs to a discussion the node hosts. Such a comment is decided once,
+when it first reaches the node, from the relay or from replication
+([SITES.md](SITES.md#211-admission-and-removal)): refused with `invalid:` if its
+root is a page URL that is not in the normalized form of 2.9 (which the elements
+ask for, so it would never be shown), refused if the owner muted its author,
+admitted if its author is trusted, held for moderation if the lane for others is
+`moderated` and the checks pass, refused otherwise. Every other event passes
+through unchanged.
+
+Held comments, join requests and the moderation log are kept in the moderation
+store, `<dataDir>/moderation.json`, outside the graph. Writes replace the file
+atomically. A file that cannot be read is moved aside as
+`moderation.json.unreadable-<time>` and the store starts empty. Entries are
+erased when they are decided, when they expire (`discussions.pendingDays`,
+`discussions.logDays`, a NIP-40 expiration), when their author is muted, and,
+for join requests, when the person has become a member. The acts of moderators
+(admit, reject, remove, restore, rejecting a join request) run one after another
+and are recorded in the log with the NIP-98 event of the call.
+
 ## Replication (`src/replication/`)
 
 The replicator keeps the store supplied with the events of everybody in the
 social graph. It is a loop of planning and executing that restarts, debounced,
-when the graph changes.
+when the graph or the roles of the community change.
 
 **Planning.** For each author the candidate relays are the write relays of their
 current relay list (NIP-65), or the bootstrap relays if they have none. Relays
@@ -289,6 +347,18 @@ skipped before their signature is verified. Relay lists are data from strangers:
 relays they name must be public `wss://` hosts unless
 `replication.allowPrivateRelays` is on (bootstrap relays are always allowed).
 
+**Community.** Members of the community who are not in the graph are replicated
+as authors at distance 1: the kinds and horizon of that row, without a distance
+in the graph. For moderators the node also fetches kind 30000, the sets that
+hold the members.
+
+**Admission.** Every new event from a relay is verified and then offered to the
+admission gate of hosted discussions before it is stored. A comment the gate
+holds goes to the moderation store; one it refuses is dropped without a message.
+Either way the event counts as refused for the page it came in, so paging goes
+on. The checks of the relay that depend on the client (the clock window, the
+limit per client address) do not apply here.
+
 **Publishing.** Events that clients publish to this node's relay are forwarded
 to the author's write relays, or to the bootstrap relays when the author has no
 relay list (`replication.forward`: `all`, `owner` or `none`).
@@ -297,47 +367,59 @@ relay list (`replication.forward`: `all`, `owner` or `none`).
 
 A NIP-01 relay on the WebSocket endpoint `/`.
 
-- `EVENT`: accepted when the author is in the social graph, otherwise answered
-  with `["OK", id, false, "blocked: …"]`. Ephemeral events are relayed to
-  matching subscriptions without being stored. One exception to the rule on
-  authors: a kind 24133 event (NIP-46 Nostr Connect) is accepted from any author
-  when it has at least one `p` tag with a valid pubkey, at most four `p` tags,
-  and is at most 64 KiB. A signer app's key and a client's connection key are
-  outside the graph, so without the exception remote signing could not use this
-  relay. The event is ephemeral, so it is relayed and never stored, and it is
-  accepted even before the node has an owner (so the first-run setup can use a
-  signer app). Accepted Nostr Connect events are also kept in memory for two
-  minutes (never written to the graph) and are sent, like stored events and
-  before `EOSE`, to a `REQ` whose filters match them (`since`, `until` and
-  `limit` apply). A phone browser pushed to the background while the person is
-  in the signer app may be unsubscribed exactly when the answer is sent. Because
-  anyone can send these events, the buffer is bounded: at most 20 per `p`-tagged
-  pubkey, 4000 events and 16 MiB in all, oldest dropped first. Events for a
-  pubkey that no connection has subscribed to with `#p` (now or in the last four
-  minutes) share a smaller allowance of 200 events and 2 MiB, so a flood to
-  random pubkeys displaces only itself. The limits on who may ask and send are
-  per client (see "Client addresses"), shared by all connections of that
-  address: 20 connections, 32 watched pubkeys, and for authors outside the graph
-  30 such events at once and two per second after that. When 5000 pubkeys are
-  watched, a new one replaces the one whose last subscriber left longest ago.
-  What remains possible: a flood from many addresses, and someone who knows a
-  recipient's pubkey can push that recipient's real messages out of its 20
-  slots. Any other event, and a 24133 event that does not meet the condition and
-  whose author is outside the graph, is refused as before. `NOSTR_CONNECT=off`
-  removes the exception and the NIP-11 entry.
+- `EVENT`: accepted when the author is in the social graph or is a member of the
+  community, otherwise answered with `["OK", id, false, "blocked: …"]`.
+  Ephemeral events are relayed to matching subscriptions without being stored.
+  One exception to the rule on authors: a kind 24133 event (NIP-46 Nostr
+  Connect) is accepted from any author when it has at least one `p` tag with a
+  valid pubkey, at most four `p` tags, and is at most 64 KiB. A signer app's key
+  and a client's connection key are outside the graph, so without the exception
+  remote signing could not use this relay. The event is ephemeral, so it is
+  relayed and never stored, and it is accepted even before the node has an owner
+  (so the first-run setup can use a signer app). Accepted Nostr Connect events
+  are also kept in memory for two minutes (never written to the graph) and are
+  sent, like stored events and before `EOSE`, to a `REQ` whose filters match
+  them (`since`, `until` and `limit` apply). A phone browser pushed to the
+  background while the person is in the signer app may be unsubscribed exactly
+  when the answer is sent. Because anyone can send these events, the buffer is
+  bounded: at most 20 per `p`-tagged pubkey, 4000 events and 16 MiB in all,
+  oldest dropped first. Events for a pubkey that no connection has subscribed to
+  with `#p` (now or in the last four minutes) share a smaller allowance of 200
+  events and 2 MiB, so a flood to random pubkeys displaces only itself. The
+  limits on who may ask and send are per client (see "Client addresses"), shared
+  by all connections of that address: 20 connections, 32 watched pubkeys, and
+  for authors outside the graph 30 such events at once and two per second after
+  that. When 5000 pubkeys are watched, a new one replaces the one whose last
+  subscriber left longest ago. What remains possible: a flood from many
+  addresses, and someone who knows a recipient's pubkey can push that
+  recipient's real messages out of its 20 slots. Any other event, and a 24133
+  event that does not meet the condition and whose author is outside the graph,
+  is refused as before. `NOSTR_CONNECT=off` removes the exception and the NIP-11
+  entry.
 
   An accepted event is answered with `OK true` as soon as the store has settled
   its outcome and written it durably, which with qlever-dir can be well before
   queries see it (while the index is rebuilt); its forwarding starts then too.
   Events from clients are committed ahead of a replication backlog.
-- `REQ`: stored events, `EOSE`, then live events matching the filters.
+- Comments of hosted discussions are decided first, as described under
+  [Discussions](#discussions-srcdiscussions). Admitted is `OK true`. Held is
+  `["OK", id, true, "pending: held for moderation"]`; the comment is not stored,
+  not sent to subscriptions and not forwarded. A comment that is held already is
+  answered `OK true` with `duplicate: already held for moderation`. Refused is
+  `OK false` with `blocked:`, `invalid:`, `pow:` or `rate-limited:`.
+- `REQ`: stored events, `EOSE`, then live events matching the filters. Comments
+  a moderator removed are never served.
 - `CLOSE`, and `COUNT` (NIP-45).
 - Limits: number of subscriptions and filters per connection, `limit` capped at
   `maxLimit`, message size. Exceeding one is answered with `CLOSED` or `NOTICE`.
 - NIP-11: `GET /` with `Accept: application/nostr+json`.
 
-Supported NIPs: 01, 02, 09, 10, 11, 18, 22, 23, 25, 45, 46 (unless
-`NOSTR_CONNECT` is off), 50, 65.
+Supported NIPs, as the NIP-11 document lists them: 01, 02, 09, 10, 11, 13 (when
+`discussions.powBits` is above 0), 18, 22, 23, 25, 45, 46 (unless
+`NOSTR_CONNECT` is off), 50, 65, 73. With `discussions.powBits` above 0 the
+document also carries `limitation.min_pow_difficulty`. Its `software` is
+`https://github.com/retog/scuttlesaurus`, by which the element library
+recognises a node.
 
 ## Blossom (`src/blossom/`)
 
@@ -345,7 +427,7 @@ Supported NIPs: 01, 02, 09, 10, 11, 18, 22, 23, 25, 45, 46 (unless
 | ---------------------- | --- | ---------------------------------------------------------------- |
 | `GET /<sha256>[.ext]`  | 01  | The blob, with range requests and immutable caching              |
 | `HEAD /<sha256>[.ext]` | 01  | Existence, size and type                                         |
-| `PUT /upload`          | 02  | Store a blob; uploader must be in the social graph               |
+| `PUT /upload`          | 02  | Store a blob; uploader must be in the social graph or a member   |
 | `HEAD /upload`         | 06  | Whether an upload would be accepted                              |
 | `GET /list/<pubkey>`   | 02  | Blob descriptors uploaded by a pubkey                            |
 | `DELETE /<sha256>`     | 02  | Remove the caller's ownership; the file goes when nobody owns it |
@@ -358,50 +440,96 @@ their descriptions are triples (see [DATA-MODEL.md](DATA-MODEL.md)).
 
 One port, evaluated in this order:
 
-| Request                                       | Handler                                                |
-| --------------------------------------------- | ------------------------------------------------------ |
-| `GET /` with `Upgrade: websocket`             | Relay                                                  |
-| `GET /` with `Accept: application/nostr+json` | NIP-11 document                                        |
-| `GET`, `POST /sparql`                         | SPARQL 1.1 Protocol, queries only                      |
-| `/api/…`                                      | Node API, below                                        |
-| `GET /.well-known/nostr.json`                 | NIP-05 for the owner (`_`)                             |
-| `POST /share`                                 | Share target fallback: `303` to the client's `/share`  |
-| Blossom paths                                 | Blossom                                                |
-| any other `GET`                               | Web client: a file from `web/dist/`, else `index.html` |
+| Request                                               | Handler                                                           |
+| ----------------------------------------------------- | ----------------------------------------------------------------- |
+| `GET /` with `Upgrade: websocket`                     | Relay                                                             |
+| `GET /` with `Accept: application/nostr+json`         | NIP-11 document                                                   |
+| `GET`, `POST /sparql`                                 | SPARQL 1.1 Protocol, queries only                                 |
+| `/api/…`                                              | Node API, below                                                   |
+| `GET /.well-known/nostr.json`                         | NIP-05 for the owner (`_`)                                        |
+| `POST /share` (`POST /app/share` with a site)         | Share target fallback: `303` to the client's share view           |
+| Blossom paths                                         | Blossom                                                           |
+| `GET`, `HEAD /scuttlesaurus.js`, `/scuttlesaurus.css` | The element library and its baseline stylesheet, from `web/dist/` |
+| any other `GET`                                       | Web client: a file from `web/dist/`, else `index.html`            |
+
+With `site.dir` (`SITE_DIR`) the last row is replaced by these rows, in this
+order ([SITES.md](SITES.md#23-serving-the-site)):
+
+| Request                   | Handler                                                                                                  |
+| ------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `GET`, `HEAD /app`        | `308` to `/app/`, query string kept                                                                      |
+| `/app/…`                  | Web client, with `/app` removed from the path; `index.html` is sent with `<base href="/app/">`           |
+| any other `GET` or `HEAD` | A file of the site (`src/http/site.ts`), else the site's `/404.html` with status 404, else the plain 404 |
+
+Site files are resolved as SITES.md 2.3 says: `index.html` for a path ending in
+`/`, a `308` to the path with `/` added for a directory without extension that
+has an `index.html`, and nothing for paths with `..`, a backslash, NUL or a
+segment starting with `.` (except a first `.well-known`). A symbolic link that
+leads out of the site directory counts as missing. A file without an extension
+is typed by its first 512 bytes (after a UTF-8 BOM and whitespace): `<` is
+`text/html; charset=utf-8`, `{` or `[` is `application/json`, anything else
+`text/plain; charset=utf-8`. Site responses carry `Cache-Control: no-cache` and
+`X-Content-Type-Options: nosniff`; HTML responses, and any whose type is missing
+or not a known non-document type, also carry the `Content-Security-Policy` of
+`site.csp`.
 
 Every response carries `Access-Control-Allow-Origin: *`; `OPTIONS` requests are
 answered for CORS preflight.
 
 ### Node API
 
-| Endpoint          | Auth          | Purpose                                                                                                                                                 |
-| ----------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/status` | none          | `{ name, description, version, owner, setupRequired, relayUrl, publicUrl, hops, publicSparql, blossom, stats, authorsByHop, replication, connections }` |
-| `GET /api/graph`  | none          | `{ owner, hops, distances: { <pubkey>: <hops> } }`                                                                                                      |
-| `POST /api/setup` | none, once    | `{ owner: <npub or hex> }`; only while the node has no owner                                                                                            |
-| `GET /api/config` | owner, NIP-98 | The changeable settings and which are locked by environment variables                                                                                   |
-| `PUT /api/config` | owner, NIP-98 | A `ConfigPatch`                                                                                                                                         |
+| Endpoint          | Auth          | Purpose                                                                                                                                                                               |
+| ----------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/status` | none          | `{ name, description, version, owner, setupRequired, relayUrl, publicUrl, hops, publicSparql, blossom, stats, authorsByHop, replication, connections, site, community, discussions }` |
+| `GET /api/graph`  | none          | `{ owner, hops, distances: { <pubkey>: <hops> } }`                                                                                                                                    |
+| `POST /api/setup` | none, once    | `{ owner: <npub or hex> }`; only while the node has no owner                                                                                                                          |
+| `GET /api/config` | owner, NIP-98 | The changeable settings and which are locked by environment variables                                                                                                                 |
+| `PUT /api/config` | owner, NIP-98 | A `ConfigPatch`                                                                                                                                                                       |
 
 `owner` is the hex public key, or `null`. NIP-98 authorization is a kind 27235
 event in the `Authorization: Nostr <base64>` header, signed by the owner.
 
+In the status, `site` says whether the node serves a site, `community` is the
+community address `30000:<owner hex>:<id>` or `null`, and `discussions` is
+`{ origins, visitors }`, where `origins` starts with the own origin (that of
+`publicUrl`, else of the request).
+
+The endpoints of discussions and the community are specified in
+[SITES.md](SITES.md#215-api) (`src/http/discussions_api.ts`). Most need NIP-98
+signed by a moderator; requests with a body need the `payload` tag.
+
+| Endpoint                                                                     | Auth            |
+| ---------------------------------------------------------------------------- | --------------- |
+| `GET /api/discussions/pending`                                               | moderator       |
+| `GET /api/discussions/status/<event id>`                                     | none            |
+| `POST /api/discussions/admit`, `/reject`, `/remove`, `/restore`              | moderator       |
+| `GET /api/discussions/log`                                                   | moderator       |
+| `DELETE /api/discussions/log`                                                | owner           |
+| `GET /api/community`, `GET /api/community/role/<pubkey hex>`                 | none            |
+| `POST /api/community/requests`                                               | anybody, NIP-98 |
+| `GET /api/community/requests`, `DELETE /api/community/requests/<pubkey hex>` | moderator       |
+
 ### Client addresses
 
-The per-client limits (SPARQL budget, relay connections and Nostr Connect) need
-to know who a request comes from (`src/client_address.ts`). The client is the
-TCP peer, unless the peer is on this machine or a private network and
-`TRUSTED_PROXIES` says that proxies sit in front of the node: with `n` hops
-(`auto` means 1) the client is the `n`-th `X-Forwarded-For` entry from the
-right, or the leftmost when there are fewer. Every entry counts for its
-position; if the chosen one is not an IP address (`unknown`, an empty item), the
-peer is the client, as without the header, and never an entry further left. A
-public peer is never trusted, and with `TRUSTED_PROXIES=0` the header is
-ignored. IPv4 clients are counted by address (also as IPv4-mapped or NAT64
-IPv6), other IPv6 clients by their /64 network. When a limit refuses a local
-peer that sent no `X-Forwarded-For`, the node logs once that a proxy in front of
-it may be missing the header, since all its visitors then share one allowance.
-Setups and values are listed in [INSTALL.md](INSTALL.md), "Put it on the
-internet".
+The per-client limits (SPARQL budget, relay connections, Nostr Connect, held
+comments and join requests) need to know who a request comes from
+(`src/client_address.ts`). The client is the TCP peer, unless the peer is on
+this machine or a private network and `TRUSTED_PROXIES` says that proxies sit in
+front of the node: with `n` hops (`auto` means 1) the client is the `n`-th
+`X-Forwarded-For` entry from the right, or the leftmost when there are fewer.
+Every entry counts for its position; if the chosen one is not an IP address
+(`unknown`, an empty item), the peer is the client, as without the header, and
+never an entry further left. A public peer is never trusted, and with
+`TRUSTED_PROXIES=0` the header is ignored. IPv4 clients are counted by address
+(also as IPv4-mapped or NAT64 IPv6), other IPv6 clients by their /64 network.
+When a limit refuses a local peer that sent no `X-Forwarded-For`, the node logs
+once that a proxy in front of it may be missing the header, since all its
+visitors then share one allowance. The same trust applies to `X-Forwarded-Proto`
+and `X-Forwarded-Host`, from which the node derives the address it is reached at
+when `PUBLIC_URL` is not set (`src/base_url.ts`): from any other peer they are
+ignored and the `Host` header counts, so that a client cannot choose the own
+origin (and with it which page discussions count as hosted). Setups and values
+are listed in [INSTALL.md](INSTALL.md), "Put it on the internet".
 
 ### SPARQL endpoint
 
@@ -455,16 +583,41 @@ the environment is locked: the settings page shows it but cannot change it.
 | `BLOSSOM`                     | `blossom.enabled` (`off` disables)              | on                                                                                          |
 | `BLOSSOM_MAX_SIZE_MB`         | `blossom.maxBlobSize`                           | `50`                                                                                        |
 | `MAX_LIMIT`                   | `maxLimit`                                      | `500`                                                                                       |
+| `SITE_DIR`                    | `site.dir`                                      | none: no site, the web client at `/`                                                        |
+| `SITE_CSP`                    | `site.csp` (`off` sends none)                   | `script-src 'self'; object-src 'none'; base-uri 'self'`                                     |
+| `DISCUSSION_ORIGINS`          | `discussions.origins` (comma separated)         | none besides the own origin                                                                 |
+| `DISCUSSION_VISITORS`         | `discussions.visitors` (`off`, `moderated`)     | `off`                                                                                       |
+| `DISCUSSION_POW_BITS`         | `discussions.powBits` (0 to 32)                 | `0`                                                                                         |
+| `DISCUSSION_PENDING_DAYS`     | `discussions.pendingDays` (1 to 90)             | `14`                                                                                        |
+| `DISCUSSION_LOG_DAYS`         | `discussions.logDays` (0 to 3650; 0 keeps none) | `365`                                                                                       |
+| `COMMUNITY`                   | `community.id`                                  | none: no community                                                                          |
+| `COMMUNITY_JOIN_REQUESTS`     | `community.joinRequests` (`off`, `moderated`)   | `off`                                                                                       |
+| `COMMUNITY_VISITOR_POSTS`     | `community.visitorPosts` (`off`, `moderated`)   | `off`                                                                                       |
+
+The `site.*` settings come from the environment only. The `discussions.*` and
+`community.*` settings can also be changed through `PUT /api/config` and the
+settings page. A community identifier matches `^[a-z0-9-]{1,32}$` and does not
+end in `-moderators`.
 
 Files in `dataDir`: `graph.nt` (the graph of the embedded store), `blobs/`,
-`config.json`, `sync-state.json`, `qlever-dir-state.json`. The QLever store
-keeps the graph under `QLEVER_DIR_GRAPH_DIR` instead, as `YYYY/MM/DD/*.nt` batch
-files and merged `YYYY/MM/DD.nt` files, and does not write `graph.nt`.
+`config.json`, `sync-state.json`, `qlever-dir-state.json`, `moderation.json`
+(held comments, join requests and the moderation log; see
+[Discussions](#discussions-srcdiscussions)). The QLever store keeps the graph
+under `QLEVER_DIR_GRAPH_DIR` instead, as `YYYY/MM/DD/*.nt` batch files and
+merged `YYYY/MM/DD.nt` files, and does not write `graph.nt`.
 
 ## Web client (`web/`)
 
 A single-page application. It reads with SPARQL, writes by publishing signed
 events to the node's relay, and listens on the same relay for new events.
+
+**Base path (`lib/base_path.ts`, `lib/route_match.ts`).** The client is served
+at `/`, or at `/app/` when the node serves a site. The node then rewrites the
+`<base href="/">` of `index.html` to `<base href="/app/">`, and the client reads
+its base from `document.baseURI`, so one bundle works under both. The routes
+below are in-app paths: under `/app/` each is prefixed with `/app`
+(`/app/reads`, `/app/p/<npub>`, and `/app/` for Home). The API, `/sparql`,
+Blossom and the relay keep their paths at the root of the origin.
 
 | Route                      | View                                                               |
 | -------------------------- | ------------------------------------------------------------------ |
@@ -477,22 +630,41 @@ events to the node's relay, and listens on the same relay for new events.
 | `/notifications`           | Replies, mentions and reactions                                    |
 | `/search`                  | People, notes and articles                                         |
 | `/network`                 | The node: social graph, relays, replication, SPARQL console        |
-| `/settings`                | Owner settings and the owner's relay list (NIP-65)                 |
+| `/settings`                | Owner settings: the node, discussions, the community, relay list   |
 | `/share`                   | Share target: what another app shared, as the draft of a new note  |
+
+**Settings and profiles for sites.** For the owner, the settings page has a
+section for discussions (`components/DiscussionSettings.tsx`: origins, visitor
+comments, proof of work, how long held comments and the log are kept, erasing
+the log) and one for the community (`components/CommunitySettings.tsx`: the
+`community.*` settings, and the owner's two NIP-51 sets with the name,
+description, image and moderators). On a profile, a moderator of the community
+sees a control that adds the person to, or removes them from, the moderator's
+own member set (`components/CommunityMemberButton.tsx`). A set is always read
+from the node first and published with all its other tags kept
+(`lib/community_sets.ts`).
 
 **Installable app (PWA).** `web/static/manifest.webmanifest` and the service
 worker `web/static/sw.js` (registered by `lib/pwa.ts`, only in a secure context)
-make the client installable. The service worker keeps the shell (index.html,
-bundle, styles, icons) network-first, so the installed app opens offline; relay,
-API, SPARQL and Blossom requests never touch it. The manifest declares a share
-target: `POST /share` with `title`, `text`, `url` and image or video `files`.
-The service worker answers it, puts the files in the `scuttlesaurus-share` cache
-and redirects to `/share?title=…&text=…&url=…&files=<n>`; the view
-(`lib/share.ts`) turns title, text and link into the draft (a link in the text,
-as several Android apps send it, counts as the link), offers to open a shared
-Nostr reference (`npub…`, `nostr:note…`, `https://njump.me/nevent…`) in the
-client, and uploads the files to Blossom and attaches them. Should the browser
-post before the service worker controls the page, the node answers `POST /share`
+make the client installable. The manifest's URLs are relative and the worker is
+registered with the base path as its scope, so with a site the installed app is
+`/app/` and its share target `/app/share`. A worker of the client found under
+another scope (the root worker of a node from before its site) is unregistered;
+the client tells its own workers from a site's by asking them
+(`scuttlesaurus:who`), and an old root worker that cannot answer only when
+`/sw.js` is gone, so a site's own `/sw.js` keeps its worker. The service worker
+keeps the shell (index.html, bundle, styles, icons) network-first, so the
+installed app opens offline; relay, API, SPARQL and Blossom requests never touch
+it, and only a navigation to a client route refreshes the kept index.html (an
+HTML blob of Blossom does not). The manifest declares a share target:
+`POST /share` with `title`, `text`, `url` and image or video `files`. The
+service worker answers it, puts the files in the `scuttlesaurus-share` cache and
+redirects to `/share?title=…&text=…&url=…&files=<n>`; the view (`lib/share.ts`)
+turns title, text and link into the draft (a link in the text, as several
+Android apps send it, counts as the link), offers to open a shared Nostr
+reference (`npub…`, `nostr:note…`, `https://njump.me/nevent…`) in the client,
+and uploads the files to Blossom and attaches them. Should the browser post
+before the service worker controls the page, the node answers `POST /share`
 itself (`src/http/share.ts`) with the same redirect, without the files.
 
 Identity is one of: a NIP-07 browser extension, a signer app over NIP-46, a
@@ -563,3 +735,21 @@ buttons are not shown.
   and voice are kept in `localStorage`. Without a chosen voice, a note with a
   NIP-32 `l` label (`ISO-639-1`) is read with a voice of its language. The note
   being read is outlined and scrolled into view.
+
+## Element library (`web/elements/`)
+
+The custom elements of [SITES.md](SITES.md#24-the-library), bundled by
+`scripts/build.ts` from `web/elements/main.ts` into one ES module without
+imports, `web/dist/scuttlesaurus.js`, which the node serves as
+`/scuttlesaurus.js`. The baseline stylesheet is `web/static/scuttlesaurus.css`.
+The library shares the session code of the web client
+(`web/src/lib/session.ts`), so on-site a visitor is signed in to both at once.
+
+| Directory     | Contents                                                                                                                |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `core/`       | The base element, states, templates and binding, fields, the sanitizer, the node and its API, NIP-98, the viewer        |
+| `site/`       | Site content elements, read with SPARQL: `ss-feed`, `ss-event`, `ss-profile`, `ss-members`, `ss-query`                  |
+| `discussion/` | `ss-comments`, `ss-compose`, `ss-relays`: relays of a page and of the viewer, the relay pool, the outbox, proof of work |
+| `moderation/` | `ss-moderation`, `ss-join`, and the moderators' actions on items of `ss-comments`                                       |
+| `login.ts`    | `ss-login` and the sign-in dialog                                                                                       |
+| `testing/`    | A `linkedom` document and a relay in the test process, for the tests                                                    |

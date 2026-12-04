@@ -1,6 +1,7 @@
 /**
  * What is fetched for an author and as which filters: the kinds and history
- * per social distance from `docs/ARCHITECTURE.md`, "What is fetched".
+ * per social distance from `docs/ARCHITECTURE.md`, "What is fetched", and the
+ * follow sets of moderators from `docs/SITES.md`, 2.10.
  * Replaceable and addressable kinds (NIP-01) have one current version each and
  * are asked for without a time limit; regular kinds only back to the horizon.
  * @module
@@ -68,6 +69,25 @@ export function fullWanted(
     unrestricted: false,
     horizonDays: days,
     ranged: true,
+  };
+}
+
+/** NIP-51 follow sets: the member sets of a community (`docs/SITES.md`, 2.10). */
+const FOLLOW_SET = 30000;
+
+/**
+ * The recipe for a moderator of the community: `wanted` plus their follow
+ * sets, which hold their member sets (`docs/SITES.md`, 2.10). The owner's
+ * recipe already asks for every kind and is returned as it is.
+ */
+export function withFollowSets(wanted: Wanted): Wanted {
+  if (wanted.unrestricted || wanted.replaceable.includes(FOLLOW_SET)) {
+    return wanted;
+  }
+  return {
+    ...wanted,
+    key: `${wanted.key}+sets`,
+    replaceable: [...wanted.replaceable, FOLLOW_SET],
   };
 }
 

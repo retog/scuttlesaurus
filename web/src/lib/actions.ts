@@ -1,5 +1,5 @@
 /**
- * What a person can do with a note: like, repost, delete, post. Every action
+ * What a person can do with a note: like, repost, delete, pin, post. Every action
  * updates the shared per-note state ({@link useNoteStats}, {@link hiddenNotes})
  * immediately and rolls it back with a toast when the relay refuses.
  *
@@ -17,6 +17,7 @@ import {
 import { ownerPubkey } from "./node.ts";
 import type { NoteEvent } from "./nostr.ts";
 import { postNote } from "./notes.ts";
+import { PIN_LIST_KIND, pinListWith, pinnedIds } from "./pin_list.ts";
 import { type Event, fetchEvents, subscribe } from "./relay.ts";
 import { route } from "./router.tsx";
 import { canSign, publish, session } from "./session.ts";
@@ -302,6 +303,98 @@ export async function deleteNote(note: NoteEvent): Promise<boolean> {
     toast(explainRefusal(error), "error");
     return false;
   }
+}
+
+// --- Pinned notes ------------------------------------------------------------------
+
+/** The signed-in person's pinned note ids (NIP-51 kind 10001), as loaded. */
+const pins = signal<{ viewer: string; ids: ReadonlySet<string> } | null>(
+  null,
+);
+let pinsLoading: string | undefined;
+let pinQueue: Promise<unknown> = Promise.resolve();
+
+/** The newest stored pin list of `pubkey`, if any. */
+async function newestPinList(pubkey: string): Promise<Event | undefined> {
+  const events = await fetchEvents([{
+    kinds: [PIN_LIST_KIND],
+    authors: [pubkey],
+    limit: 1,
+  }]);
+  return events.toSorted((a, b) => b.created_at - a.created_at)[0];
+}
+
+/** Load the pin list of `viewer` once; errors leave it unloaded. */
+export async function loadPins(viewer: string): Promise<void> {
+  if (pins.peek()?.viewer === viewer || pinsLoading === viewer) return;
+  pinsLoading = viewer;
+  try {
+    const latest = await newestPinList(viewer);
+    if (pins.peek()?.viewer === viewer) return;
+    pins.value = { viewer, ids: new Set(pinnedIds(latest?.tags ?? [])) };
+  } catch {
+    // the pin button just stays hidden
+  } finally {
+    if (pinsLoading === viewer) pinsLoading = undefined;
+  }
+}
+
+/**
+ * Whether `viewer` has pinned note `id`; `undefined` while the pin list is
+ * not loaded. Reading it in a component subscribes to changes.
+ */
+export function pinState(
+  viewer: string | undefined,
+  id: string,
+): boolean | undefined {
+  const state = pins.value;
+  if (!viewer || !state || state.viewer !== viewer) return undefined;
+  return state.ids.has(id);
+}
+
+function setPinned(viewer: string, id: string, pinned: boolean): void {
+  const state = pins.peek();
+  if (!state || state.viewer !== viewer) return;
+  const ids = new Set(state.ids);
+  if (pinned) ids.add(id);
+  else ids.delete(id);
+  pins.value = { viewer, ids };
+}
+
+/**
+ * Pin one of the viewer's own notes to their profile, or unpin it (NIP-51:
+ * kind 10001). Reads the newest pin list, adds or removes exactly the `e` tag
+ * of the note (new pins at the end) and keeps every other tag and the
+ * content. The state updates at once and rolls back with a toast when the
+ * relay refuses.
+ */
+export function setPin(note: NoteEvent, pinned: boolean): Promise<void> {
+  if (!signedIn()) return Promise.resolve();
+  const me = session.value?.pubkey;
+  if (!me || me !== note.pubkey) {
+    toast("You can only pin your own notes.", "error");
+    return Promise.resolve();
+  }
+  setPinned(me, note.id, pinned);
+  const run = pinQueue.then(async () => {
+    try {
+      const latest = await newestPinList(me);
+      const tags = pinListWith(latest?.tags ?? [], note.id, pinned);
+      if (!tags) return;
+      await publish({
+        kind: PIN_LIST_KIND,
+        created_at: Math.max(now(), (latest?.created_at ?? 0) + 1),
+        content: latest?.content ?? "",
+        tags,
+      });
+      toast(pinned ? "Pinned to your profile." : "Unpinned.", "success");
+    } catch (error) {
+      setPinned(me, note.id, !pinned);
+      toast(explainRefusal(error), "error");
+    }
+  });
+  pinQueue = run.catch(() => undefined);
+  return run;
 }
 
 // --- Unread notifications ---------------------------------------------------------

@@ -459,6 +459,7 @@ Deno.test("NIP-11 information document", () =>
       46,
       50,
       65,
+      73,
     ]);
     assertEquals(document.limitation, {
       max_subscriptions: 20,
@@ -475,6 +476,25 @@ Deno.test("NIP-11 information document", () =>
     config.name = "Renamed";
     const renamed = await relay.info(new Request("http://127.0.0.1/")).json();
     assertEquals(renamed.name, "Renamed");
+  }));
+
+Deno.test("NIP-11 lists NIP-13 and the difficulty when held comments need proof of work", () =>
+  withRelay(async ({ relay, config }) => {
+    const read = () => relay.info(new Request("http://127.0.0.1/")).json();
+    const without = await read();
+    assertFalse(without.supported_nips.includes(13));
+    assert(without.supported_nips.includes(22));
+    assert(without.supported_nips.includes(73));
+    assertFalse("min_pow_difficulty" in without.limitation);
+
+    config.discussions.powBits = 12;
+    const withPow = await read();
+    assert(withPow.supported_nips.includes(13));
+    assertEquals(withPow.limitation.min_pow_difficulty, 12);
+    assertEquals(
+      withPow.supported_nips,
+      [...withPow.supported_nips].sort((a: number, b: number) => a - b),
+    );
   }));
 
 Deno.test("NIP-11 document omits pubkey while there is no owner", () =>

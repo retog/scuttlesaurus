@@ -4,11 +4,20 @@
  * `POST /share` itself and keeps shared files; this handler is the fallback for
  * a browser that posts before the service worker controls the page. It keeps
  * the title, text and URL and redirects to the client's share view.
+ *
+ * The manifest names the action relative to the client's base, so the path is
+ * `/share` without a site and `/app/share` with one (`docs/SITES.md`, 2.3).
+ * With a site, `/share` is still answered, for an app installed before the
+ * site whose manifest has not been refreshed yet; both redirect to the share
+ * view under `/app/`.
  * @module
  */
 
-/** Path the manifest names as the share target's action. */
+/** Path the manifest's share action resolves to without a site. */
 export const SHARE_PATH = "/share";
+
+/** Path the manifest's share action resolves to with a site (`/app/`). */
+export const APP_SHARE_PATH = "/app/share";
 
 /**
  * How much of a shared form is read here. A larger one carries files, which
@@ -21,10 +30,16 @@ const FIELDS = ["title", "text", "url"] as const;
 type Field = typeof FIELDS[number];
 
 /**
- * Answer a shared form with a `303` to `/share?title=…&text=…&url=…`. Files are
- * not kept; `files=dropped` tells the view that some were left behind.
+ * Answer a shared form with a `303` to `<view>?title=…&text=…&url=…`. Files
+ * are not kept; `files=dropped` tells the view that some were left behind.
+ *
+ * @param view The path of the client's share view: {@link SHARE_PATH}, or
+ *   {@link APP_SHARE_PATH} when the client is served under `/app/`.
  */
-export async function receiveShare(request: Request): Promise<Response> {
+export async function receiveShare(
+  request: Request,
+  view: string = SHARE_PATH,
+): Promise<Response> {
   const target = new URLSearchParams();
   const contentType = request.headers.get("content-type") ?? "";
   const { bytes, complete } = await readPrefix(request, MAX_SHARE_BODY);
@@ -59,7 +74,7 @@ export async function receiveShare(request: Request): Promise<Response> {
   const query = target.toString();
   return new Response(null, {
     status: 303,
-    headers: { Location: SHARE_PATH + (query ? `?${query}` : "") },
+    headers: { Location: view + (query ? `?${query}` : "") },
   });
 }
 

@@ -13,6 +13,7 @@ import { Avatar } from "../components/Avatar.tsx";
 import { AuthorName } from "../components/AuthorName.tsx";
 import { Button, IconButton } from "../components/Button.tsx";
 import { Composer } from "../components/Composer.tsx";
+import { DiscussionSettings } from "../components/DiscussionSettings.tsx";
 import { EmptyState } from "../components/EmptyState.tsx";
 import { HopBadge } from "../components/HopBadge.tsx";
 import { Logo, LogoMark } from "../components/Logo.tsx";
@@ -30,6 +31,7 @@ import { toast } from "../components/Toast.tsx";
 import {
   ARTICLE_MARKDOWN,
   ARTICLES,
+  CONFIG,
   GRAPH,
   NOTES,
   PEOPLE,
@@ -308,6 +310,13 @@ export default function GalleryView() {
             onCancel={() => {}}
           />
         </div>
+      </Section>
+
+      <Section
+        title="Settings: discussions"
+        note="The owner's discussion settings, with DISCUSSION_POW_BITS locked. Saving needs a node."
+      >
+        <DiscussionSettings config={CONFIG} />
       </Section>
 
       <Section title="Dialogs and toasts">

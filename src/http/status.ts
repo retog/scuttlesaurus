@@ -1,12 +1,14 @@
 /**
  * The public documents of the node: the status (`/api/status`) and the social
- * graph (`/api/graph`). Contract: `docs/ARCHITECTURE.md`, "Node API".
+ * graph (`/api/graph`). Contract: `docs/ARCHITECTURE.md`, "Node API"; the
+ * `site`, `community` and `discussions` fields: `docs/SITES.md`, 2.2.
  * @module
  */
 import denoJson from "../../deno.json" with { type: "json" };
 import type {
   Config,
   EventStore,
+  Lane,
   Node,
   ReplicationStatus,
   StoreStats,
@@ -32,6 +34,19 @@ export interface StatusDocument {
   authorsByHop: number[];
   replication: ReplicationStatus;
   connections: number;
+  /** Whether the node serves a site (`site.dir` is set). */
+  site: boolean;
+  /**
+   * The community address `30000:<owner hex>:<id>`, or null when
+   * `community.id` is unset or the node has no owner.
+   */
+  community: string | null;
+  /** Where hosted discussions live and who may join them. */
+  discussions: {
+    /** The own origin first, then `discussions.origins`. */
+    origins: string[];
+    visitors: Lane;
+  };
 }
 
 /** How long store statistics are reused, in milliseconds. */
@@ -84,7 +99,32 @@ export async function statusDocument(
     authorsByHop: authorsByHop(node),
     replication: node.replicator.status(),
     connections: node.relay.connections(),
+    site: config.site.dir !== undefined,
+    community: communityAddress(config),
+    discussions: {
+      origins: discussionOrigins(config, base),
+      visitors: config.discussions.visitors,
+    },
   };
+}
+
+/**
+ * The community address, when `community.id` is set and the node has an
+ * owner (`docs/SITES.md`, 2.1 and 2.2).
+ */
+export function communityAddress(config: Config): string | null {
+  const { id } = config.community;
+  if (id === undefined || config.owner === undefined) return null;
+  return `30000:${config.owner}:${id}`;
+}
+
+/**
+ * The origins whose discussions the node hosts: the own origin (that of the
+ * external base URL), then the configured ones without it.
+ */
+function discussionOrigins(config: Config, base: string): string[] {
+  const own = new URL(base).origin;
+  return [own, ...config.discussions.origins.filter((o) => o !== own)];
 }
 
 /** The social graph document: `{ owner, hops, distances }`. */
