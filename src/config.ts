@@ -790,7 +790,6 @@ function checkHorizonDays(value: unknown): number[] {
   return value;
 }
 
-/** A header value, or `null` for none. */
 /**
  * A `Content-Security-Policy` value or `null` (off). The value must be usable
  * as an HTTP header value: printable ASCII, spaces and tabs only. Anything
