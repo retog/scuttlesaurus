@@ -25,7 +25,7 @@
  * `ss-reply` on `document` with `{ event }`; `dismiss` removes the viewer's
  * own outbox entry. `remove` and `admit` are moderator actions (2.16): the
  * elements carrying them are removed from the item for everybody but
- * moderators (and `remove` from external items and from items the node's
+ * moderators of the element's node (and `remove` from external items and from items the node's
  * relay did not deliver, `admit` from home items); what they do is registered with {@link registerCommentAction} by the
  * moderation elements.
  *
@@ -46,7 +46,8 @@ import {
 } from "../core/fields.ts";
 import { sanitizeHtml } from "../core/sanitize.ts";
 import { nodeStatus, relayOf } from "../core/node.ts";
-import { getViewer, type Viewer } from "../core/viewer.ts";
+import { getViewer } from "../core/viewer.ts";
+import { viewerModerates } from "../moderation/actions.ts";
 import {
   askNodeStatus,
   entriesFor,
@@ -126,30 +127,26 @@ export function registerCommentAction(
   };
 }
 
-/** Whether `viewer` may see moderator actions. */
-export function isModerator(viewer: Pick<Viewer, "role">): boolean {
-  return viewer.role === "moderator" || viewer.role === "owner";
-}
-
 /**
  * Whether a control with `data-ss-action="<action>"` stays in an item
  * (2.16): `remove` only on `home` items that the relay of the element's node
  * delivered (`nodeRelay`; only the node can remove what it stores) and
- * `admit` only on `external` items, both for moderators only; `dismiss` only
+ * `admit` only on `external` items, both only when the viewer moderates the
+ * element's node (`moderator`, see {@link viewerModerates}); `dismiss` only
  * on the viewer's outbox entries.
  */
 export function actionAllowed(
   action: string,
   item: Item,
-  viewer: Pick<Viewer, "role">,
+  moderator: boolean,
   inOutbox: boolean,
   nodeRelay = false,
 ): boolean {
   switch (action) {
     case "remove":
-      return isModerator(viewer) && item.source === "home" && nodeRelay;
+      return moderator && item.source === "home" && nodeRelay;
     case "admit":
-      return isModerator(viewer) && item.source === "external";
+      return moderator && item.source === "external";
     case "dismiss":
       return inOutbox;
     default:
@@ -637,7 +634,9 @@ export class SsComments extends SsElement {
 
   /** Remove the controls of actions this viewer may not use (2.16). */
   #pruneActions(): void {
-    const viewer = getViewer();
+    // The role is the one on the page's node: it says nothing about another
+    // node named by this element's `node` attribute.
+    const moderator = viewerModerates(this.node);
     for (const node of this.renderer.insertedNodes()) {
       const item = this.#itemOf.get(node);
       if (!item || node.nodeType !== 1) continue;
@@ -650,7 +649,7 @@ export class SsComments extends SsElement {
         const action = control.getAttribute("data-ss-action") ?? "";
         const inOutbox = this.#outbox.has(item.id ?? "");
         const nodeRelay = this.#nodeDelivered(item.id);
-        if (!actionAllowed(action, item, viewer, inOutbox, nodeRelay)) {
+        if (!actionAllowed(action, item, moderator, inOutbox, nodeRelay)) {
           control.remove();
         }
       }

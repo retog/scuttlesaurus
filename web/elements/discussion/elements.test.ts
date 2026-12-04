@@ -654,6 +654,47 @@ test("ss-comments: remove only on items the node's relay delivered", async () =>
   }
 });
 
+test("ss-comments: no moderator controls for another node than the page's", async () => {
+  await reset();
+  const pageRelay = relay();
+  const otherRelay = relay();
+  const httpOf = (r: FakeRelay) =>
+    r.url.replace("ws://", "http://").replace(/\/$/, "");
+  const pageNode = httpOf(pageRelay);
+  const otherNode = httpOf(otherRelay);
+  const meta = document.createElement("meta");
+  meta.setAttribute("name", "ss-node");
+  meta.setAttribute("content", pageNode);
+  document.head.append(meta);
+  try {
+    // A moderator of the page's node, nobody on the other node.
+    http.set(`${pageNode}/api/community/role/${VIEWER}`, {
+      role: "moderator",
+    });
+    invalidateNode();
+    await loginWithExtension();
+    await refreshViewer();
+    const onOther = comment(alice, "on the other node");
+    otherRelay.events.push(onOther);
+    const comments = mount(
+      `<ss-comments root="${URL_ROOT}" node="${otherNode}" relays="${otherRelay.url}" viewer-relays="off"></ss-comments>`,
+    );
+    await settled(comments, "ready");
+    const actionsOf = (id: string) =>
+      Array.from(
+        comments.querySelectorAll(
+          `article[data-ss-id="${id}"] [data-ss-action]`,
+        ),
+      ).map((c) => c.getAttribute("data-ss-action"));
+    assertEquals(actionsOf(onOther.id), ["reply"]);
+  } finally {
+    meta.remove();
+    invalidateNode();
+    await reset();
+    await refreshViewer();
+  }
+});
+
 test("ss-relays: no connection to relays beyond the effective viewer relays", async () => {
   await reset();
   const home = relay();
