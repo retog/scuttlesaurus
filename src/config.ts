@@ -880,7 +880,8 @@ export const MAX_ROLE_NAME = 80;
  * `{ id, name, requests }`. `id` matches `^[a-z0-9-]{1,32}$`, is not
  * `moderators` and is unique; `name` is 1 to {@link MAX_ROLE_NAME}
  * characters after trimming; `requests` is `off` (the default) or
- * `moderated`. Other keys are dropped.
+ * `moderated`; `visibility` is `private` (the default) or `public`. Other
+ * keys are dropped.
  */
 function checkRoles(value: unknown): AdditionalRole[] {
   if (!Array.isArray(value)) {
@@ -915,7 +916,13 @@ function checkRoles(value: unknown): AdditionalRole[] {
     if (requests !== "off" && requests !== "moderated") {
       throw new Error(`requests of role ${id} must be one of off, moderated`);
     }
-    roles.push({ id, name: text, requests });
+    const visibility = item.visibility ?? "private";
+    if (visibility !== "private" && visibility !== "public") {
+      throw new Error(
+        `visibility of role ${id} must be one of private, public`,
+      );
+    }
+    roles.push({ id, name: text, requests, visibility });
   }
   return roles;
 }

@@ -32,11 +32,12 @@ import {
   methodNotAllowed,
 } from "./respond.ts";
 
-/** An endpoint; `match` holds the path parameter, if the path has one. */
+/** An endpoint; `match` and `more` hold the path parameters, if any. */
 type Endpoint = (
   node: Node,
   request: Request,
   match: string,
+  ...more: string[]
 ) => Promise<Response>;
 
 /** A path pattern and the endpoint for each method. */
@@ -69,6 +70,14 @@ const ROUTES: Route[] = [
     pattern: /^\/api\/community\/requests\/([^/]+)$/,
     methods: { DELETE: deleteRequest },
   },
+  {
+    pattern: /^\/api\/community\/roles\/([^/]+)\/holders$/,
+    methods: { GET: getHolders, POST: postHolder },
+  },
+  {
+    pattern: /^\/api\/community\/roles\/([^/]+)\/holders\/([^/]+)$/,
+    methods: { DELETE: deleteHolder },
+  },
 ];
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -93,13 +102,16 @@ export function handleDiscussionsApi(
     if (endpoint === undefined) {
       return Promise.resolve(methodNotAllowed(Object.keys(route.methods)));
     }
-    let parameter: string;
+    let parameters: string[];
     try {
-      parameter = decodeURIComponent(match[1] ?? "");
+      parameters = match.length > 1
+        ? match.slice(1).map((part) => decodeURIComponent(part ?? ""))
+        : [""];
     } catch {
       return Promise.resolve(errorResponse(400, "malformed path"));
     }
-    return endpoint(node, request, parameter);
+    const [first, ...more] = parameters;
+    return endpoint(node, request, first, ...more);
   }
   return undefined;
 }
@@ -289,22 +301,44 @@ function getCommunity(node: Node): Promise<Response> {
 
 /**
  * `GET /api/community/role/<pubkey hex>`: the role (`pending` for a visitor
- * who asked to join), the additional roles held and those asked for.
+ * who asked to join), the additional roles held and those asked for. Private
+ * roles (2.10.1) are left out unless the request is NIP-98 signed by that
+ * pubkey or by a moderator; a signature that does not verify is a 401.
  */
-function getRole(
+async function getRole(
   node: Node,
-  _request: Request,
+  request: Request,
   pubkey: string,
 ): Promise<Response> {
   if (!HEX64.test(pubkey)) throw new HttpError(400, "not a hex public key");
+  let insider = false;
+  if (request.headers.has("authorization")) {
+    const authorized = await authorizeSigner(
+      request,
+      node.configManager.config,
+      NO_BODY,
+      {
+        allowed: (signer) =>
+          signer === pubkey || node.community.isModerator(signer),
+        refusal: "only this person and moderators see their private roles",
+      },
+    );
+    if (authorized instanceof Response) return authorized;
+    insider = true;
+  }
+  const shown = (id: string) =>
+    insider ||
+    node.configManager.config.community.roles.some((role) =>
+      role.id === id && role.visibility === "public"
+    );
   const role = node.community.role(pubkey);
-  return Promise.resolve(jsonResponse({
+  return jsonResponse({
     role: role === "visitor" && node.discussions.hasRequest(pubkey)
       ? "pending"
       : role,
-    roles: node.community.additionalRoles(pubkey),
-    pendingRoles: node.discussions.pendingRoles(pubkey),
-  }));
+    roles: node.community.additionalRoles(pubkey).filter(shown),
+    pendingRoles: node.discussions.pendingRoles(pubkey).filter(shown),
+  });
 }
 
 /** The `role` of a request body or query: absent, or a role id. */
@@ -446,4 +480,91 @@ async function deleteRequest(
       404,
       role === undefined ? "no such join request" : "no such role request",
     );
+}
+
+// --- holders of additional roles ---------------------------------------------------
+
+/** The configured role `id`. @throws {HttpError} 404 when there is none. */
+function configuredRole(node: Node, id: string) {
+  const role = node.community.address() === undefined
+    ? undefined
+    : node.configManager.config.community.roles.find((r) => r.id === id);
+  if (!role) throw new HttpError(404, "this community has no such role");
+  return role;
+}
+
+/**
+ * `GET /api/community/roles/<id>/holders` (moderator): for a private role
+ * every grant, with whether it counts now; for a public role the holders.
+ */
+async function getHolders(
+  node: Node,
+  request: Request,
+  id: string,
+): Promise<Response> {
+  const authorized = await authorizeModerator(node, request, NO_BODY, false);
+  if (authorized instanceof Response) return authorized;
+  const role = configuredRole(node, id);
+  return jsonResponse({
+    holders: role.visibility === "private"
+      ? node.community.grants(id)
+      : [...node.community.holders(id)].map((pubkey) => ({
+        pubkey,
+        active: true,
+      })),
+  });
+}
+
+/**
+ * `POST /api/community/roles/<id>/holders` (moderator) with
+ * `{ "pubkey": hex }`: grant a private role to a member.
+ */
+async function postHolder(
+  node: Node,
+  request: Request,
+  id: string,
+): Promise<Response> {
+  const parsed = await moderatorBody(node, request);
+  if (parsed instanceof Response) return parsed;
+  const pubkey = parsed.json.pubkey;
+  if (typeof pubkey !== "string" || !HEX64.test(pubkey)) {
+    throw new HttpError(400, "pubkey must be a hex public key");
+  }
+  const outcome = await node.discussions.grantRole(id, pubkey, parsed.call);
+  switch (outcome.status) {
+    case "granted":
+      return noContent();
+    case "holder":
+      return jsonResponse({ status: "holder" }, 200);
+    case "unknown":
+      return errorResponse(404, "this community has no such role");
+    case "public":
+      return errorResponse(
+        409,
+        "this role is public: grant it by adding the person to your role set",
+      );
+    case "not-member":
+      return errorResponse(422, "not a member of the community");
+  }
+}
+
+/**
+ * `DELETE /api/community/roles/<id>/holders/<pubkey>` (moderator): withdraw
+ * a grant of a private role.
+ */
+async function deleteHolder(
+  node: Node,
+  request: Request,
+  id: string,
+  pubkey: string,
+): Promise<Response> {
+  const authorized = await authorizeModerator(node, request, NO_BODY, false);
+  if (authorized instanceof Response) return authorized;
+  if (!HEX64.test(pubkey ?? "")) {
+    throw new HttpError(400, "not a hex public key");
+  }
+  const call = callOf(node, request, authorized, null);
+  return await node.discussions.revokeRole(id, pubkey, call)
+    ? noContent()
+    : errorResponse(404, "no such grant");
 }

@@ -62,8 +62,13 @@ async function withDiscussions(
     joinRequests: "moderated",
     visitorPosts: "moderated",
     roles: [
-      { id: "association", name: "Association member", requests: "moderated" },
-      { id: "choir", name: "Choir", requests: "off" },
+      {
+        id: "association",
+        name: "Association member",
+        requests: "moderated",
+        visibility: "private",
+      },
+      { id: "choir", name: "Choir", requests: "off", visibility: "public" },
     ],
   };
   configure(config);
@@ -1047,4 +1052,53 @@ Deno.test("role requests: kept across a restart", () =>
     const [request] = await reopened.requests();
     assertEquals(request.role, "association");
     assertEquals(request.message, "hi");
+  }));
+
+Deno.test("private roles: granting erases the request and is logged, as is revoking", () =>
+  withDiscussions(async ({ discussions, roles, config }) => {
+    const visitor = keyPair();
+    await discussions.requestRole(member.pubkey, "association", "", "a");
+    assertEquals(
+      await discussions.grantRole(
+        "association",
+        member.pubkey,
+        callBy(moderator),
+      ),
+      { status: "granted" },
+    );
+    assertEquals(discussions.pendingRoles(member.pubkey), []);
+    assertEquals(await discussions.requests(), []);
+    assertEquals(roles.holders?.association, [member.pubkey]);
+    assertEquals(
+      await discussions.grantRole("association", member.pubkey, callBy(owner)),
+      { status: "holder" },
+    );
+    assertEquals(
+      await discussions.grantRole("association", visitor.pubkey, callBy(owner)),
+      { status: "not-member" },
+    );
+    assertEquals(
+      await discussions.grantRole("choir", member.pubkey, callBy(owner)),
+      { status: "public" },
+    );
+    assertEquals(
+      await discussions.grantRole("board", member.pubkey, callBy(owner)),
+      { status: "unknown" },
+    );
+    assert(
+      await discussions.revokeRole("association", member.pubkey, callBy(owner)),
+    );
+    assertFalse(
+      await discussions.revokeRole("association", member.pubkey, callBy(owner)),
+    );
+    const [revoked, granted] = await discussions.log({ limit: 2 });
+    assertEquals(
+      [revoked.action, revoked.target, revoked.role],
+      ["revoke-role", member.pubkey, "association"],
+    );
+    assertEquals(
+      [granted.action, granted.moderator],
+      ["grant-role", moderator.pubkey],
+    );
+    config.community.id = undefined;
   }));

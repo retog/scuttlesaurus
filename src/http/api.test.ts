@@ -301,7 +301,10 @@ Deno.test("GET and PUT /api/config carry discussions and community", async () =>
         community: {
           id: "gardeners",
           joinRequests: "moderated",
-          roles: [{ id: "association", name: "Association member" }],
+          roles: [{
+            id: "association",
+            name: "Association member",
+          }],
         },
       })),
       200,
@@ -319,6 +322,7 @@ Deno.test("GET and PUT /api/config carry discussions and community", async () =>
         id: "association",
         name: "Association member",
         requests: "off",
+        visibility: "private",
       }],
     });
     assertEquals(fixture.node.configManager.config.community.id, "gardeners");

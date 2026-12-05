@@ -1,13 +1,15 @@
 /**
  * Roles on this node: owner, moderators, members and visitors, from the
  * owner's NIP-51 sets and mute list, and the holders of additional roles from
- * the moderators' role sets. Contract: `docs/SITES.md`, 2.9, 2.10 and 2.10.1.
+ * the moderators' role sets (public roles) or the node's own grants (private
+ * roles). Contract: `docs/SITES.md`, 2.9, 2.10 and 2.10.1.
  * @module
  */
 import type { CommunityRoles, Config, EventStore } from "../types.ts";
 import { type CommunityRolesOptions, StoreCommunityRoles } from "./roles.ts";
 
 export type { CommunityRolesOptions } from "./roles.ts";
+export { GRANTS_FILE, RoleGrants } from "./grants.ts";
 export { communityAddress, moderatorSetId, roleSetId } from "./compute.ts";
 
 /**
@@ -47,6 +49,9 @@ export function ownerOnlyRoles(config: Config): CommunityRoles {
     members: () => new Set(config.owner === undefined ? [] : [config.owner]),
     additionalRoles: () => [],
     holders: () => new Set(),
+    grants: () => [],
+    grant: () => Promise.resolve(false),
+    revoke: () => Promise.resolve(false),
     info: () => undefined,
     recompute: () => Promise.resolve(),
     onChange: () => () => {},

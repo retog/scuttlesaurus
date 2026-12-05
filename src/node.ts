@@ -8,7 +8,7 @@
 import { loadConfig } from "./config.ts";
 import { openEventStore, openTripleStore } from "./store/mod.ts";
 import { createSocialGraph } from "./social/mod.ts";
-import { createCommunityRoles } from "./community/mod.ts";
+import { createCommunityRoles, RoleGrants } from "./community/mod.ts";
 import { openDiscussions } from "./discussions/mod.ts";
 import { createReplicator } from "./replication/mod.ts";
 import { createRelayServer } from "./relay/mod.ts";
@@ -69,7 +69,9 @@ export async function startNode(
   try {
     graph = createSocialGraph(events, config);
     await graph.recompute();
-    community = createCommunityRoles(events, config);
+    community = createCommunityRoles(events, config, {
+      grants: await RoleGrants.open(config.dataDir),
+    });
     await community.recompute();
 
     discussions = await openDiscussions({ events, graph, community, config });

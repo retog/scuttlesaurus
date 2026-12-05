@@ -1,13 +1,14 @@
 /**
  * Computing the roles of a node from the store: the moderators from the
  * owner's moderator set, the members from the member sets of the moderators,
- * minus the owner's mute list, and the holders of each additional role from
- * the moderators' role sets, among the members. A pure read of the store; the
+ * minus the owner's mute list, and the holders of each additional role, among
+ * the members: from the moderators' role sets for a public role, from the
+ * node's own grants for a private one. A pure read of the store; the
  * object that keeps the result is in `roles.ts`. Contract: `docs/SITES.md`,
  * 2.9, 2.10 and 2.10.1.
  * @module
  */
-import type { EventStore, NostrEvent } from "../types.ts";
+import type { AdditionalRole, EventStore, NostrEvent } from "../types.ts";
 
 /** NIP-51 follow set: the kind of member sets and of the moderator set. */
 export const FOLLOW_SET = 30000;
@@ -109,17 +110,20 @@ function newestByAuthor(events: NostrEvent[], d: string) {
  * owner listed them by name, and the mute list still refuses their comments
  * (`docs/SITES.md`, 2.11).
  *
- * The holders of an additional role (2.10.1) are the pubkeys of the
- * moderators' sets with `d` = {@link roleSetId}, except muted ones, and only
- * those that are members: a role set does not make anybody a member.
+ * The holders of a public additional role (2.10.1) are the pubkeys of the
+ * moderators' sets with `d` = {@link roleSetId}; those of a private role the
+ * pubkeys granted it on the node (`grants`). Either way muted pubkeys are
+ * left out, and only members count: neither makes anybody a member.
  *
- * @param roleIds The ids of the additional roles (`community.roles`).
+ * @param roles The additional roles (`community.roles`).
+ * @param grants The grants of private roles, by role id.
  */
 export async function computeRoles(
   events: EventStore,
   owner: string | undefined,
   communityId: string | undefined,
-  roleIds: readonly string[] = [],
+  roles: readonly Pick<AdditionalRole, "id" | "visibility">[] = [],
+  grants: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): Promise<RoleSnapshot> {
   if (owner === undefined) return ownerOnlySnapshot(undefined);
   const muted = new Set(await events.mutes(owner));
@@ -140,7 +144,10 @@ export async function computeRoles(
   }
 
   const roleSets = new Map(
-    roleIds.map((roleId) => [roleId, roleSetId(communityId, roleId)]),
+    roles.filter((role) => role.visibility === "public").map((role) => [
+      role.id,
+      roleSetId(communityId, role.id),
+    ]),
   );
   const moderatorSets = await events.query([{
     kinds: [FOLLOW_SET],
@@ -155,14 +162,16 @@ export async function computeRoles(
     }
   }
   const holders = new Map<string, Set<string>>();
-  for (const [roleId, d] of roleSets) {
+  for (const role of roles) {
     const held = new Set<string>();
-    for (const set of newestByAuthor(moderatorSets, d).values()) {
-      for (const pubkey of listed(set)) {
-        if (members.has(pubkey) && !muted.has(pubkey)) held.add(pubkey);
-      }
+    const candidates = role.visibility === "public"
+      ? [...newestByAuthor(moderatorSets, roleSets.get(role.id)!).values()]
+        .flatMap(listed)
+      : [...grants.get(role.id) ?? []];
+    for (const pubkey of candidates) {
+      if (members.has(pubkey) && !muted.has(pubkey)) held.add(pubkey);
     }
-    holders.set(roleId, held);
+    holders.set(role.id, held);
   }
 
   const ownerSet = memberSets.get(owner);

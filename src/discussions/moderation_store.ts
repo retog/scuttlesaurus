@@ -306,6 +306,8 @@ const ACTIONS: ReadonlySet<ModerationAction> = new Set([
   "remove",
   "restore",
   "reject-request",
+  "grant-role",
+  "revoke-role",
 ]);
 
 function isLogEntry(value: unknown): value is LogEntry {

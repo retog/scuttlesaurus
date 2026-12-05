@@ -12,6 +12,7 @@ import type {
   Config,
   Discussions,
   EventStore,
+  GrantOutcome,
   HeldComment,
   IngestGate,
   JoinOutcome,
@@ -615,7 +616,8 @@ class NodeDiscussions implements Discussions {
   #moderatedHere(id: string): boolean {
     return this.#store.moderated.has(id) ||
       this.#store.log.some((entry) =>
-        entry.target === id && entry.action !== "reject-request"
+        entry.target === id && (entry.action === "admit" ||
+          entry.action === "remove" || entry.action === "restore")
       );
   }
 
@@ -733,6 +735,44 @@ class NodeDiscussions implements Discussions {
     });
     await this.#save();
     return { status: "pending" };
+  }
+
+  grantRole(
+    role: string,
+    pubkey: string,
+    call: ModeratorCall,
+  ): Promise<GrantOutcome> {
+    return this.#act(async (): Promise<GrantOutcome> => {
+      const config = this.#roleConfig(role);
+      if (this.#community.address() === undefined || config === undefined) {
+        return { status: "unknown" };
+      }
+      if (config.visibility !== "private") return { status: "public" };
+      if (
+        !this.#community.isMember(pubkey) || this.#community.isMuted(pubkey)
+      ) {
+        return { status: "not-member" };
+      }
+      if (!await this.#community.grant(role, pubkey)) {
+        return { status: "holder" };
+      }
+      // Granted: the request for it is settled.
+      this.#store.requests.delete(requestKey(pubkey, role));
+      await this.#record("grant-role", pubkey, call, role);
+      return { status: "granted" };
+    });
+  }
+
+  revokeRole(
+    role: string,
+    pubkey: string,
+    call: ModeratorCall,
+  ): Promise<boolean> {
+    return this.#act(async () => {
+      if (!await this.#community.revoke(role, pubkey)) return false;
+      await this.#record("revoke-role", pubkey, call, role);
+      return true;
+    });
   }
 
   rejectRequest(

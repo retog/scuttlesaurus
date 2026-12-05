@@ -707,14 +707,20 @@ Deno.test("additional roles: from config.json and the environment, which locks t
             id: "association",
             name: " Association member ",
             requests: "moderated",
+            visibility: "public",
           },
           { id: "choir", name: "Choir" } as never,
         ],
       },
     });
     const expected = [
-      { id: "association", name: "Association member", requests: "moderated" },
-      { id: "choir", name: "Choir", requests: "off" },
+      {
+        id: "association",
+        name: "Association member",
+        requests: "moderated",
+        visibility: "public",
+      },
+      { id: "choir", name: "Choir", requests: "off", visibility: "private" },
     ];
     assertEquals(manager.config.community.roles, expected);
     const again = await loadConfig({ DATA_DIR: dir });
@@ -728,7 +734,7 @@ Deno.test("additional roles: from config.json and the environment, which locks t
       COMMUNITY_ROLES: JSON.stringify([{ id: "board", name: "Board" }]),
     });
     assertEquals(locked.config.community.roles, [
-      { id: "board", name: "Board", requests: "off" },
+      { id: "board", name: "Board", requests: "off", visibility: "private" },
     ]);
     assert(locked.locked.has("community.roles"));
     await assertRejects(
@@ -747,6 +753,7 @@ Deno.test("additional roles: invalid lists are refused", async () => {
     [{ id: "a", name: "" }],
     [{ id: "a", name: "x".repeat(81) }],
     [{ id: "a", name: "x", requests: "open" }],
+    [{ id: "a", name: "x", visibility: "members" }],
     [{ id: "a", name: "x" }, { id: "a", name: "y" }],
     Array.from({ length: 21 }, (_, i) => ({ id: `r${i}`, name: "x" })),
   ];
