@@ -903,3 +903,12 @@ fieldset {
   gap: var(--s-3);
   margin-left: auto;
 }
+
+/* Additional community roles (docs/SITES.md 2.10.1) */
+.settings-role {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding-block: var(--s-2);
+  border-block-end: 1px solid var(--border);
+}

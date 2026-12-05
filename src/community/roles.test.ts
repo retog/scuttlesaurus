@@ -1,8 +1,8 @@
 /**
- * Tests of the community roles (`docs/SITES.md`, 2.10): moderators, member
- * sets by moderators only, mutes, superseded and deleted sets, nodes without
- * community or owner, automatic recomputation and change notification, on a
- * real event store.
+ * Tests of the community roles (`docs/SITES.md`, 2.10):
+ * moderators, member sets by moderators only, mutes, superseded and deleted
+ * sets, nodes without community or owner, holders of configured roles,
+ * automatic recomputation and change notification, on a real event store.
  * @module
  */
 import { assert, assertEquals } from "@std/assert";
@@ -11,7 +11,7 @@ import { MemoryTripleStore, testConfig } from "../testing/mod.ts";
 import { openEventStore } from "../store/mod.ts";
 import { identities, type Identity, sign } from "../store/test_util.ts";
 import type { CommunityRoles, Config, EventStore } from "../types.ts";
-import { createCommunityRoles } from "./mod.ts";
+import { createCommunityRoles, GRANTS_FILE, RoleGrants } from "./mod.ts";
 
 const NOW = Math.floor(Date.now() / 1000);
 const ID = "garden";
@@ -26,7 +26,11 @@ interface Fixture {
 /** A store, a config with the first identity as owner, and fast roles. */
 async function fixture(
   count: number,
-  options: { community?: string | null; owned?: boolean } = {},
+  options: {
+    community?: string | null;
+    owned?: boolean;
+    grants?: RoleGrants;
+  } = {},
 ): Promise<Fixture> {
   const people = identities(count);
   const owned = options.owned ?? true;
@@ -35,7 +39,10 @@ async function fixture(
     ? undefined
     : options.community ?? ID;
   const events = await openEventStore(new MemoryTripleStore(), config);
-  const roles = createCommunityRoles(events, config, { debounceMs: 20 });
+  const roles = createCommunityRoles(events, config, {
+    debounceMs: 20,
+    grants: options.grants,
+  });
   return { events, config, roles, people };
 }
 
@@ -230,6 +237,7 @@ Deno.test("info describes the community from the owner's set and the config", as
       name: ID,
       joinRequests: "off",
       visitorPosts: "off",
+      roles: [],
     });
 
     await set(f, owner, `${ID}-moderators`, [mod]);
@@ -254,6 +262,7 @@ Deno.test("info describes the community from the owner's set and the config", as
       image: "https://example.com/garden.png",
       joinRequests: "moderated",
       visitorPosts: "off",
+      roles: [],
     });
   } finally {
     await close(f);
@@ -382,5 +391,201 @@ Deno.test("concurrent recompute calls share a run", async () => {
     assertEquals(changes, 1);
   } finally {
     await close(f);
+  }
+});
+
+// --- Configured roles (2.10) ---------------------------------------------------
+
+const FLOWERS = {
+  id: "flowers",
+  name: "Flower growers",
+  visibility: "public" as const,
+};
+
+/** A fixture whose community has the public roles `flowers` and `bees`. */
+async function withRoles(
+  count: number,
+  options: { grants?: RoleGrants } = {},
+): Promise<Fixture> {
+  const f = await fixture(count, options);
+  f.config.community.roles = [
+    { ...FLOWERS, requests: "moderated" },
+    { id: "bees", name: "Beekeepers", requests: "off", visibility: "public" },
+  ];
+  return f;
+}
+
+Deno.test("role holders: members listed in a moderator's role set", async () => {
+  const f = await withRoles(6);
+  const [owner, mod, a, b, c, stranger] = f.people;
+  try {
+    await set(f, owner, `${ID}-moderators`, [mod]);
+    await set(f, owner, ID, [a, b, c]);
+    await set(f, owner, `${ID}-role-flowers`, [a]);
+    await set(f, mod, `${ID}-role-flowers`, [b, mod]);
+    await set(f, mod, `${ID}-role-bees`, [c]);
+    // Not a moderator: ignored.
+    await set(f, stranger, `${ID}-role-flowers`, [c]);
+    // Another role id that is not configured: ignored.
+    await set(f, owner, `${ID}-role-compost`, [a]);
+    await f.roles.recompute();
+    assertEquals(sorted(f.roles.holders("flowers")), keys([a, b, mod]));
+    assertEquals(sorted(f.roles.holders("bees")), keys([c]));
+    assertEquals(f.roles.holders("compost").size, 0);
+    assertEquals(f.roles.rolesOf(a.pubkey), ["flowers"]);
+    assertEquals(f.roles.rolesOf(c.pubkey), ["bees"]);
+    assertEquals(f.roles.rolesOf(stranger.pubkey), []);
+    // The role changes nothing of the role of 2.10.
+    assertEquals(f.roles.role(a.pubkey), "member");
+    assertEquals(f.roles.info()?.roles, [
+      { ...FLOWERS, requests: "moderated", holders: 3 },
+      {
+        id: "bees",
+        name: "Beekeepers",
+        requests: "off",
+        visibility: "public",
+        holders: 1,
+      },
+    ]);
+  } finally {
+    await close(f);
+  }
+});
+
+Deno.test("role holders: a role set makes nobody a member, and muted pubkeys hold nothing", async () => {
+  const f = await withRoles(5);
+  const [owner, mod, a, outsider, muted] = f.people;
+  try {
+    await set(f, owner, `${ID}-moderators`, [mod]);
+    await set(f, owner, ID, [a, muted]);
+    await set(f, owner, `${ID}-role-flowers`, [a, outsider, muted, mod]);
+    await mute(f, owner, [muted, mod]);
+    await f.roles.recompute();
+    assert(!f.roles.isMember(outsider.pubkey));
+    assertEquals(f.roles.rolesOf(outsider.pubkey), []);
+    assertEquals(f.roles.rolesOf(muted.pubkey), []);
+    // A muted moderator stays a member (2.10), but holds no role.
+    assert(f.roles.isMember(mod.pubkey));
+    assertEquals(sorted(f.roles.holders("flowers")), keys([a]));
+
+    // A holder who stops being a member stops holding the role.
+    await set(f, owner, ID, [], { created_at: NOW + 1 });
+    await f.roles.recompute();
+    assertEquals(f.roles.holders("flowers").size, 0);
+  } finally {
+    await close(f);
+  }
+});
+
+Deno.test("role holders: superseded and deleted role sets are ignored", async () => {
+  const f = await withRoles(4);
+  const [owner, a, b, c] = f.people;
+  try {
+    await set(f, owner, ID, [a, b, c]);
+    await set(f, owner, `${ID}-role-flowers`, [a], {
+      created_at: NOW - 10,
+    });
+    const current = await set(f, owner, `${ID}-role-flowers`, [b]);
+    await f.roles.recompute();
+    assertEquals(sorted(f.roles.holders("flowers")), keys([b]));
+    await f.events.add(sign(owner, 5, { tags: [["e", current.id]] }));
+    await f.roles.recompute();
+    assertEquals(f.roles.holders("flowers").size, 0);
+  } finally {
+    await close(f);
+  }
+});
+
+Deno.test("role holders: recomputed when a role set is stored, and on a configuration change", async () => {
+  const f = await withRoles(3);
+  const [owner, mod, a] = f.people;
+  let changes = 0;
+  f.roles.onChange(() => changes++);
+  try {
+    await set(f, owner, `${ID}-moderators`, [mod]);
+    await set(f, owner, ID, [a]);
+    await f.roles.recompute();
+    const before = changes;
+    await set(f, mod, `${ID}-role-bees`, [a]);
+    await until(
+      () => f.roles.rolesOf(a.pubkey).includes("bees"),
+      "the holder of the role",
+    );
+    assertEquals(changes, before + 1);
+
+    // The role is removed from the configuration: nobody holds it.
+    f.config.community.roles = [{ ...FLOWERS, requests: "off" }];
+    await f.roles.recompute();
+    assertEquals(f.roles.rolesOf(a.pubkey), []);
+    assertEquals(changes, before + 2);
+  } finally {
+    await close(f);
+  }
+});
+
+Deno.test("private roles: granted on the node, counted among members, kept across a restart", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "scuttle-grants-" });
+  const f = await fixture(5, { grants: await RoleGrants.open(dir) });
+  const [owner, mod, a, outsider, muted] = f.people;
+  f.config.community.roles = [
+    {
+      id: "flowers",
+      name: "Flower growers",
+      requests: "moderated",
+      visibility: "private",
+    },
+  ];
+  try {
+    await set(f, owner, `${ID}-moderators`, [mod]);
+    await set(f, owner, ID, [a, muted]);
+    // A public-style set for a private role grants nothing.
+    await set(f, owner, `${ID}-role-flowers`, [a]);
+    await mute(f, owner, [muted]);
+    await f.roles.recompute();
+    assertEquals(f.roles.holders("flowers").size, 0);
+
+    assert(await f.roles.grant("flowers", a.pubkey));
+    assert(!await f.roles.grant("flowers", a.pubkey), "granted already");
+    assert(await f.roles.grant("flowers", outsider.pubkey));
+    assert(await f.roles.grant("flowers", muted.pubkey));
+    assert(!await f.roles.grant("unknown", a.pubkey));
+    assertEquals(f.roles.rolesOf(a.pubkey), ["flowers"]);
+    // Stored, but not counted: not a member, or muted.
+    assertEquals(f.roles.rolesOf(outsider.pubkey), []);
+    assert(!f.roles.isMember(outsider.pubkey));
+    assertEquals(
+      f.roles.grants("flowers").map((g) => [g.pubkey, g.active]),
+      [[a.pubkey, true], [outsider.pubkey, false], [muted.pubkey, false]],
+    );
+    assertEquals(f.roles.info()?.roles[0].holders, 1);
+
+    // Nothing of it is an event.
+    assertEquals(
+      (await f.events.query([{ kinds: [30000] }])).length,
+      3,
+      "only the sets published above",
+    );
+    const file = JSON.parse(await Deno.readTextFile(`${dir}/${GRANTS_FILE}`));
+    assertEquals(file.grants.length, 3);
+
+    // A holder who stops being a member keeps the grant, which counts again
+    // once they are a member again.
+    await set(f, owner, ID, [muted], { created_at: NOW + 1 });
+    await f.roles.recompute();
+    assertEquals(f.roles.holders("flowers").size, 0);
+    await set(f, owner, ID, [a], { created_at: NOW + 2 });
+    await f.roles.recompute();
+    assertEquals(f.roles.rolesOf(a.pubkey), ["flowers"]);
+
+    assert(await f.roles.revoke("flowers", outsider.pubkey));
+    assert(!await f.roles.revoke("flowers", outsider.pubkey));
+    const reopened = await RoleGrants.open(dir);
+    assertEquals(
+      reopened.of("flowers").map((g) => g.pubkey),
+      [a.pubkey, muted.pubkey],
+    );
+  } finally {
+    await close(f);
+    await Deno.remove(dir, { recursive: true });
   }
 });

@@ -280,6 +280,14 @@ owner's mute list or a deletion request of a moderator is stored, and after a
 bookkeeping repair; and at once when the configuration changes. A change of
 roles changes nothing already stored.
 
+Members may carry roles ([SITES.md](SITES.md#210-roles)): the built-in
+`moderator`, and the roles configured in `community.roles`, which count only
+while their holder is a member. A public role's holders are read like members,
+from the moderators' sets with `d` = `<community.id>-role-<role id>`. A private
+role's holders are grants a moderator made through the API; `grants.ts` keeps
+them in `<dataDir>/role-grants.json`, outside the graph, so that the list is
+never published.
+
 ## Discussions (`src/discussions/`)
 
 A comment (kind 1111) whose root is the community address, a page of the own
@@ -593,18 +601,24 @@ the environment is locked: the settings page shows it but cannot change it.
 | `COMMUNITY`                   | `community.id`                                  | none: no community                                                                          |
 | `COMMUNITY_JOIN_REQUESTS`     | `community.joinRequests` (`off`, `moderated`)   | `off`                                                                                       |
 | `COMMUNITY_VISITOR_POSTS`     | `community.visitorPosts` (`off`, `moderated`)   | `off`                                                                                       |
+| `COMMUNITY_ROLES`             | `community.roles` (JSON array)                  | `[]`: no configured roles                                                                   |
 
 The `site.*` settings come from the environment only. The `discussions.*` and
 `community.*` settings can also be changed through `PUT /api/config` and the
 settings page. A community identifier matches `^[a-z0-9-]{1,32}$` and does not
-end in `-moderators`.
+end in `-moderators`. `community.roles` is a list of at most 20
+`{ id, name, requests, visibility }`: `id` matches `^[a-z0-9-]{1,32}$`, is not
+`moderator` or `moderators` and is unique; `name` has 1 to 80 characters;
+`requests` is `off` (default) or `moderated`; `visibility` is `private`
+(default) or `public`.
 
 Files in `dataDir`: `graph.nt` (the graph of the embedded store), `blobs/`,
 `config.json`, `sync-state.json`, `qlever-dir-state.json`, `moderation.json`
-(held comments, join requests and the moderation log; see
-[Discussions](#discussions-srcdiscussions)). The QLever store keeps the graph
-under `QLEVER_DIR_GRAPH_DIR` instead, as `YYYY/MM/DD/*.nt` batch files and
-merged `YYYY/MM/DD.nt` files, and does not write `graph.nt`.
+(held comments, join and role requests and the moderation log; see
+[Discussions](#discussions-srcdiscussions)), `role-grants.json` (grants of
+private roles; see [Community](#community-srccommunity)). The QLever store keeps
+the graph under `QLEVER_DIR_GRAPH_DIR` instead, as `YYYY/MM/DD/*.nt` batch files
+and merged `YYYY/MM/DD.nt` files, and does not write `graph.nt`.
 
 ## Web client (`web/`)
 

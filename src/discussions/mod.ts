@@ -9,8 +9,10 @@ import type {
   CommentStatus,
   CommunityRoles,
   Config,
+  ConfiguredRole,
   Discussions,
   EventStore,
+  GrantOutcome,
   HeldComment,
   IngestGate,
   JoinOutcome,
@@ -19,6 +21,7 @@ import type {
   ModerationAction,
   ModeratorCall,
   NostrEvent,
+  RoleRequestOutcome,
   SocialGraph,
   Submission,
   SubmissionSource,
@@ -39,7 +42,7 @@ import {
   namesHostedRoot,
   rootTagCount,
 } from "./hosting.ts";
-import { ModerationStore } from "./moderation_store.ts";
+import { ModerationStore, requestKey } from "./moderation_store.ts";
 
 export { ModerationStore } from "./moderation_store.ts";
 
@@ -189,6 +192,8 @@ class NodeDiscussions implements Discussions {
       logDays: discussions.logDays,
       isMuted: (pubkey) => this.#community.isMuted(pubkey),
       isMember: (pubkey) => this.#community.isMember(pubkey),
+      hasRole: (role) => this.#roleConfig(role) !== undefined,
+      holds: (pubkey, role) => this.#community.holders(role).has(pubkey),
     });
     for (const id of this.#store.held.keys()) {
       if (this.#events.has(id)) {
@@ -468,6 +473,7 @@ class NodeDiscussions implements Discussions {
     action: ModerationAction,
     target: string,
     call: ModeratorCall,
+    role?: string,
   ): Promise<void> {
     if (action === "admit" || action === "remove" || action === "restore") {
       // Kept apart from the log, which may be erased or keep nothing: a
@@ -480,6 +486,7 @@ class NodeDiscussions implements Discussions {
         action,
         target,
         moderator: call.moderator,
+        ...(role !== undefined ? { role } : {}),
         authorization: call.authorization,
         body: call.body,
       });
@@ -609,7 +616,8 @@ class NodeDiscussions implements Discussions {
   #moderatedHere(id: string): boolean {
     return this.#store.moderated.has(id) ||
       this.#store.log.some((entry) =>
-        entry.target === id && entry.action !== "reject-request"
+        entry.target === id && (entry.action === "admit" ||
+          entry.action === "remove" || entry.action === "restore")
       );
   }
 
@@ -630,7 +638,7 @@ class NodeDiscussions implements Discussions {
   }
 
   hasRequest(pubkey: string): boolean {
-    const request = this.#store.requests.get(pubkey);
+    const request = this.#store.requests.get(requestKey(pubkey));
     if (request === undefined) return false;
     const days = this.#config.discussions.pendingDays;
     return request.receivedAt >= this.#now() - days * 86400 &&
@@ -648,6 +656,59 @@ class NodeDiscussions implements Discussions {
       return { status: "closed" };
     }
     if (this.#community.isMuted(pubkey)) return { status: "muted" };
+    return await this.#storeRequest(pubkey, undefined, message, client);
+  }
+
+  /** The configured configured role `id`, if any. */
+  #roleConfig(id: string): ConfiguredRole | undefined {
+    return this.#config.community.roles.find((role) => role.id === id);
+  }
+
+  pendingRoles(pubkey: string): string[] {
+    if (
+      !this.#community.isMember(pubkey) || this.#community.isMuted(pubkey)
+    ) {
+      return [];
+    }
+    const since = this.#now() - this.#config.discussions.pendingDays * 86400;
+    return this.#config.community.roles
+      .map((role) => role.id)
+      .filter((role) => {
+        const request = this.#store.requests.get(requestKey(pubkey, role));
+        return request !== undefined && request.receivedAt >= since &&
+          !this.#community.holders(role).has(pubkey);
+      });
+  }
+
+  async requestRole(
+    pubkey: string,
+    role: string,
+    message: string,
+    client: string,
+  ): Promise<RoleRequestOutcome> {
+    const config = this.#roleConfig(role);
+    if (this.#community.address() === undefined || config === undefined) {
+      return { status: "unknown" };
+    }
+    if (this.#community.holders(role).has(pubkey)) return { status: "holder" };
+    if (config.requests !== "moderated") return { status: "closed" };
+    if (this.#community.isMuted(pubkey)) return { status: "muted" };
+    if (!this.#community.isMember(pubkey)) return { status: "not-member" };
+    return await this.#storeRequest(pubkey, role, message, client);
+  }
+
+  /**
+   * Store a join request (`role` undefined) or a role request, within the
+   * limits of 2.15: per client address and hour, and in all.
+   */
+  async #storeRequest(
+    pubkey: string,
+    role: string | undefined,
+    message: string,
+    client: string,
+  ): Promise<
+    { status: "pending" } | { status: "rate-limited"; retryAfter: number }
+  > {
     this.#pruneInMemory();
     const now = this.#now();
     const times = (this.#requestTimes.get(client) ?? []).filter((at) =>
@@ -658,21 +719,70 @@ class NodeDiscussions implements Discussions {
       return { status: "rate-limited", retryAfter: times[0] + HOUR - now };
     }
     const requests = this.#store.requests;
-    if (!requests.has(pubkey) && requests.size >= MAX_REQUESTS) {
+    const key = requestKey(pubkey, role);
+    if (!requests.has(key) && requests.size >= MAX_REQUESTS) {
       return { status: "rate-limited", retryAfter: HOUR };
     }
     times.push(now);
     // A repeated request replaces the message, and moves to the end.
-    requests.delete(pubkey);
-    requests.set(pubkey, { pubkey, message, receivedAt: now, client });
+    requests.delete(key);
+    requests.set(key, {
+      pubkey,
+      ...(role !== undefined ? { role } : {}),
+      message,
+      receivedAt: now,
+      client,
+    });
     await this.#save();
     return { status: "pending" };
   }
 
-  rejectRequest(pubkey: string, call: ModeratorCall): Promise<boolean> {
+  grantRole(
+    role: string,
+    pubkey: string,
+    call: ModeratorCall,
+  ): Promise<GrantOutcome> {
+    return this.#act(async (): Promise<GrantOutcome> => {
+      const config = this.#roleConfig(role);
+      if (this.#community.address() === undefined || config === undefined) {
+        return { status: "unknown" };
+      }
+      if (config.visibility !== "private") return { status: "public" };
+      if (
+        !this.#community.isMember(pubkey) || this.#community.isMuted(pubkey)
+      ) {
+        return { status: "not-member" };
+      }
+      if (!await this.#community.grant(role, pubkey)) {
+        return { status: "holder" };
+      }
+      // Granted: the request for it is settled.
+      this.#store.requests.delete(requestKey(pubkey, role));
+      await this.#record("grant-role", pubkey, call, role);
+      return { status: "granted" };
+    });
+  }
+
+  revokeRole(
+    role: string,
+    pubkey: string,
+    call: ModeratorCall,
+  ): Promise<boolean> {
     return this.#act(async () => {
-      if (!this.#store.requests.delete(pubkey)) return false;
-      await this.#record("reject-request", pubkey, call);
+      if (!await this.#community.revoke(role, pubkey)) return false;
+      await this.#record("revoke-role", pubkey, call, role);
+      return true;
+    });
+  }
+
+  rejectRequest(
+    pubkey: string,
+    call: ModeratorCall,
+    role?: string,
+  ): Promise<boolean> {
+    return this.#act(async () => {
+      if (!this.#store.requests.delete(requestKey(pubkey, role))) return false;
+      await this.#record("reject-request", pubkey, call, role);
       return true;
     });
   }

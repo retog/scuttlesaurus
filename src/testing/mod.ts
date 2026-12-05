@@ -95,7 +95,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
       pendingDays: 14,
       logDays: 365,
     },
-    community: { joinRequests: "off", visitorPosts: "off" },
+    community: { joinRequests: "off", visitorPosts: "off", roles: [] },
     ...overrides,
   };
 }

@@ -224,6 +224,56 @@ export async function getCommunityRole(
   return answer.role;
 }
 
+/** What `GET /api/community/role/<pubkey>` answers in full (2.10). */
+export interface CommunityRoles {
+  role: CommunityRole;
+  /** Ids of the configured roles held (private ones only when signed). */
+  roles: string[];
+  pendingRoles: string[];
+}
+
+/**
+ * `GET /api/community/role/<pubkey hex>` with the configured roles. With
+ * `signed`, NIP-98 of the signed-in person, so that a moderator or the
+ * person themselves also sees private roles.
+ */
+export async function getCommunityRoles(
+  pubkey: string,
+  options: { signed?: boolean; signal?: AbortSignal } = {},
+): Promise<CommunityRoles> {
+  const answer = await request<Partial<CommunityRoles>>(
+    `/api/community/role/${encodeURIComponent(pubkey)}`,
+    { signal: options.signal, auth: options.signed },
+  );
+  return {
+    role: answer.role ?? "visitor",
+    roles: answer.roles ?? [],
+    pendingRoles: answer.pendingRoles ?? [],
+  };
+}
+
+/** `POST /api/community/roles/<id>/holders` (moderator): grant a private role. */
+export async function grantPrivateRole(
+  role: string,
+  pubkey: string,
+): Promise<void> {
+  await request<unknown>(
+    `/api/community/roles/${encodeURIComponent(role)}/holders`,
+    { method: "POST", body: { pubkey }, auth: true },
+  );
+}
+
+/** `DELETE /api/community/roles/<id>/holders/<pubkey>` (moderator). */
+export async function revokePrivateRole(
+  role: string,
+  pubkey: string,
+): Promise<void> {
+  await request<unknown>(
+    `/api/community/roles/${encodeURIComponent(role)}/holders/${pubkey}`,
+    { method: "DELETE", auth: true },
+  );
+}
+
 /**
  * `DELETE /api/discussions/log` (owner, NIP-98): erase the moderation log, or
  * with `before` (unix seconds) only the entries older than that.

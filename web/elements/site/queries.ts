@@ -149,6 +149,38 @@ export async function listedMembers(
   return rows.map((r) => keyOf(r.member)).filter((k): k is string => !!k);
 }
 
+/**
+ * Holders of public configured roles (2.10, 2.18): pubkeys listed by the
+ * current kind 30000 sets with `d` = `<id>-role-<role id>` of `moderators`,
+ * by role id. Membership and mutes are applied by the caller.
+ */
+export async function roleSetHolders(
+  client: SparqlClient,
+  id: string,
+  roleIds: readonly string[],
+  moderators: readonly string[],
+): Promise<Map<string, Set<string>>> {
+  const holders = new Map(roleIds.map((r) => [r, new Set<string>()]));
+  const authors = moderators.filter(isHex64);
+  if (authors.length === 0 || roleIds.length === 0) return holders;
+  const sets = new Map(roleIds.map((r) => [`${id}-role-${r}`, r]));
+  const rows = await client.select(`
+    SELECT DISTINCT ?d ?holder WHERE {
+      ${values("author", authors.map(pubkeyTerm))}
+      ${values("d", [...sets.keys()].map(str))}
+      ?set nostr:author ?author ; nostr:kind 30000 ; tag:d ?d ;
+           nostr:mentions ?holder .
+      MINUS { ?set nostr:supersededBy ?newer }
+      MINUS { ?set nostr:deletedBy ?deletion }
+    }`);
+  for (const row of rows) {
+    const role = sets.get(row.d ?? "");
+    const pubkey = keyOf(row.holder);
+    if (role !== undefined && pubkey) holders.get(role)!.add(pubkey);
+  }
+  return holders;
+}
+
 /** A member and their role. */
 export interface Member {
   pubkey: string;

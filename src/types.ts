@@ -113,12 +113,36 @@ export interface DiscussionsConfig {
   logDays: number;
 }
 
+/**
+ * A role members of the community may carry besides the built-in
+ * `moderator`, such as the flower growers of a garden (`docs/SITES.md`,
+ * 2.10). The holders of a `public` role are listed by the
+ * moderators' sets with `d` = `<community.id>-role-<id>`, which anybody can
+ * read; those of a `private` role are granted on the node itself and shown
+ * only to themselves and to moderators.
+ */
+export interface ConfiguredRole {
+  /** `^[a-z0-9-]{1,32}$`, not `moderator` or `moderators`; unique among the roles. */
+  id: string;
+  /** The display name. */
+  name: string;
+  /** Whether members can ask for the role (`moderated`) or not (`off`). */
+  requests: Lane;
+  /** Who can see the holders; `private` by default. */
+  visibility: RoleVisibility;
+}
+
+/** Whether the holders of a configured role are public (2.10). */
+export type RoleVisibility = "private" | "public";
+
 /** The node's community (`docs/SITES.md`, 2.2 and 2.9). */
 export interface CommunityConfig {
   /** The `d` of the owner's member set; undefined: no community. */
   id?: string;
   joinRequests: Lane;
   visitorPosts: Lane;
+  /** The configured roles, in the order the owner gave them. */
+  roles: ConfiguredRole[];
 }
 
 /**
@@ -463,6 +487,23 @@ export interface CommunityInfo {
   image?: string;
   joinRequests: Lane;
   visitorPosts: Lane;
+  /** The configured roles and how many hold each (2.10). */
+  roles: ConfiguredRoleInfo[];
+}
+
+/** A grant of a private role, as moderators see it (2.15). */
+export interface RoleGrantInfo {
+  pubkey: string;
+  /** Unix seconds, when it was granted. */
+  grantedAt: number;
+  /** Whether it counts now: the holder is a member and not muted. */
+  active: boolean;
+}
+
+/** A configured role as `GET /api/community` describes it. */
+export interface ConfiguredRoleInfo extends ConfiguredRole {
+  /** Number of holders. */
+  holders: number;
 }
 
 /**
@@ -484,6 +525,25 @@ export interface CommunityRoles {
   moderators(): readonly string[];
   /** Every member, moderators included. */
   members(): ReadonlySet<string>;
+  /**
+   * The ids of the configured roles the pubkey holds (2.10), in the order
+   * of `community.roles`; empty for anybody who is not a member.
+   */
+  rolesOf(pubkey: string): string[];
+  /** The holders of a configured role; empty for an unknown role. */
+  holders(roleId: string): ReadonlySet<string>;
+  /**
+   * The stored grants of a private role (2.10), oldest first, whether
+   * they count now or not; empty for any other role.
+   */
+  grants(roleId: string): RoleGrantInfo[];
+  /**
+   * Grant the private role `roleId` to `pubkey` on the node and recompute;
+   * false when it was granted already.
+   */
+  grant(roleId: string, pubkey: string): Promise<boolean>;
+  /** Withdraw a grant and recompute; false when there was none. */
+  revoke(roleId: string, pubkey: string): Promise<boolean>;
   /** The community, or undefined when the node has none. */
   info(): CommunityInfo | undefined;
   /** Recompute from the store; resolves when done. */
@@ -506,9 +566,14 @@ export interface HeldComment {
   client?: string;
 }
 
-/** A request of a visitor to join the community (`docs/SITES.md`, 2.15). */
+/**
+ * A request of a visitor to join the community, or of a member for an
+ * configured role (`docs/SITES.md`, 2.15).
+ */
 export interface JoinRequest {
   pubkey: string;
+  /** The id of the configured role asked for; absent for a join request. */
+  role?: string;
   message: string;
   /** Unix seconds, the node's clock. */
   receivedAt: number;
@@ -521,17 +586,21 @@ export type ModerationAction =
   | "reject"
   | "remove"
   | "restore"
-  | "reject-request";
+  | "reject-request"
+  | "grant-role"
+  | "revoke-role";
 
 /** One entry of the moderation log (`docs/SITES.md`, 2.11). */
 export interface LogEntry {
   /** Unix seconds, the node's clock. */
   at: number;
   action: ModerationAction;
-  /** Event id, or pubkey for `reject-request`; hex. */
+  /** Event id, or pubkey for `reject-request`, `grant-role`, `revoke-role`; hex. */
   target: string;
   /** Hex pubkey of the moderator. */
   moderator: string;
+  /** The id of the role, for a role request, a grant or a revocation. */
+  role?: string;
   /** The NIP-98 event of the call. */
   authorization: NostrEvent;
   /** The request body, verbatim. */
@@ -586,6 +655,31 @@ export type JoinOutcome =
   /** `retryAfter` in seconds. */
   | { status: "rate-limited"; retryAfter: number };
 
+/** The outcome of granting a private role. */
+export type GrantOutcome =
+  | { status: "granted" }
+  | { status: "holder" }
+  /** No such role (or no community). */
+  | { status: "unknown" }
+  /** The role is public: its holders are listed by sets, not granted. */
+  | { status: "public" }
+  /** The pubkey is not a member of the community (or is muted). */
+  | { status: "not-member" };
+
+/** The outcome of `POST /api/community/requests` with a `role`. */
+export type RoleRequestOutcome =
+  | { status: "holder" }
+  | { status: "pending" }
+  /** No such role (or no community). */
+  | { status: "unknown" }
+  /** Requests for the role are off. */
+  | { status: "closed" }
+  | { status: "muted" }
+  /** The caller is not a member of the community. */
+  | { status: "not-member" }
+  /** `retryAfter` in seconds. */
+  | { status: "rate-limited"; retryAfter: number };
+
 /**
  * Hosted discussions: admission of comments, the moderation store, the acts
  * of moderators, the moderation log and join requests
@@ -621,18 +715,49 @@ export interface Discussions {
   log(options: { before?: number; limit: number }): Promise<LogEntry[]>;
   /** Erase all log entries, or those older than `before`. */
   eraseLog(before?: number): Promise<void>;
-  /** Pending join requests, oldest first. */
+  /**
+   * Grant a private role to a member (2.10), erase their request for it
+   * and log the act.
+   */
+  grantRole(
+    role: string,
+    pubkey: string,
+    call: ModeratorCall,
+  ): Promise<GrantOutcome>;
+  /** Withdraw a grant of a private role and log it; false when none. */
+  revokeRole(
+    role: string,
+    pubkey: string,
+    call: ModeratorCall,
+  ): Promise<boolean>;
+  /** Pending join and role requests, oldest first. */
   requests(): Promise<JoinRequest[]>;
   /** Whether the pubkey has a pending join request. */
   hasRequest(pubkey: string): boolean;
+  /** The ids of the roles the pubkey has a pending request for. */
+  pendingRoles(pubkey: string): string[];
   /** A join request of `pubkey`, sent from the client address `client`. */
   requestToJoin(
     pubkey: string,
     message: string,
     client: string,
   ): Promise<JoinOutcome>;
-  /** Erase a join request; false when there is none. */
-  rejectRequest(pubkey: string, call: ModeratorCall): Promise<boolean>;
+  /** A request of `pubkey` for the configured role `role` (2.10). */
+  requestRole(
+    pubkey: string,
+    role: string,
+    message: string,
+    client: string,
+  ): Promise<RoleRequestOutcome>;
+  /**
+   * Erase a join request, or with `role` a request for that role; false
+   * when there is none.
+   */
+  rejectRequest(
+    pubkey: string,
+    call: ModeratorCall,
+    role?: string,
+  ): Promise<boolean>;
   /** Stop the timers and wait for pending writes. */
   close(): Promise<void>;
 }

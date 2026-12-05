@@ -1,6 +1,9 @@
 /**
  * Accepting a join request: a new version of the viewer's member set with
- * one more `p` tag. Contract: `docs/SITES.md`, 2.16 (`admit` of a request
+ * one more `p` tag. The same for a request for a public configured role
+ * (2.10): the set is then the viewer's role set, whose `d` is
+ * `<community id>-role-<role id>` and whose `title` is the role's name, passed
+ * as the {@link CommunityRef}. Contract: `docs/SITES.md`, 2.16 (`admit` of a request
  * item: "Before publishing a member set the element MUST read the viewer's
  * current one from the node and keep all its tags"), 2.10 (member sets) and
  * 2.9 (the set that names the community).
@@ -21,7 +24,11 @@ import { relaySocket } from "../core/socket.ts";
 /** The kind of NIP-51 follow sets. */
 export const FOLLOW_SET_KIND = 30000;
 
-/** What a member set needs to know of the community. */
+/**
+ * What a member set needs to know of the community: its id (the set's `d`)
+ * and name (the `title` of a new set). For a role set, the set's `d` and the
+ * role's name.
+ */
 export interface CommunityRef {
   id: string;
   name: string;

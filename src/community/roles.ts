@@ -1,18 +1,22 @@
 /**
- * The roles object: holds the current moderators, members and mutes, and
- * recomputes them on request and, debounced, when the store accepts a set or
- * list that defines them. Recomputations are coalesced as in
- * `src/social/graph.ts`. Contract: `docs/SITES.md`, 2.10.
+ * The roles object: holds the current moderators, members, mutes and holders
+ * of configured roles, and recomputes them on request and, debounced, when
+ * the store accepts a set or list that defines them. Recomputations are
+ * coalesced as in `src/social/graph.ts`. Contract: `docs/SITES.md`, 2.10 and
+ * 2.10.
  * @module
  */
 import type {
   CommunityInfo,
   CommunityRoles,
   Config,
+  ConfiguredRole,
   EventStore,
   NostrEvent,
   Role,
+  RoleGrantInfo,
 } from "../types.ts";
+import { RoleGrants } from "./grants.ts";
 import {
   communityAddress,
   computeRoles,
@@ -20,6 +24,7 @@ import {
   moderatorSetId,
   MUTE_LIST,
   ownerOnlySnapshot,
+  roleSetId,
   type RoleSnapshot,
   sameRoles,
 } from "./compute.ts";
@@ -31,6 +36,11 @@ export interface CommunityRolesOptions {
    * recomputing, so that a burst causes one run. Default 2000.
    */
   debounceMs?: number;
+  /**
+   * The grants of private roles. Default: grants kept in memory only;
+   * `node.ts` passes those of `<dataDir>/role-grants.json`.
+   */
+  grants?: RoleGrants;
 }
 
 const DELETION = 5;
@@ -60,6 +70,7 @@ export class StoreCommunityRoles implements CommunityRoles {
   readonly #listeners = new Set<() => void>();
   readonly #unsubscribe: () => void;
   readonly #unsubscribeRepairs: () => void;
+  readonly #grants: RoleGrants;
 
   #roles: RoleSnapshot;
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -78,6 +89,7 @@ export class StoreCommunityRoles implements CommunityRoles {
     this.#events = events;
     this.#config = config;
     this.#debounceMs = options.debounceMs ?? 2000;
+    this.#grants = options.grants ?? RoleGrants.inMemory();
     this.#roles = ownerOnlySnapshot(config.owner);
     this.#unsubscribe = events.subscribe((event, info) => {
       if (info.stored && this.#isRelevant(event)) this.#schedule();
@@ -121,6 +133,52 @@ export class StoreCommunityRoles implements CommunityRoles {
     return this.#roles.members;
   }
 
+  rolesOf(pubkey: string): string[] {
+    const held: string[] = [];
+    for (const [id, holders] of this.#roles.holders) {
+      if (holders.has(pubkey)) held.push(id);
+    }
+    return held;
+  }
+
+  holders(roleId: string): ReadonlySet<string> {
+    return this.#roles.holders.get(roleId) ?? new Set();
+  }
+
+  /** The configured role `id` if it is private. */
+  #privateRole(id: string): ConfiguredRole | undefined {
+    return this.#config.community.roles.find((role) =>
+      role.id === id && role.visibility === "private"
+    );
+  }
+
+  grants(roleId: string): RoleGrantInfo[] {
+    if (!this.#privateRole(roleId)) return [];
+    const held = this.holders(roleId);
+    return this.#grants.of(roleId).map((grant) => ({
+      pubkey: grant.pubkey,
+      grantedAt: grant.at,
+      active: held.has(grant.pubkey),
+    }));
+  }
+
+  async grant(roleId: string, pubkey: string): Promise<boolean> {
+    if (!this.#privateRole(roleId)) return false;
+    const granted = await this.#grants.grant(
+      roleId,
+      pubkey,
+      Math.floor(Date.now() / 1000),
+    );
+    if (granted) await this.recompute();
+    return granted;
+  }
+
+  async revoke(roleId: string, pubkey: string): Promise<boolean> {
+    const revoked = await this.#grants.revoke(roleId, pubkey);
+    if (revoked) await this.recompute();
+    return revoked;
+  }
+
   info(): CommunityInfo | undefined {
     const roles = this.#roles;
     const address = this.address();
@@ -135,6 +193,15 @@ export class StoreCommunityRoles implements CommunityRoles {
       name: roles.name ?? id,
       joinRequests: this.#config.community.joinRequests,
       visitorPosts: this.#config.community.visitorPosts,
+      // The configured roles; holders as of the last recomputation (a role
+      // added since has none until the recomputation that follows).
+      roles: this.#config.community.roles.map((role) => ({
+        id: role.id,
+        name: role.name,
+        requests: role.requests,
+        visibility: role.visibility,
+        holders: roles.holders.get(role.id)?.size ?? 0,
+      })),
     };
     if (roles.description !== undefined) info.description = roles.description;
     if (roles.image !== undefined) info.image = roles.image;
@@ -152,6 +219,11 @@ export class StoreCommunityRoles implements CommunityRoles {
     return () => this.#listeners.delete(listener);
   }
 
+  /** Resolves when no write of a grant is pending. */
+  idle(): Promise<void> {
+    return this.#grants.idle();
+  }
+
   close(): void {
     this.#closed = true;
     this.#unsubscribe();
@@ -162,8 +234,9 @@ export class StoreCommunityRoles implements CommunityRoles {
 
   /**
    * Whether a stored event can change a role: the owner's moderator set or
-   * member set, a moderator's member set, the owner's mute list, or a deletion
-   * by the owner or a moderator that may retract one of them.
+   * member set, a moderator's member set or set of a public role (2.10), the owner's
+   * mute list, or a deletion by the owner or a moderator that may retract one
+   * of them.
    *
    * While a recomputation is running or due, the moderators are not known
    * yet: a member set or deletion stored then by an author who is about to
@@ -187,6 +260,13 @@ export class StoreCommunityRoles implements CommunityRoles {
         if (id === undefined) return false;
         const d = event.tags.find((tag) => tag[0] === "d")?.[1];
         if (d === id) return mayBeModerator;
+        if (
+          this.#config.community.roles.some((role) =>
+            role.visibility === "public" && d === roleSetId(id, role.id)
+          )
+        ) {
+          return mayBeModerator;
+        }
         return byOwner && d === moderatorSetId(id);
       }
       case DELETION:
@@ -240,6 +320,8 @@ export class StoreCommunityRoles implements CommunityRoles {
       this.#events,
       this.#config.owner,
       this.#config.community.id,
+      this.#config.community.roles,
+      this.#grants.snapshot(),
     );
     if (sameRoles(this.#roles, next)) return;
     this.#roles = next;

@@ -11,8 +11,10 @@
 import type {
   CommunityConfig,
   ConfigPatch,
+  ConfiguredRole,
   DiscussionsConfig,
   Lane,
+  RoleVisibility,
 } from "../../../src/types.ts";
 import { parsePubkey } from "./nostr.ts";
 
@@ -29,18 +31,32 @@ export interface DiscussionsDraft {
   logDays: string;
 }
 
+/** A configured role as the form holds it (docs/SITES.md, 2.10). */
+export interface RoleDraft {
+  id: string;
+  name: string;
+  requests: Lane;
+  visibility: RoleVisibility;
+}
+
 /** The community settings as the form holds them. */
 export interface CommunityDraft {
   /** The identifier; empty for no community. */
   id: string;
   joinRequests: Lane;
   visitorPosts: Lane;
+  /** The configured roles, in order. */
+  roles: RoleDraft[];
 }
 
 /** The community settings as `GET /api/config` returns them. */
-export type CommunitySettings = Omit<CommunityConfig, "id"> & {
-  id?: string | null;
-};
+export type CommunitySettings =
+  & Omit<CommunityConfig, "id" | "roles">
+  & {
+    id?: string | null;
+    /** Absent on a node older tha configured roles. */
+    roles?: ConfiguredRole[];
+  };
 
 /** The draft of saved discussion settings. */
 export function discussionsDraftOf(saved: DiscussionsConfig): DiscussionsDraft {
@@ -59,6 +75,7 @@ export function communityDraftOf(saved: CommunitySettings): CommunityDraft {
     id: saved.id ?? "",
     joinRequests: saved.joinRequests,
     visitorPosts: saved.visitorPosts,
+    roles: (saved.roles ?? []).map((role) => ({ ...role })),
   };
 }
 
@@ -126,17 +143,61 @@ export function validateDiscussions(draft: DiscussionsDraft): Errors {
 /** The identifier rule of `COMMUNITY`. */
 export const COMMUNITY_ID = /^[a-z0-9-]{1,32}$/;
 
-/** Checks the community identifier (empty means no community). */
+/** The identifier rule of a configured role. */
+export const ROLE_ID = /^[a-z0-9-]{1,32}$/;
+/** Longest name of a configured role. */
+export const MAX_ROLE_NAME = 80;
+/** Most configured roles. */
+export const MAX_ROLES = 20;
+
+/**
+ * Checks the community identifier (empty means no community) and the
+ * configured roles: identifiers by the rule of 2.10, unique and not
+ * `moderator` or `moderators`, names 1 to {@link MAX_ROLE_NAME} characters. Errors of a role
+ * are under `community.roles.<index>.id` and `.name`.
+ */
 export function validateCommunity(draft: CommunityDraft): Errors {
+  const errors: Errors = {};
   const id = draft.id.trim();
-  if (id === "") return {};
-  if (!COMMUNITY_ID.test(id) || id.endsWith("-moderators")) {
-    return {
-      "community.id":
-        "1 to 32 characters: a to z, 0 to 9 and -, not ending in -moderators.",
-    };
+  if (
+    id !== "" && (!COMMUNITY_ID.test(id) || id.endsWith("-moderators"))
+  ) {
+    errors["community.id"] =
+      "1 to 32 characters: a to z, 0 to 9 and -, not ending in -moderators.";
   }
-  return {};
+  if (draft.roles.length > MAX_ROLES) {
+    errors["community.roles"] = `At most ${MAX_ROLES} roles.`;
+  }
+  const seen = new Set<string>();
+  draft.roles.forEach((role, i) => {
+    const roleId = role.id.trim();
+    if (
+      !ROLE_ID.test(roleId) || roleId === "moderator" ||
+      roleId === "moderators"
+    ) {
+      errors[`community.roles.${i}.id`] =
+        "1 to 32 characters: a to z, 0 to 9 and -, not moderator(s).";
+    } else if (seen.has(roleId)) {
+      errors[`community.roles.${i}.id`] = "Another role has this identifier.";
+    }
+    seen.add(roleId);
+    const name = role.name.trim();
+    if (name === "" || [...name].length > MAX_ROLE_NAME) {
+      errors[`community.roles.${i}.name`] =
+        `A name of 1 to ${MAX_ROLE_NAME} characters.`;
+    }
+  });
+  return errors;
+}
+
+/** The roles of a draft as the node stores them. */
+export function draftRoles(draft: CommunityDraft): ConfiguredRole[] {
+  return draft.roles.map((role) => ({
+    id: role.id.trim(),
+    name: role.name.trim(),
+    requests: role.requests,
+    visibility: role.visibility,
+  }));
 }
 
 /**
@@ -174,6 +235,10 @@ export function communityPatch(
   }
   if (draft.visitorPosts !== saved.visitorPosts) {
     change.visitorPosts = draft.visitorPosts;
+  }
+  const roles = draftRoles(draft);
+  if (JSON.stringify(roles) !== JSON.stringify(draftRoles(saved))) {
+    change.roles = roles;
   }
   return Object.keys(change).length > 0 ? { community: change } : {};
 }

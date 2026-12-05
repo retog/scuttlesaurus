@@ -36,6 +36,29 @@ const COMMUNITY = {
   name: "Mara's garden",
   joinRequests: "moderated",
   visitorPosts: "off",
+  roles: [
+    {
+      id: "flowers",
+      name: "Flower growers",
+      requests: "moderated",
+      visibility: "private",
+      holders: 1,
+    },
+    {
+      id: "bees",
+      name: "Beekeepers",
+      requests: "moderated",
+      visibility: "public",
+      holders: 0,
+    },
+    {
+      id: "compost",
+      name: "Compost keepers",
+      requests: "off",
+      visibility: "private",
+      holders: 0,
+    },
+  ],
 };
 
 // The page's node, so that the viewer's role is asked there.
@@ -69,6 +92,11 @@ interface Call {
 
 const stand = {
   role: "visitor" as string,
+  /** The viewer's configured roles: public and private, and pending ones. */
+  roles: [] as string[],
+  pendingRoles: [] as string[],
+  /** Private role holders, for `GET …/holders` (moderators). */
+  holders: [] as { pubkey: string; active: boolean }[],
   community: COMMUNITY as Record<string, unknown> | null,
   comments: [{ event: held, receivedAt: 1_700_000_100 }],
   requests: [{
@@ -144,7 +172,19 @@ globalThis.fetch =
         : json({ error: "no" }, 404);
     }
     if (path.startsWith("/api/community/role/")) {
-      return json({ role: stand.role });
+      // Private roles only to a signed request (2.10).
+      const isPrivate = (id: string) =>
+        COMMUNITY.roles.find((r) => r.id === id)?.visibility === "private";
+      const shown = (ids: string[]) =>
+        auth ? ids : ids.filter((id) => !isPrivate(id));
+      return json({
+        role: stand.role,
+        roles: [
+          ...(["moderator", "owner"].includes(stand.role) ? ["moderator"] : []),
+          ...shown(stand.roles),
+        ],
+        pendingRoles: shown(stand.pendingRoles),
+      });
     }
     if (path === "/sparql") {
       return json({ head: { vars: [] }, results: { bindings: [] } });
@@ -179,6 +219,12 @@ globalThis.fetch =
     if (path.startsWith("/api/community/requests/") && method === "DELETE") {
       return json(null, 204);
     }
+    if (/^\/api\/community\/roles\/[^/]+\/holders$/.test(path) && moderator) {
+      if (method === "POST") return json(null, 204);
+      return json({
+        holders: path.includes("/flowers/") ? stand.holders : [],
+      });
+    }
     return json({ error: "not found" }, 404);
   }) as typeof fetch;
 
@@ -191,6 +237,8 @@ async function signIn(role: string): Promise<void> {
 
 async function reset(role: string | null): Promise<void> {
   stand.calls = [];
+  stand.roles = [];
+  stand.pendingRoles = [];
   stand.community = COMMUNITY;
   document.body.replaceChildren();
   if (role === null) {
@@ -655,5 +703,228 @@ Deno.test({
     });
     assertEquals(actionsOf(item), ["reply"]);
     logout();
+  },
+});
+
+Deno.test({
+  name: "ss-join role: states for a private and a public role",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const visible = (element: Element) =>
+      [...element.querySelectorAll("[data-ss-part]")]
+        .filter((p) => !(p as HTMLElement).hidden)
+        .map((p) => p.getAttribute("data-ss-part"));
+    const status = (element: Element) =>
+      element.querySelector('[data-ss-part="status"]')?.textContent;
+
+    // Nothing without a viewer, for a visitor, or for an unknown role.
+    await reset(null);
+    let element = mount(`<ss-join role="flowers"></ss-join>`);
+    assertEquals(await settled(element, "inactive"), "inactive");
+    assert(element.hidden);
+    await reset("visitor");
+    element = mount(`<ss-join role="flowers"></ss-join>`);
+    assertEquals(await settled(element, "inactive"), "inactive");
+    assert(element.hidden);
+
+    await reset("member");
+    element = mount(`<ss-join role="nope"></ss-join>`);
+    assertEquals(await settled(element, "inactive"), "inactive");
+    element = mount(`<ss-join role="compost"></ss-join>`);
+    assertEquals(await settled(element, "closed"), "closed");
+    assertEquals(visible(element), ["status"]);
+    element = mount(`<ss-join role="flowers"></ss-join>`);
+    assertEquals(await settled(element, "ready"), "ready");
+    assert(!element.hidden);
+    assertEquals(visible(element), ["message", "submit"]);
+    assertEquals(
+      element.querySelector('[data-ss-part="submit"]')?.textContent,
+      "Ask for the role Flower growers",
+    );
+    stand.join = { status: 202, body: { status: "pending" }, headers: {} };
+    stand.calls = [];
+    element.querySelector("textarea")!.value = "I grow dahlias";
+    click(element.querySelector('[data-ss-part="submit"]')!);
+    assertEquals(await settled(element, "pending"), "pending");
+    const post = stand.calls.find((c) => c.method === "POST")!;
+    assertEquals(JSON.parse(post.body), {
+      message: "I grow dahlias",
+      role: "flowers",
+    });
+
+    // A held private role: known only through a signed role request.
+    await reset("member");
+    stand.roles = ["flowers"];
+    invalidateNode();
+    element = mount(`<ss-join role="flowers"></ss-join>`);
+    assertEquals(await settled(element, "inactive"), "inactive");
+    assert(element.hidden, "a holder sees nothing");
+    assert(
+      stand.calls.some((c) =>
+        c.path.startsWith("/api/community/role/") && c.auth?.pubkey === VIEWER
+      ),
+    );
+    // A public role pending is known without a signature.
+    stand.pendingRoles = ["bees"];
+    invalidateNode();
+    element = mount(`<ss-join role="bees"></ss-join>`);
+    assertEquals(await settled(element, "pending"), "pending");
+    assertEquals(
+      status(element),
+      "Your request for the role Beekeepers is waiting for a moderator.",
+    );
+    // Without role, unchanged.
+    element = mount(`<ss-join></ss-join>`);
+    assertEquals(await settled(element, "member"), "member");
+  },
+});
+
+Deno.test({
+  name:
+    "ss-moderation: role requests are granted (private) or set (public), and rejected with ?role=",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    await reset("moderator");
+    const saved = stand.requests;
+    stand.requests = [
+      { pubkey: OTHER, message: "Let me in", receivedAt: 1_700_000_200 },
+      {
+        pubkey: OTHER,
+        role: "flowers",
+        message: "Flowers, please",
+        receivedAt: 1_700_000_300,
+      } as typeof saved[number],
+      {
+        pubkey: OTHER,
+        role: "bees",
+        message: "I keep bees",
+        receivedAt: 1_700_000_400,
+      } as typeof saved[number],
+    ];
+    const published: Event[] = [];
+    try {
+      const element = mount(`<ss-moderation>
+        <ul><template data-ss-for="request"><li><span data-ss="role"></span>|<span data-ss="role-name"></span><button data-ss-action="admit">Yes</button><button data-ss-action="reject">No</button></li></template></ul>
+      </ss-moderation>`) as SsModeration;
+      element.memberSetIo = {
+        fetch: () => Promise.resolve([]),
+        publish: (_relay, event) => {
+          published.push(event);
+          return Promise.resolve({ ok: true, message: "" });
+        },
+      };
+      assertEquals(await settled(element, "ready", "error"), "ready");
+      const items = () => [...element.querySelectorAll("li")];
+      assertEquals(items().map((li) => li.textContent), [
+        "|YesNo",
+        "flowers|Flower growersYesNo",
+        "bees|BeekeepersYesNo",
+      ]);
+
+      // Rejecting a role request.
+      stand.calls = [];
+      let done = nextAction(element);
+      click(items()[1].querySelector('[data-ss-action="reject"]')!);
+      assertEquals(await done, { action: "reject", id: OTHER, ok: true });
+      const del = stand.calls.find((c) => c.method === "DELETE")!;
+      assertEquals(del.path, `/api/community/requests/${OTHER}`);
+      assert(
+        stand.calls.some((c) =>
+          c.method === "DELETE" && c.auth?.tags.find((t) => t[0] === "u")?.[1]
+            .endsWith("?role=flowers")
+        ),
+      );
+
+      // Admitting a private role request: the grant endpoint, no event.
+      await tick();
+      stand.calls = [];
+      done = nextAction(element);
+      click(
+        element.querySelectorAll("li")[1].querySelector(
+          '[data-ss-action="admit"]',
+        )!,
+      );
+      assertEquals(await done, { action: "admit", id: OTHER, ok: true });
+      const grant = stand.calls.find((c) => c.method === "POST")!;
+      assertEquals(grant.path, "/api/community/roles/flowers/holders");
+      assertEquals(JSON.parse(grant.body), { pubkey: OTHER });
+      assertEquals(published, []);
+
+      // Admitting a public role request: the role set is published.
+      await tick();
+      const bees = [...element.querySelectorAll("li")].find((li) =>
+        li.textContent?.startsWith("bees")
+      )!;
+      done = nextAction(element);
+      click(bees.querySelector('[data-ss-action="admit"]')!);
+      assertEquals(await done, { action: "admit", id: OTHER, ok: true });
+      assertEquals(published.length, 1);
+      assertEquals(published[0].tags, [
+        ["d", "garden-role-bees"],
+        ["title", "Beekeepers"],
+        ["p", OTHER],
+      ]);
+      // The join request of the same pubkey is still there.
+      assert(
+        [...element.querySelectorAll("li")].some((li) =>
+          li.textContent === "|YesNo"
+        ),
+      );
+    } finally {
+      stand.requests = saved;
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "ss-members: roles fields, holds, and private roles for moderators only",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    // Without SPARQL rows the members are the owner and the moderators
+    // (OWNER, VIEWER); VIEWER is granted the private role.
+    stand.holders = [{ pubkey: VIEWER, active: true }];
+    await reset("visitor");
+    let element = mount(`<ss-members holds="flowers"></ss-members>`);
+    assertEquals(await settled(element, "inactive", "error"), "inactive");
+    assert(element.hidden);
+    assert(!paths().some((p) => p.includes("/holders")));
+
+    element = mount(
+      `<ss-members><template><p><span data-ss="npub"></span>|<span data-ss="roles"></span></p></template></ss-members>`,
+    );
+    assertEquals(await settled(element, "ready", "error"), "ready");
+    assertEquals(
+      [...element.querySelectorAll("p")].map((p) => p.textContent),
+      [`${toNpub(OWNER)}|moderator`, `${toNpub(VIEWER)}|moderator`],
+      "a visitor sees no private role",
+    );
+
+    await reset("moderator");
+    assertEquals(
+      document.documentElement.getAttribute("data-ss-viewer-roles"),
+      "moderator",
+    );
+    element = mount(
+      `<ss-members holds="flowers"><template><p><span data-ss="npub"></span>|<span data-ss="roles"></span>|<span data-ss="role-names"></span></p></template></ss-members>`,
+    );
+    assertEquals(await settled(element, "ready", "error"), "ready");
+    assertEquals(
+      [...element.querySelectorAll("p")].map((p) => p.textContent),
+      [`${toNpub(VIEWER)}|moderator flowers|Moderator, Flower growers`],
+    );
+    assert(paths().includes("GET /api/community/roles/flowers/holders"));
+    element = mount(
+      `<ss-members holds="moderator"><template><p data-ss="roles"></p></template></ss-members>`,
+    );
+    assertEquals(await settled(element, "ready", "error"), "ready");
+    assertEquals(
+      [...element.querySelectorAll("p")].map((p) => p.textContent),
+      ["moderator", "moderator flowers"],
+    );
+    stand.holders = [];
   },
 });

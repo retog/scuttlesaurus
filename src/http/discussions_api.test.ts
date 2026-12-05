@@ -53,6 +53,16 @@ async function withApi(
       OWNER: owner.pubkey,
       COMMUNITY: "garden",
       COMMUNITY_JOIN_REQUESTS: "moderated",
+      COMMUNITY_ROLES: JSON.stringify([
+        {
+          id: "flowers",
+          name: "Flower growers",
+          requests: "moderated",
+          visibility: "public",
+        },
+        { id: "bees", name: "Beekeepers", visibility: "public" },
+        { id: "compost", name: "Compost keepers", requests: "moderated" },
+      ]),
       DISCUSSION_VISITORS: "moderated",
       ...env,
     },
@@ -375,13 +385,53 @@ Deno.test("api: the community and roles", () =>
     assertEquals(info.address, `30000:${owner.pubkey}:garden`);
     assertEquals(info.moderators, [owner.pubkey, moderator.pubkey]);
     assertEquals(info.joinRequests, "moderated");
+    assertEquals(info.roles, [
+      {
+        id: "flowers",
+        name: "Flower growers",
+        requests: "moderated",
+        visibility: "public",
+        holders: 0,
+      },
+      {
+        id: "bees",
+        name: "Beekeepers",
+        requests: "off",
+        visibility: "public",
+        holders: 0,
+      },
+      {
+        id: "compost",
+        name: "Compost keepers",
+        requests: "moderated",
+        visibility: "private",
+        holders: 0,
+      },
+    ]);
 
     const role = async (pubkey: string) =>
       ((await jsonOf(
         await call(undefined, "GET", `/api/community/role/${pubkey}`),
         200,
       )) as { role: string }).role;
+    assertEquals(
+      await jsonOf(
+        await call(undefined, "GET", `/api/community/role/${member.pubkey}`),
+        200,
+      ),
+      { role: "member", roles: [], pendingRoles: [] },
+    );
     assertEquals(await role(owner.pubkey), "owner");
+    // The built-in role is listed among the roles a pubkey carries.
+    for (const pubkey of [owner.pubkey, moderator.pubkey]) {
+      assertEquals(
+        ((await jsonOf(
+          await call(undefined, "GET", `/api/community/role/${pubkey}`),
+          200,
+        )) as { roles: string[] }).roles,
+        ["moderator"],
+      );
+    }
     assertEquals(await role(moderator.pubkey), "moderator");
     assertEquals(await role(member.pubkey), "member");
     const visitor = newSigner();
@@ -450,6 +500,7 @@ Deno.test("api: join requests", () =>
       "pubkey",
       "receivedAt",
     ]);
+    assertEquals(listed.requests[0].role, undefined);
 
     const path = `/api/community/requests/${visitor.pubkey}`;
     const byMember = await call(member, "DELETE", path);
@@ -468,6 +519,237 @@ Deno.test("api: join requests", () =>
     const closed = await ask(newSigner());
     assertEquals(closed.status, 403);
     await closed.body?.cancel();
+  }));
+
+Deno.test("api: role requests", () =>
+  withApi(async ({ fixture, call, roles }) => {
+    const ask = (signer: Signer, role: unknown, message = "I grow dahlias") =>
+      call(signer, "POST", "/api/community/requests", {
+        body: JSON.stringify({ message, role }),
+      });
+    const error = async (response: Response, status: number) =>
+      ((await jsonOf(response, status)) as { error: string }).error;
+
+    assertEquals(await jsonOf(await ask(member, "flowers"), 202), {
+      status: "pending",
+    });
+    assertEquals(await jsonOf(await ask(member, "flowers"), 202), {
+      status: "pending",
+    });
+    assertEquals(
+      await jsonOf(
+        await call(undefined, "GET", `/api/community/role/${member.pubkey}`),
+        200,
+      ),
+      { role: "member", roles: [], pendingRoles: ["flowers"] },
+    );
+    assertEquals(
+      await error(await ask(member, "nope"), 404),
+      "this community has no such role",
+    );
+    assertStringIncludes(
+      await error(await ask(member, "bees"), 403),
+      "no requests",
+    );
+    const visitor = newSigner();
+    assertStringIncludes(
+      await error(await ask(visitor, "flowers"), 403),
+      "join the community first",
+    );
+    const bad = await ask(member, 7);
+    assertEquals(bad.status, 400);
+    await bad.body?.cancel();
+    const muted = newSigner();
+    roles.members = [member.pubkey, muted.pubkey];
+    roles.muted = [muted.pubkey];
+    assertStringIncludes(
+      await error(await ask(muted, "flowers"), 403),
+      "muted",
+    );
+
+    // A visitor's join request is listed beside the member's role request.
+    await jsonOf(
+      await call(visitor, "POST", "/api/community/requests", {
+        body: JSON.stringify({ message: "hi" }),
+      }),
+      202,
+    );
+    const listed = await jsonOf(
+      await call(moderator, "GET", "/api/community/requests"),
+      200,
+    ) as { requests: Record<string, unknown>[] };
+    assertEquals(
+      listed.requests.map((r) => [r.pubkey, r.role, r.message]),
+      [
+        [member.pubkey, "flowers", "I grow dahlias"],
+        [visitor.pubkey, undefined, "hi"],
+      ],
+    );
+
+    // Rejecting: without ?role the join request is meant.
+    const path = `/api/community/requests/${member.pubkey}`;
+    const noJoin = await call(moderator, "DELETE", path);
+    assertEquals(noJoin.status, 404);
+    await noJoin.body?.cancel();
+    const otherRole = await call(moderator, "DELETE", `${path}?role=bees`);
+    assertEquals(otherRole.status, 404);
+    await otherRole.body?.cancel();
+    assertEquals(
+      (await call(moderator, "DELETE", `${path}?role=flowers`)).status,
+      204,
+    );
+    const [entry] = await fixture.node.discussions.log({ limit: 1 });
+    assertEquals(entry.action, "reject-request");
+    assertEquals(entry.role, "flowers");
+
+    // Granted: the holder is answered 200 and the role shows.
+    roles.holders = { flowers: [member.pubkey] };
+    assertEquals(await jsonOf(await ask(member, "flowers"), 200), {
+      status: "holder",
+    });
+    assertEquals(
+      await jsonOf(
+        await call(undefined, "GET", `/api/community/role/${member.pubkey}`),
+        200,
+      ),
+      { role: "member", roles: ["flowers"], pendingRoles: [] },
+    );
+    const info = await jsonOf(
+      await call(undefined, "GET", "/api/community"),
+      200,
+    ) as { roles: { holders: number }[] };
+    assertEquals(info.roles.map((r) => r.holders), [1, 0, 0]);
+  }));
+
+Deno.test("api: private roles are granted through the API and shown only to the holder and moderators", () =>
+  withApi(async ({ fixture, call, roles }) => {
+    const other = newSigner();
+    roles.members = [member.pubkey, other.pubkey];
+    const rolePath = `/api/community/role/${member.pubkey}`;
+    const roleOf = async (signer: Signer | undefined) =>
+      await jsonOf(await call(signer, "GET", rolePath), 200);
+
+    // A request for the private role: pending, but not to the public.
+    await jsonOf(
+      await call(member, "POST", "/api/community/requests", {
+        body: JSON.stringify({ message: "", role: "compost" }),
+      }),
+      202,
+    );
+    assertEquals(await roleOf(undefined), {
+      role: "member",
+      roles: [],
+      pendingRoles: [],
+    });
+    assertEquals(
+      (await roleOf(member) as { pendingRoles: string[] })
+        .pendingRoles,
+      ["compost"],
+    );
+    const byOther = await call(other, "GET", rolePath);
+    assertEquals(byOther.status, 403);
+    await byOther.body?.cancel();
+
+    // Granting: moderators only, a member only, logged.
+    const holders = "/api/community/roles/compost/holders";
+    const grant = (signer: Signer, pubkey: unknown) =>
+      call(signer, "POST", holders, { body: JSON.stringify({ pubkey }) });
+    const byMember = await grant(member, member.pubkey);
+    assertEquals(byMember.status, 403);
+    await byMember.body?.cancel();
+    assertEquals((await grant(moderator, member.pubkey)).status, 204);
+    assertEquals(await jsonOf(await grant(owner, member.pubkey), 200), {
+      status: "holder",
+    });
+    const outsider = await grant(moderator, newSigner().pubkey);
+    assertEquals(outsider.status, 422);
+    await outsider.body?.cancel();
+    const publicRole = await call(
+      moderator,
+      "POST",
+      "/api/community/roles/bees/holders",
+      { body: JSON.stringify({ pubkey: member.pubkey }) },
+    );
+    assertEquals(publicRole.status, 409);
+    await publicRole.body?.cancel();
+    const unknown = await call(
+      moderator,
+      "POST",
+      "/api/community/roles/nope/holders",
+      { body: JSON.stringify({ pubkey: member.pubkey }) },
+    );
+    assertEquals(unknown.status, 404);
+    await unknown.body?.cancel();
+    const bad = await grant(moderator, "npub1");
+    assertEquals(bad.status, 400);
+    await bad.body?.cancel();
+    const [entry] = await fixture.node.discussions.log({ limit: 1 });
+    assertEquals(
+      [entry.action, entry.target, entry.role],
+      ["grant-role", member.pubkey, "compost"],
+    );
+
+    // Held: the public sees nothing, the holder and moderators see it.
+    assertEquals(await roleOf(undefined), {
+      role: "member",
+      roles: [],
+      pendingRoles: [],
+    });
+    for (const signer of [member, moderator]) {
+      assertEquals(await roleOf(signer), {
+        role: "member",
+        roles: ["compost"],
+        pendingRoles: [],
+      });
+    }
+    // The number of holders is public, their names are not.
+    const info = await jsonOf(
+      await call(undefined, "GET", "/api/community"),
+      200,
+    ) as { roles: { id: string; holders: number }[] };
+    assertEquals(info.roles.find((r) => r.id === "compost")?.holders, 1);
+    const unsigned = await call(undefined, "GET", holders);
+    assertEquals(unsigned.status, 401);
+    await unsigned.body?.cancel();
+    const byHolder = await call(member, "GET", holders);
+    assertEquals(byHolder.status, 403);
+    await byHolder.body?.cancel();
+    assertEquals(
+      await jsonOf(await call(moderator, "GET", holders), 200),
+      { holders: [{ pubkey: member.pubkey, grantedAt: 0, active: true }] },
+    );
+
+    // Revoking.
+    const revoke = `${holders}/${member.pubkey}`;
+    assertEquals((await call(moderator, "DELETE", revoke)).status, 204);
+    const again = await call(moderator, "DELETE", revoke);
+    assertEquals(again.status, 404);
+    await again.body?.cancel();
+    assertEquals(
+      ((await roleOf(member)) as { roles: string[] }).roles,
+      [],
+    );
+    const [revoked] = await fixture.node.discussions.log({ limit: 1 });
+    assertEquals(revoked.action, "revoke-role");
+  }));
+
+Deno.test("api: role requests share the limit per client address", () =>
+  withApi(async ({ call, roles }) => {
+    const people = Array.from({ length: 6 }, () => newSigner());
+    roles.members = people.map((p) => p.pubkey);
+    for (const person of people.slice(0, 5)) {
+      const response = await call(person, "POST", "/api/community/requests", {
+        body: JSON.stringify({ message: "", role: "flowers" }),
+      });
+      assertEquals(response.status, 202);
+      await response.body?.cancel();
+    }
+    const limited = await call(people[5], "POST", "/api/community/requests", {
+      body: JSON.stringify({ message: "", role: "flowers" }),
+    });
+    assertEquals(limited.status, 429);
+    assert(Number(limited.headers.get("retry-after")) > 0);
+    await limited.body?.cancel();
   }));
 
 Deno.test("api: join requests are limited per client address", () =>

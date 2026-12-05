@@ -92,6 +92,12 @@ export interface FixedRoles {
   moderators?: string[];
   members?: string[];
   muted?: string[];
+  /**
+   * Holders of configured roles, by role id; only members among them hold a
+   * role (2.10), and only roles of `config.community.roles` count. Grants
+   * of private roles made through `grant` are added here.
+   */
+  holders?: Record<string, string[]>;
 }
 
 /**
@@ -128,6 +134,14 @@ export function fixedRoles(
       : members().has(pubkey)
       ? "member"
       : "visitor";
+  const holders = (roleId: string): Set<string> =>
+    new Set(
+      config.community.roles.some((r) => r.id === roleId)
+        ? (roles.holders?.[roleId] ?? []).filter((pubkey) =>
+          members().has(pubkey) && !muted(pubkey)
+        )
+        : [],
+    );
   return {
     address,
     role,
@@ -136,6 +150,33 @@ export function fixedRoles(
     isMuted: muted,
     moderators,
     members,
+    rolesOf: (pubkey) =>
+      config.community.roles.map((r) => r.id).filter((id) =>
+        holders(id).has(pubkey)
+      ),
+    holders,
+    grants: (roleId) =>
+      config.community.roles.some((r) =>
+          r.id === roleId && r.visibility === "private"
+        )
+        ? (roles.holders?.[roleId] ?? []).map((pubkey) => ({
+          pubkey,
+          grantedAt: 0,
+          active: holders(roleId).has(pubkey),
+        }))
+        : [],
+    grant(roleId, pubkey) {
+      const list = (roles.holders ??= {})[roleId] ??= [];
+      if (list.includes(pubkey)) return Promise.resolve(false);
+      list.push(pubkey);
+      return Promise.resolve(true);
+    },
+    revoke(roleId, pubkey) {
+      const list = roles.holders?.[roleId] ?? [];
+      if (!list.includes(pubkey)) return Promise.resolve(false);
+      roles.holders![roleId] = list.filter((p) => p !== pubkey);
+      return Promise.resolve(true);
+    },
     info(): CommunityInfo | undefined {
       const at = address();
       if (at === undefined || roles.id === undefined) return undefined;
@@ -148,6 +189,10 @@ export function fixedRoles(
         name: roles.id,
         joinRequests: config.community.joinRequests,
         visitorPosts: config.community.visitorPosts,
+        roles: config.community.roles.map((r) => ({
+          ...r,
+          holders: holders(r.id).size,
+        })),
       };
     },
     recompute: () => Promise.resolve(),

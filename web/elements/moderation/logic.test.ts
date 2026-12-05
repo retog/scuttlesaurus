@@ -22,7 +22,7 @@ import {
   nodeCall,
   nodeRequest,
 } from "../core/nip98.ts";
-import { joinState, readJoinAnswer } from "./join.ts";
+import { joinState, readJoinAnswer, roleJoinState } from "./join.ts";
 import { addMember, currentSet, replaces, withMember } from "./member_set.ts";
 import { commentItem, logItem, requestItem, rootOf } from "./fields.ts";
 import { applicableActions } from "./actions.ts";
@@ -52,6 +52,49 @@ Deno.test("ss-join: state from viewer, role and setting", () => {
   ];
   for (const [input, expected] of cases) {
     assertEquals(joinState(input), expected, JSON.stringify(input));
+  }
+});
+
+Deno.test("ss-join role: state from viewer, answer and the role", () => {
+  const role = (requests: "off" | "moderated") => ({
+    roles: [{
+      id: "flowers",
+      name: "Flowers",
+      requests,
+      visibility: "private" as const,
+      holders: 0,
+    }],
+  });
+  const answer = (
+    r: "member" | "visitor" | "pending" | "moderator",
+    roles: string[] = [],
+    pendingRoles: string[] = [],
+  ) => ({ role: r, roles, pendingRoles });
+  const flowers = (
+    pubkey: string | null,
+    a: ReturnType<typeof answer> | null,
+    requests: "off" | "moderated" = "moderated",
+    roleId = "flowers",
+  ) => ({ pubkey, answer: a, community: role(requests), roleId });
+  const cases: [Parameters<typeof roleJoinState>[0], string][] = [
+    // Shown only to a signed-in member who may ask.
+    [flowers(A, answer("member")), "ready"],
+    [flowers(A, answer("moderator"), "off"), "closed"],
+    [flowers(A, answer("member", [], ["flowers"]), "off"), "pending"],
+    // Nothing for anybody else.
+    [
+      { pubkey: A, answer: null, community: null, roleId: "flowers" },
+      "inactive",
+    ],
+    [flowers(A, answer("member"), "moderated", "x"), "inactive"],
+    [flowers(null, null), "inactive"],
+    [flowers(null, null, "off"), "inactive"],
+    [flowers(A, answer("visitor")), "inactive"],
+    [flowers(A, answer("pending")), "inactive"],
+    [flowers(A, answer("member", ["flowers"]), "off"), "inactive"],
+  ];
+  for (const [input, expected] of cases) {
+    assertEquals(roleJoinState(input), expected, JSON.stringify(input));
   }
 });
 

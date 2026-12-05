@@ -15,11 +15,16 @@
  *   the log). Without any item, the element is in state `empty`.
  * - Actions (`data-ss-action` inside an item): `admit` and `reject` on
  *   comments and requests, `restore` on log entries that are `restorable`
- *   (other `restore` elements are removed). Admitting a request publishes
- *   the viewer's member set with the pubkey added (`member_set.ts`). Each
+ *   (other `restore` elements are removed). Admitting a join request
+ *   publishes the viewer's member set with the pubkey added
+ *   (`member_set.ts`). Admitting a request for a configured role (2.10)
+ *   grants a private role through the node's API, and for a public role
+ *   publishes the viewer's role set (`d` = `<community id>-role-<role id>`,
+ *   `title` = the role's name) with the pubkey added, under the same rules
+ *   as a member set. Rejecting a role request sends `?role=`. Each
  *   activation dispatches a bubbling `ss-action` with
  *   `detail: { action, id, ok, error? }` (`id` is the event id, or the
- *   pubkey of a request); a failure is also put in the `title` of the action
+ *   pubkey of a request, also of a role request); a failure is also put in the `title` of the action
  *   element.
  * - An admitted request is dropped at once: the node recomputes roles a
  *   moment later (2.15: then it erases requests of new members), so the read
@@ -41,6 +46,7 @@ import {
   nodeRole,
   nodeStatus,
   relayOf,
+  roleSetId,
 } from "../core/node.ts";
 import { sparqlFor } from "../core/sparql.ts";
 import { getViewer, signEvent } from "../core/viewer.ts";
@@ -50,6 +56,7 @@ import type { ActionDetail } from "./actions.ts";
 import {
   admitComment,
   commentStatus,
+  grantRole,
   joinRequests,
   type LogEntry,
   moderationLog,
@@ -81,7 +88,7 @@ export const ADMITTED_HOLD_MS = 10_000;
 /** What an action of an item acts on. */
 type Subject =
   | { kind: "comment"; event: Event }
-  | { kind: "request"; pubkey: string }
+  | { kind: "request"; pubkey: string; role?: string }
   | { kind: "log"; target: string; restorable: boolean };
 
 /** The element; see the module documentation. */
@@ -95,7 +102,7 @@ export class SsModeration extends SsElement {
   #subjects = new WeakMap<Item, Subject>();
   /** Top-level nodes rendered for each subject. */
   #nodes = new WeakMap<Subject, Node[]>();
-  /** Admitted request pubkeys and until when they stay dropped (ms). */
+  /** Admitted requests (by pubkey and role) and until when they stay dropped (ms). */
   #admitted = new Map<string, number>();
 
   protected override setup(): void {
@@ -156,9 +163,21 @@ export class SsModeration extends SsElement {
       this.#subjects.set(item, { kind: "comment", event });
       return item;
     });
+    const roleNames = new Map(
+      (community?.roles ?? []).map((role) => [role.id, role.name]),
+    );
     const requestItems = requests.map((request) => {
-      const item = requestItem(request, profiles.get(request.pubkey), ctx);
-      this.#subjects.set(item, { kind: "request", pubkey: request.pubkey });
+      const item = requestItem(
+        request,
+        profiles.get(request.pubkey),
+        ctx,
+        request.role === undefined ? undefined : roleNames.get(request.role),
+      );
+      this.#subjects.set(item, {
+        kind: "request",
+        pubkey: request.pubkey,
+        role: request.role,
+      });
       return item;
     });
     const logItems = log.map((entry) => {
@@ -195,13 +214,15 @@ export class SsModeration extends SsElement {
    * pubkey is forgotten once a read no longer lists it, or after
    * {@link ADMITTED_HOLD_MS}.
    */
-  #withoutAdmitted<T extends { pubkey: string }>(requests: readonly T[]): T[] {
+  #withoutAdmitted<T extends { pubkey: string; role?: string }>(
+    requests: readonly T[],
+  ): T[] {
     const now = Date.now();
-    const listed = new Set(requests.map((r) => r.pubkey));
-    for (const [pubkey, until] of this.#admitted) {
-      if (until <= now || !listed.has(pubkey)) this.#admitted.delete(pubkey);
+    const listed = new Set(requests.map((r) => admittedKey(r)));
+    for (const [key, until] of this.#admitted) {
+      if (until <= now || !listed.has(key)) this.#admitted.delete(key);
     }
-    return requests.filter((r) => !this.#admitted.has(r.pubkey));
+    return requests.filter((r) => !this.#admitted.has(admittedKey(r)));
   }
 
   /** Wire the actions found in `root`, a top-level node of `item`. */
@@ -243,12 +264,17 @@ export class SsModeration extends SsElement {
       case "comment:reject":
         return (node) =>
           rejectComment(node, (subject as { event: Event }).event.id);
-      case "request:admit":
+      case "request:admit": {
+        const { pubkey, role } = subject as { pubkey: string; role?: string };
         return (node) =>
-          this.#acceptRequest(node, (subject as { pubkey: string }).pubkey);
-      case "request:reject":
-        return (node) =>
-          rejectJoinRequest(node, (subject as { pubkey: string }).pubkey);
+          role === undefined
+            ? this.#acceptRequest(node, pubkey)
+            : this.#grantRole(node, pubkey, role);
+      }
+      case "request:reject": {
+        const { pubkey, role } = subject as { pubkey: string; role?: string };
+        return (node) => rejectJoinRequest(node, pubkey, undefined, role);
+      }
       case "log:restore":
         return (subject as { restorable: boolean }).restorable
           ? (node) =>
@@ -284,7 +310,10 @@ export class SsModeration extends SsElement {
       if (subject.kind === "request" && action === "admit") {
         // Dropped at once (after the event, which bubbles from the control);
         // the re-read below may still list it (see above).
-        this.#admitted.set(subject.pubkey, Date.now() + ADMITTED_HOLD_MS);
+        this.#admitted.set(
+          admittedKey(subject),
+          Date.now() + ADMITTED_HOLD_MS,
+        );
         for (const n of this.#nodes.get(subject) ?? []) {
           n.parentNode?.removeChild(n);
         }
@@ -298,6 +327,40 @@ export class SsModeration extends SsElement {
       control.setAttribute("title", message);
       dispatch({ action, id, ok: false, error: message });
     }
+  }
+
+  /**
+   * Accept a request for the configured role `roleId`: a grant on the node
+   * for a private role, the viewer's role set with `pubkey` added for a
+   * public one.
+   */
+  async #grantRole(node: string, pubkey: string, roleId: string) {
+    invalidateNode(node);
+    const [status, community] = await Promise.all([
+      nodeStatus(node),
+      nodeCommunity(node),
+    ]);
+    if (!community) throw new Error("This node has no community");
+    const role = community.roles?.find((r) => r.id === roleId);
+    if (!role) throw new Error("This community has no such role");
+    if (role.visibility !== "public") {
+      await grantRole(node, roleId, pubkey);
+      return;
+    }
+    const viewer = getViewer();
+    if (!viewer.pubkey) throw new Error("Sign in to do this");
+    await addMember(
+      relayOf(node, status),
+      viewer.pubkey,
+      pubkey,
+      { id: roleSetId(community.id, roleId), name: role.name },
+      {
+        fetch: fetchUntilEose,
+        publish: publishEvent,
+        sign: signEvent,
+        ...this.memberSetIo,
+      },
+    );
   }
 
   /** Accept a join request: the viewer's member set with `pubkey` added. */
@@ -317,6 +380,13 @@ export class SsModeration extends SsElement {
       ...this.memberSetIo,
     });
   }
+}
+
+/** The key of a request in the admitted map: pubkey, and role if any. */
+function admittedKey(request: { pubkey: string; role?: string }): string {
+  return request.role === undefined
+    ? request.pubkey
+    : `${request.pubkey}:${request.role}`;
 }
 
 /** Targets of `remove` entries whose comment is removed now. */
