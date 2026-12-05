@@ -1,13 +1,15 @@
 /**
  * The owner's community settings: the `community.*` settings of the node
- * (identifier, join requests, visitor posts; `PUT /api/config`) and the two
+ * (identifier, join requests, visitor posts, additional roles;
+ * `PUT /api/config`) and the two
  * NIP-51 sets that define the community (name, description and image in the
  * owner's set with `d` = the identifier, moderators in the set with `d` =
  * `<identifier>-moderators`), signed by the owner and published to the
  * node's relay. A set is read from the node before it is rewritten, and all
  * its tags are kept (`lib/community_sets.ts`).
  *
- * Contract: docs/SITES.md, 2.2, 2.9, 2.10 and 2.16 ("In the web client").
+ * Contract: docs/SITES.md, 2.2, 2.9, 2.10, 2.10.1 and 2.16 ("In the web
+ * client").
  *
  * @module
  */
@@ -32,7 +34,10 @@ import {
   communityDraftOf,
   communityPatch,
   type Errors,
+  MAX_ROLE_NAME,
+  MAX_ROLES,
   parseModerators,
+  type RoleDraft,
   validateCommunity,
 } from "../lib/site_settings.ts";
 import { AuthorName } from "./AuthorName.tsx";
@@ -391,6 +396,14 @@ function CommunityForm(
         text={POSTS_TEXT}
       />
 
+      <RolesEditor
+        roles={draft.roles}
+        onChange={(roles) => set("roles", roles)}
+        locked={isLocked("roles")}
+        disabled={!hasId}
+        errors={errors}
+      />
+
       {failure && <p class="form-error" role="alert">{failure}</p>}
       <div class="settings-actions">
         <Button
@@ -415,5 +428,144 @@ function CommunityForm(
         </Button>
       </div>
     </form>
+  );
+}
+
+/** A new, empty role row. */
+const NEW_ROLE: RoleDraft = {
+  id: "",
+  name: "",
+  requests: "off",
+  visibility: "private",
+};
+
+/**
+ * The additional roles (docs/SITES.md, 2.10.1): identifier, name, whether
+ * members can ask for the role, and whether its holders are public.
+ */
+function RolesEditor(
+  props: {
+    roles: RoleDraft[];
+    onChange: (roles: RoleDraft[]) => void;
+    locked: boolean;
+    disabled: boolean;
+    errors: Errors;
+  },
+) {
+  const { roles, locked, errors } = props;
+  const off = locked || props.disabled;
+  const update = (i: number, change: Partial<RoleDraft>) =>
+    props.onChange(roles.map((r, j) => j === i ? { ...r, ...change } : r));
+  return (
+    <fieldset class="settings-section" disabled={off}>
+      <legend class="settings-section__title">
+        Roles <LockedNote locked={locked} />
+      </legend>
+      <p class="muted">
+        Further roles members can hold, such as membership of an association.
+        Moderators grant them, from a person's profile or by admitting a
+        request. The holders of a private role are known only to this node, to
+        its moderators and to themselves; those of a public role are published
+        as lists anybody can read.
+      </p>
+      <FieldError path="community.roles" errors={errors} />
+      {roles.map((role, i) => (
+        <div
+          class="settings-role"
+          key={i}
+          role="group"
+          aria-label={`Role ${i + 1}`}
+        >
+          <div class="settings-list__row">
+            <input
+              id={`field-community.roles.${i}.id`}
+              class="field__input mono"
+              type="text"
+              spellcheck={false}
+              autoComplete="off"
+              maxLength={32}
+              placeholder="association"
+              aria-label={`Identifier of role ${i + 1}`}
+              aria-invalid={errors[`community.roles.${i}.id`]
+                ? "true"
+                : undefined}
+              value={role.id}
+              onInput={(e) =>
+                update(i, {
+                  id: (e.target as HTMLInputElement).value.toLowerCase(),
+                })}
+            />
+            <input
+              id={`field-community.roles.${i}.name`}
+              class="field__input"
+              type="text"
+              maxLength={MAX_ROLE_NAME}
+              placeholder="Member of the association"
+              aria-label={`Name of role ${i + 1}`}
+              aria-invalid={errors[`community.roles.${i}.name`]
+                ? "true"
+                : undefined}
+              value={role.name}
+              onInput={(e) =>
+                update(i, { name: (e.target as HTMLInputElement).value })}
+            />
+            <Button
+              variant="ghost"
+              onClick={() => props.onChange(roles.filter((_, j) => j !== i))}
+              title={`Remove role ${role.name || i + 1}`}
+            >
+              Remove
+            </Button>
+          </div>
+          <FieldError path={`community.roles.${i}.id`} errors={errors} />
+          <FieldError path={`community.roles.${i}.name`} errors={errors} />
+          <label class="settings-radio">
+            <input
+              type="checkbox"
+              checked={role.requests === "moderated"}
+              onChange={(e) =>
+                update(i, {
+                  requests: (e.target as HTMLInputElement).checked
+                    ? "moderated"
+                    : "off",
+                })}
+            />
+            <span>
+              <strong>Members can ask for it</strong>
+              <small class="muted">
+                A moderator grants or rejects each request.
+              </small>
+            </span>
+          </label>
+          <label class="settings-radio">
+            <input
+              type="checkbox"
+              checked={role.visibility === "public"}
+              onChange={(e) =>
+                update(i, {
+                  visibility: (e.target as HTMLInputElement).checked
+                    ? "public"
+                    : "private",
+                })}
+            />
+            <span>
+              <strong>Public list of holders</strong>
+              <small class="muted">
+                Off: only moderators and the holders themselves see who holds
+                it. On: the holders are published as Nostr lists.
+              </small>
+            </span>
+          </label>
+        </div>
+      ))}
+      {roles.length < MAX_ROLES && (
+        <Button
+          variant="secondary"
+          onClick={() => props.onChange([...roles, { ...NEW_ROLE }])}
+        >
+          Add role
+        </Button>
+      )}
+    </fieldset>
   );
 }

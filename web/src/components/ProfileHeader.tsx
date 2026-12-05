@@ -16,6 +16,7 @@ import { copyText } from "./LoginDialog.tsx";
 import { EditProfileDialog } from "./EditProfileDialog.tsx";
 import { FollowButton } from "./FollowButton.tsx";
 import { CommunityMemberButton } from "./CommunityMemberButton.tsx";
+import { CommunityRoleButtons } from "./CommunityRoleButtons.tsx";
 import { Avatar, gradientFor } from "./Avatar.tsx";
 import { Button, IconButton } from "./Button.tsx";
 import { NoteContent } from "./NoteContent.tsx";
@@ -165,6 +166,7 @@ export function ProfileHeader(props: ProfileHeaderProps) {
               : (
                 <>
                   <CommunityMemberButton pubkey={pubkey} name={name} />
+                  <CommunityRoleButtons pubkey={pubkey} name={name} />
                   <FollowButton
                     pubkey={pubkey}
                     name={name}

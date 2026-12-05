@@ -28,6 +28,7 @@ Deno.test("an unchanged draft makes an empty patch", () => {
     joinRequests: "off",
     visitorPosts: "off",
   });
+  assertEquals(community.roles, [], "an older node has no roles");
   assertEquals(community.id, "");
   assertEquals(communityPatch(community, community), {});
 });
@@ -100,6 +101,7 @@ Deno.test("the community patch sends an emptied id as an empty string", () => {
     id: "garden",
     joinRequests: "off",
     visitorPosts: "off",
+    roles: [],
   });
   assertEquals(communityPatch(saved, { ...saved, id: "" }), {
     community: { id: "" },
@@ -119,6 +121,7 @@ Deno.test("community identifiers follow the rule of COMMUNITY", () => {
     id: "",
     joinRequests: "off" as const,
     visitorPosts: "off" as const,
+    roles: [],
   };
   assertEquals(validateCommunity(draft), {});
   assertEquals(validateCommunity({ ...draft, id: "garden-2" }), {});
@@ -139,4 +142,47 @@ Deno.test("parseModerators reads npubs and hex keys", () => {
       invalid: ["nobody"],
     },
   );
+});
+
+Deno.test("additional roles: checked, trimmed, and sent only when changed", () => {
+  const role = {
+    id: "association",
+    name: "Association member",
+    requests: "moderated" as const,
+    visibility: "private" as const,
+  };
+  const saved = communityDraftOf({
+    id: "garden",
+    joinRequests: "off",
+    visitorPosts: "off",
+    roles: [role],
+  });
+  assertEquals(communityPatch(saved, saved), {});
+  // The draft is a copy: editing it leaves the saved roles alone.
+  const draft = communityDraftOf({ ...saved, roles: saved.roles });
+  draft.roles[0].name = " Member of the association ";
+  assertEquals(saved.roles[0].name, "Association member");
+  assertEquals(communityPatch(saved, draft), {
+    community: { roles: [{ ...role, name: "Member of the association" }] },
+  });
+  assertEquals(communityPatch(saved, { ...saved, roles: [] }), {
+    community: { roles: [] },
+  });
+
+  const bad = {
+    ...saved,
+    roles: [
+      role,
+      { ...role, name: "" },
+      { ...role, id: "moderators" },
+      { ...role, id: "Board" },
+    ],
+  };
+  assertEquals(Object.keys(validateCommunity(bad)).sort(), [
+    "community.roles.1.id",
+    "community.roles.1.name",
+    "community.roles.2.id",
+    "community.roles.3.id",
+  ]);
+  assertEquals(validateCommunity(saved), {});
 });

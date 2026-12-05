@@ -306,7 +306,12 @@ export const CONFIG: ConfigResponse = {
       pendingDays: 14,
       logDays: 365,
     },
-    community: { id: "garden", joinRequests: "moderated", visitorPosts: "off" },
+    community: {
+      id: "garden",
+      joinRequests: "moderated",
+      visitorPosts: "off",
+      roles: [],
+    },
   },
   locked: ["discussions.powBits"],
 };
