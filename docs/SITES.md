@@ -227,6 +227,33 @@ To add a member directly, open their profile in the built-in client and add them
 to the community. Removing a member stops their future posts; what they posted
 before stays unless a moderator removes it.
 
+### 8a. Give members a role
+
+Beyond being a member, a person can hold further roles that you name: a choir
+within a community, or membership of an association whose board admits new
+members. Take an association: whoever wants to become a member first joins the
+community, then asks the board to be admitted.
+
+1. In the settings, under Community, add a role: identifier `association`, name
+   "Association member", members can ask for it.
+2. Add the request form for it to a page:
+
+   ```html
+   <ss-join role="association"></ss-join>
+   ```
+
+   A member sees a form; a visitor is told to join the community first.
+3. The request waits in `<ss-moderation>` beside join requests, marked with the
+   role. A moderator (a member of the board) admits or rejects it. They can also
+   give or withdraw the role from a person's profile in the built-in client.
+
+A role is private unless you make it public. The node itself keeps who holds a
+private role, and tells only the holders and your moderators: the list of the
+association's members is not published. The holders of a public role are
+published as the moderators' Nostr lists, as members are, so that anybody can
+read them, also with other clients. A member who leaves the community stops
+holding the role.
+
 ### 9. Let visitors bring their own relays
 
 Your relay decides what your site stores and shows by default. It does not
@@ -310,6 +337,7 @@ settings are set by the environment only.
 | `COMMUNITY`               | `community.id`            | none                      | `^[a-z0-9-]{1,32}$`, not ending in `-moderators` |
 | `COMMUNITY_JOIN_REQUESTS` | `community.joinRequests`  | `off`                     | `off`, `moderated`                               |
 | `COMMUNITY_VISITOR_POSTS` | `community.visitorPosts`  | `off`                     | `off`, `moderated`                               |
+| `COMMUNITY_ROLES`         | `community.roles`         | `[]`                      | JSON, see [2.10.1](#2101-additional-roles)       |
 
 The node has a community when `community.id` is set and the node has an owner.
 `GET /api/status` gains `site: boolean`, `community: string | null` (the
@@ -404,7 +432,12 @@ Rules common to all elements:
   `detail: { state, error? }`.
 - **Viewer role.** While the library is loaded, `<html>` carries
   `data-ss-viewer`: `anonymous`, `visitor`, `member`, `moderator` or `owner`.
-  Without a node, a signed-in viewer is `visitor`.
+  Without a node, a signed-in viewer is `visitor`. When the viewer holds
+  additional roles ([2.10.1](#2101-additional-roles)), it also carries
+  `data-ss-viewer-roles`: their ids, separated by spaces. Private roles are
+  listed only when the library could ask the node with NIP-98 of the viewer
+  without prompting them (a key held by the session); the library MUST NOT open
+  a signer's prompt for it.
 - **Session.** On-site, the library and the web client share one session: same
   storage keys, same identity modes
   ([ARCHITECTURE.md](ARCHITECTURE.md#web-client-web)). Off-site the library has
@@ -546,6 +579,16 @@ the viewer). Fields: `npub`, `name`, `display-name`, `about`, `picture`,
 
 One item per member, with the profile fields and `role` (`owner`, `moderator` or
 `member`); moderators first, then by name. Attribute `role` restricts the list.
+
+Items also have `roles`, the ids of the additional roles
+([2.10.1](#2101-additional-roles)) the member holds, separated by spaces, and
+`role-names`, their names separated by `,`; both are absent for a member who
+holds none. Holders of public roles are read from the graph; holders of private
+roles only from `GET /api/community/roles/<id>/holders`, which answers
+moderators alone, so for any other viewer private roles are absent from the
+items. Attribute `holds` (role ids, separated by spaces) restricts the list to
+holders of any of them; when it names a private role and the viewer is not a
+moderator, the element is in state `inactive`.
 
 #### `<ss-query>`
 
@@ -702,6 +745,57 @@ Effects on the node:
   at distance 1, has no distance, and does not extend the graph.
 - For moderators the node additionally fetches kind 30000.
 
+### 2.10.1 Additional roles
+
+A community MAY have **additional roles**, configured in `community.roles`: a
+JSON array of at most 20 objects
+
+```ts
+interface AdditionalRole {
+  id: string; // ^[a-z0-9-]{1,32}$, not "moderators", unique
+  name: string; // 1 to 80 characters, the display name
+  requests?: "off" | "moderated"; // default "off"
+  visibility?: "private" | "public"; // default "private"
+}
+```
+
+A role is something a member holds in addition to being a member, such as
+membership of an association that admits its members by a decision of its board.
+Only members hold additional roles: a pubkey that stops being a member stops
+holding them, and nothing of this section makes anybody a member. A pubkey on
+the owner's mute list holds none, moderators included. Holding a role changes
+nothing of [2.10](#210-roles) and [2.11](#211-admission-and-removal).
+
+**Public and private roles.** A Nostr list is public: whoever reads the relay
+can read who is on it. A role whose holders must not be published, such as
+membership of an association, is therefore not a list.
+
+- The holders of a **public** role are the members listed in a `p` tag of a
+  current kind 30000 set with `d` = `<community.id>-role-<role id>` whose author
+  is a moderator. The `-role-` infix keeps these sets apart from the member set
+  and the moderator set, whatever the ids. They are recomputed as member sets
+  are (2.10).
+- The holders of a **private** role are the members a moderator granted it on
+  the node, through the API of [2.15](#215-api). A grant is not an event: the
+  node keeps it in `<dataDir>/role-grants.json`, and MUST NOT write it, or
+  anything derived from it, to the graph, publish, replicate or forward it, or
+  serve it over the relay or `/sparql`. A kind 30000 set with the `d` of a
+  private role grants nothing. A grant stays stored while its holder is not a
+  member or is muted, and counts again when they are a member again; it is
+  erased only when a moderator withdraws it.
+
+The node MUST show who holds a private role, and who asked for it, only to that
+pubkey and to moderators ([2.15](#215-api)). It MAY publish how many hold it.
+Changing a role's visibility changes where its holders are read from: grants are
+not turned into sets, nor sets into grants.
+
+Members ask for a role with the endpoint of join requests, when the role's
+`requests` is `moderated`. A pubkey has at most one pending request per role,
+besides one join request. A role request is erased when it is granted (a grant,
+or a set of a moderator listing the pubkey), rejected or older than
+`discussions.pendingDays`, when its author stops being a member or is muted, and
+when its role is removed from `community.roles`.
+
 ### 2.11 Admission and removal
 
 Admission is decided once, when a comment reaches the node, and is not evaluated
@@ -766,10 +860,10 @@ A comment already held is answered with `OK true`, `duplicate: …`.
 
 **The moderation store** is `<dataDir>/moderation.json`, outside the graph
 because the graph only grows and rejected submissions must be erasable. It holds
-held comments (the full event and the time received), join requests
-([2.15](#215-api)), and the ids of comments a moderator admitted, removed or
-restored on this node, with the time of the last such act. An entry is erased
-when it is admitted, when it is rejected, when it is older than
+held comments (the full event and the time received), join requests and role
+requests ([2.15](#215-api)), and the ids of comments a moderator admitted,
+removed or restored on this node, with the time of the last such act. An entry
+is erased when it is admitted, when it is rejected, when it is older than
 `discussions.pendingDays`, when its NIP-40 expiration has passed, and when its
 author is muted by the owner. The ids of comments acted on are not erased by
 age.
@@ -812,14 +906,23 @@ FILTER NOT EXISTS {
 
 **The moderation log.** The node MUST record every call of [2.15](#215-api) that
 needs a moderator and changes something (admit, reject, remove, restore,
-rejecting a join request), after it has succeeded, as:
+rejecting a join or role request, granting or withdrawing a private role), after
+it has succeeded, as:
 
 ```ts
 interface LogEntry {
   at: number; // unix seconds, the node's clock
-  action: "admit" | "reject" | "remove" | "restore" | "reject-request";
-  target: string; // event id, or pubkey for "reject-request"; hex
+  action:
+    | "admit"
+    | "reject"
+    | "remove"
+    | "restore"
+    | "reject-request"
+    | "grant-role"
+    | "revoke-role";
+  target: string; // event id, or pubkey for the last three; hex
   moderator: string; // hex
+  role?: string; // the role of a role request, grant or withdrawal
   authorization: NostrEvent; // the NIP-98 event of the call
   body: string | null; // the request body, verbatim
 }
@@ -830,8 +933,8 @@ method and the hash of the body, so an entry proves who asked for what. The log
 is part of the moderation store. The node MUST NOT write it, or anything derived
 from it, to the graph, and MUST NOT serve it over the relay or `/sparql`.
 Entries older than `discussions.logDays` are erased; with `0` none are kept. The
-owner can erase entries at any time. Accepting a join request is not a call but
-a member set, which is in the graph as every list is.
+owner can erase entries at any time. Accepting a join request, or a request for
+a public role, is not a call but a set, which is in the graph as every list is.
 
 Comments stored before this specification is implemented count as admitted. The
 NIP-11 document lists NIP-13 when `discussions.powBits` > 0, and NIP-73. With
@@ -1069,21 +1172,24 @@ Added to the Node API. "Moderator" means NIP-98 authorization (kind 27235 in
 NIP-98 signed by anybody, the signer being the subject of the request. For
 requests with a body the `payload` tag is REQUIRED, and the node MUST verify it.
 
-| Endpoint                                  | Auth      | Purpose                                                                                                |
-| ----------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
-| `GET /api/discussions/pending`            | moderator | `{ "comments": [{ event, receivedAt }] }`                                                              |
-| `GET /api/discussions/status/<event id>`  | none      | `{ "status": "published" \| "pending" \| "removed" \| "unknown" }`                                     |
-| `POST /api/discussions/admit`             | moderator | Body `{ "event": NostrEvent }`; `204`, or `422` if it cannot be admitted                               |
-| `POST /api/discussions/reject`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not held                                                      |
-| `POST /api/discussions/remove`            | moderator | Body `{ "id": hex }`; `204`, or `404` if not a stored comment that is shown and removable (2.11)       |
-| `POST /api/discussions/restore`           | moderator | Body `{ "id": hex }`; `204`, or `404` if not a removed comment                                         |
-| `GET /api/discussions/log`                | moderator | `{ "entries": LogEntry[] }`, newest first; `?before=<unix>` and `?limit=<n>` (default 50, at most 200) |
-| `DELETE /api/discussions/log`             | owner     | `204`; erases all entries, or with `?before=<unix>` the older ones                                     |
-| `GET /api/community`                      | none      | `Community`; `404` without a community                                                                 |
-| `GET /api/community/role/<pubkey hex>`    | none      | `{ "role": "owner" \| "moderator" \| "member" \| "pending" \| "visitor" }`                             |
-| `POST /api/community/requests`            | caller    | Body `{ "message": string }`, at most 500 characters                                                   |
-| `GET /api/community/requests`             | moderator | `{ "requests": [{ pubkey, message, receivedAt }] }`                                                    |
-| `DELETE /api/community/requests/<pubkey>` | moderator | `204`; rejects a join request                                                                          |
+| Endpoint                                            | Auth      | Purpose                                                                                                |
+| --------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
+| `GET /api/discussions/pending`                      | moderator | `{ "comments": [{ event, receivedAt }] }`                                                              |
+| `GET /api/discussions/status/<event id>`            | none      | `{ "status": "published" \| "pending" \| "removed" \| "unknown" }`                                     |
+| `POST /api/discussions/admit`                       | moderator | Body `{ "event": NostrEvent }`; `204`, or `422` if it cannot be admitted                               |
+| `POST /api/discussions/reject`                      | moderator | Body `{ "id": hex }`; `204`, or `404` if not held                                                      |
+| `POST /api/discussions/remove`                      | moderator | Body `{ "id": hex }`; `204`, or `404` if not a stored comment that is shown and removable (2.11)       |
+| `POST /api/discussions/restore`                     | moderator | Body `{ "id": hex }`; `204`, or `404` if not a removed comment                                         |
+| `GET /api/discussions/log`                          | moderator | `{ "entries": LogEntry[] }`, newest first; `?before=<unix>` and `?limit=<n>` (default 50, at most 200) |
+| `DELETE /api/discussions/log`                       | owner     | `204`; erases all entries, or with `?before=<unix>` the older ones                                     |
+| `GET /api/community`                                | none      | `Community`; `404` without a community                                                                 |
+| `GET /api/community/role/<pubkey hex>`              | optional  | `{ "role": "owner" \| "moderator" \| "member" \| "pending" \| "visitor", roles, pendingRoles }`        |
+| `POST /api/community/requests`                      | caller    | Body `{ "message": string, "role"?: string }`, message at most 500 characters                          |
+| `GET /api/community/requests`                       | moderator | `{ "requests": [{ pubkey, role?, message, receivedAt }] }`; `role` only for role requests              |
+| `DELETE /api/community/requests/<pubkey>`           | moderator | `204`; rejects the join request, with `?role=<id>` the request for that role; `404` if none            |
+| `GET /api/community/roles/<id>/holders`             | moderator | `{ "holders": [{ pubkey, active, grantedAt? }] }`; see below                                           |
+| `POST /api/community/roles/<id>/holders`            | moderator | Body `{ "pubkey": hex }`; grants a private role, see below                                             |
+| `DELETE /api/community/roles/<id>/holders/<pubkey>` | moderator | `204`; withdraws a grant of a private role; `404` if none                                              |
 
 ```ts
 interface Community {
@@ -1095,8 +1201,21 @@ interface Community {
   name: string; // the title tag of the owner's set, else id
   joinRequests: "off" | "moderated";
   visitorPosts: "off" | "moderated";
+  roles: {
+    id: string;
+    name: string;
+    requests: "off" | "moderated";
+    visibility: "private" | "public";
+    holders: number; // how many hold it; never who
+  }[];
 }
 ```
+
+`GET /api/community/role/<hex>` also gives `roles`, the ids of the additional
+roles ([2.10.1](#2101-additional-roles)) the pubkey holds, and `pendingRoles`,
+those it has a pending request for. Without authorization both leave private
+roles out. With NIP-98 signed by that pubkey or by a moderator they include
+them; NIP-98 by anybody else is a `403`, and one that does not verify a `401`.
 
 `POST /api/community/requests` answers:
 
@@ -1106,6 +1225,26 @@ interface Community {
 | `202`  | `{ "status": "pending" }` | The request is stored; a repeated request replaces the message                                 |
 | `403`  | error                     | `community.joinRequests` is `off`, or the caller is muted                                      |
 | `429`  | error, `Retry-After`      | More than 5 requests from this client address in the last hour, or 200 pending requests in all |
+
+With `role`, the request is for that additional role
+([2.10.1](#2101-additional-roles)), under the same limits, which join and role
+requests share:
+
+| Status | Body                      | When                                                                    |
+| ------ | ------------------------- | ----------------------------------------------------------------------- |
+| `200`  | `{ "status": "holder" }`  | The caller holds the role already                                       |
+| `202`  | `{ "status": "pending" }` | The request is stored; a repeated request replaces the message          |
+| `403`  | error                     | The role's `requests` is `off`, the caller is muted, or is not a member |
+| `404`  | error                     | The community has no role with this id                                  |
+| `429`  | error, `Retry-After`      | As for join requests                                                    |
+
+`GET /api/community/roles/<id>/holders` lists, for a private role, every stored
+grant with `grantedAt` (unix seconds) and `active` (whether it counts now), and
+for a public role the holders, all `active`. `POST` answers `204` when it
+granted the role, `200` `{ "status": "holder" }` when it was granted already,
+`404` for an unknown role, `409` for a public role (whose holders are sets), and
+`422` when the pubkey is not a member or is muted; granting erases the pubkey's
+request for the role.
 
 `role` is `pending` for a visitor with a pending join request. A join request is
 accepted by a moderator adding the pubkey to their member set; when roles are
@@ -1136,7 +1275,9 @@ seconds and after each action. Three item templates, chosen by `data-ss-for`:
   the field `root` (the page URL, the community's name, or the `ref` of the root
   event).
 - `<template data-ss-for="request">`: the profile fields of the requester, plus
-  `message`, `received` and `received-iso`.
+  `message`, `received` and `received-iso`, and for a role request `role` (the
+  role's id) and `role-name` (its name). The default markup says what is asked
+  for: "asks to join" or "asks for the role NAME".
 - `<template data-ss-for="log">`: a log entry, with the fields `action`,
   `target`, `at`, `at-iso`, `moderator-name` and `moderator-npub`, and
   `restorable` (`true` for a `remove` entry whose comment is still removed).
@@ -1144,16 +1285,18 @@ seconds and after each action. Three item templates, chosen by `data-ss-for`:
 
 Inside an item, an element with `data-ss-action` acts on it when activated:
 
-| Item    | `admit`                                                                                                                                                        | `reject`                                  |
-| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| comment | `POST /api/discussions/admit`                                                                                                                                  | `POST /api/discussions/reject`            |
-| request | Sign and publish the viewer's member set with the pubkey added; if the viewer has none, create it with `d` = `community.id` and `title` = the community's name | `DELETE /api/community/requests/<pubkey>` |
+| Item                       | `admit`                                                                                                                                                        | `reject`                                            |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| comment                    | `POST /api/discussions/admit`                                                                                                                                  | `POST /api/discussions/reject`                      |
+| request                    | Sign and publish the viewer's member set with the pubkey added; if the viewer has none, create it with `d` = `community.id` and `title` = the community's name | `DELETE /api/community/requests/<pubkey>`           |
+| role request, private role | `POST /api/community/roles/<id>/holders` with the pubkey                                                                                                       | `DELETE /api/community/requests/<pubkey>?role=<id>` |
+| role request, public role  | As for a request, with the viewer's role set: `d` = `<community.id>-role-<id>`, `title` = the role's name                                                      | `DELETE /api/community/requests/<pubkey>?role=<id>` |
 
-Before publishing a member set the element MUST read the viewer's current one
-from the node and keep all its tags. The relay may answer `OK true` before its
-queries return the event, so when the node returns an older version than the one
-the element published last (NIP-01 order: a lower `created_at`, or the same and
-a greater id), the element starts from the one it published.
+Before publishing a member set or role set the element MUST read the viewer's
+current one from the node and keep all its tags. The relay may answer `OK true`
+before its queries return the event, so when the node returns an older version
+than the one the element published last (NIP-01 order: a lower `created_at`, or
+the same and a greater id), the element starts from the one it published.
 
 In a log item, `data-ss-action="restore"` sends `POST /api/discussions/restore`
 for the entry's comment.
@@ -1171,28 +1314,38 @@ answer within 5 s counts as not moderated by the viewer.
 
 #### `<ss-join>`
 
-Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`. States:
+Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`. With
+`role="<id>"` it asks for that additional role
+([2.10.1](#2101-additional-roles)) instead of membership. States:
 
-| State       | When                               | Shown               |
-| ----------- | ---------------------------------- | ------------------- |
-| `anonymous` | No viewer                          | `sign-in`           |
-| `ready`     | Visitor, join requests `moderated` | `message`, `submit` |
-| `pending`   | The viewer's role is `pending`     | `status`            |
-| `member`    | Member, moderator or owner         | nothing             |
-| `closed`    | Join requests `off`                | `status`            |
+| State        | When, without `role`               | When, with `role`                              | Shown               |
+| ------------ | ---------------------------------- | ---------------------------------------------- | ------------------- |
+| `anonymous`  | No viewer                          | No viewer                                      | `sign-in`           |
+| `not-member` | never                              | The viewer is not a member                     | `status`            |
+| `ready`      | Visitor, join requests `moderated` | Member, the role's `requests` `moderated`      | `message`, `submit` |
+| `pending`    | The viewer's role is `pending`     | The role is in the viewer's `pendingRoles`     | `status`            |
+| `member`     | Member, moderator or owner         | The role is in the viewer's `roles`            | nothing             |
+| `closed`     | Join requests `off`                | The role's `requests` is `off`                 | `status`            |
+| `inactive`   | No node, or no community           | No node, no community, or no role with this id | nothing (`hidden`)  |
 
-`submit` sends `POST /api/community/requests`.
+`submit` sends `POST /api/community/requests`, with `role` when the element has
+one. For a private role the element asks for the viewer's roles with NIP-98 of
+the viewer when the viewer can sign; otherwise a member who holds the role sees
+`ready`, and the node's `200` answer to `submit` makes the element `member`.
 
 #### In the web client
 
 The settings page gains sections for the owner: discussions (origins, visitor
 comments, proof of work, how long the log is kept, erasing the log) and
-community (the `community.*` settings and the two sets that define the
+community (the `community.*` settings, additional roles with their identifier,
+name, requests and visibility included, and the two sets that define the
 community: identifier, name, description, image, moderators). A profile page
 shows moderators a control that adds the person to, or removes them from, the
-viewer's member set, under the rule on keeping tags above (and starting from the
-version the client published last when the node still returns an older one; the
-control and the settings show that version too).
+viewer's member set, and for a member a control per additional role that grants
+or withdraws it (a private role through the API of 2.15, a public one in the
+viewer's role set, under the same rules), under the rule on keeping tags above
+(and starting from the version the client published last when the node still
+returns an older one; the control and the settings show that version too).
 
 ### 2.17 Security
 
