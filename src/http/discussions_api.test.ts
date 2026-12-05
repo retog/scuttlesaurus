@@ -4,6 +4,7 @@
  * @module
  */
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { finalizeEvent } from "@nostr/tools/pure";
 import { type FixedRoles, fixedRoles } from "../discussions/test_helpers.ts";
 import type { NostrEvent } from "../types.ts";
 import {
@@ -468,6 +469,53 @@ Deno.test("api: join requests", () =>
     const closed = await ask(newSigner());
     assertEquals(closed.status, 403);
     await closed.body?.cancel();
+  }));
+
+Deno.test("api: a join request may carry the caller's profile", () =>
+  withApi(async ({ call }) => {
+    const visitor = newSigner();
+    const profileOf = (signer: Signer, content = '{"name":"Lena"}') =>
+      finalizeEvent({
+        kind: 0,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [],
+        content,
+      }, signer.secretKey);
+    const ask = (signer: Signer, profile: unknown) =>
+      call(signer, "POST", "/api/community/requests", {
+        body: JSON.stringify({ message: "", profile }),
+      });
+    const refusals: unknown[] = [
+      profileOf(newSigner()), // not the caller's
+      { ...profileOf(visitor), content: '{"name":"Eve"}' }, // bad signature
+      finalizeEvent({
+        kind: 1,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [],
+        content: "{}",
+      }, visitor.secretKey),
+      profileOf(visitor, "not json"),
+      profileOf(visitor, JSON.stringify({ about: "x".repeat(9000) })),
+      "Lena",
+    ];
+    for (const profile of refusals) {
+      const refused = await ask(visitor, profile);
+      assertEquals(refused.status, 400);
+      await refused.body?.cancel();
+    }
+    const profile = profileOf(visitor);
+    assertEquals(await jsonOf(await ask(visitor, profile), 202), {
+      status: "pending",
+    });
+    const listed = await jsonOf(
+      await call(moderator, "GET", "/api/community/requests"),
+      200,
+    ) as { requests: Record<string, unknown>[] };
+    assertEquals(listed.requests.length, 1);
+    assertEquals(
+      listed.requests[0].profile,
+      JSON.parse(JSON.stringify(profile)),
+    );
   }));
 
 Deno.test("api: join requests are limited per client address", () =>

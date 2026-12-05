@@ -669,8 +669,10 @@ itself (`src/http/share.ts`) with the same redirect, without the files.
 
 Identity is one of: a NIP-07 browser extension, a signer app over NIP-46, a
 private key kept in the browser's local storage, or a public key only
-(read-only). On a node without an owner the first screen is the setup: choose or
-create an identity, which becomes the owner.
+(read-only). Signing out keeps a private key kept in the browser, so that the
+person can continue with it later; only "Forget this key" deletes it
+([SITES.md](SITES.md#28-sign-in)). On a node without an owner the first screen
+is the setup: choose or create an identity, which becomes the owner.
 
 **Signer app (NIP-46, `lib/remote_signer.ts`).** The user's key stays in a
 signer app such as Amber. The browser has a connection key of its own and

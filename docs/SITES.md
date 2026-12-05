@@ -223,6 +223,13 @@ site, whether or not you follow them.
    <ss-members></ss-members>
    ```
 
+   For people who have never heard of Nostr, use `<ss-signup>` instead of
+   `<ss-login>` and `<ss-join>`: a name and a few words for the moderators, both
+   optional, and one button. It creates a key in the browser, keeps it there,
+   and asks to join with the name. Explain on your page what a key kept in the
+   browser means ([2.17](#217-security)), and offer `<ss-login>` to those who
+   already use Nostr.
+
 To add a member directly, open their profile in the built-in client and add them
 to the community. Removing a member stops their future posts; what they posted
 before stays unless a moderator removes it.
@@ -388,7 +395,7 @@ it was loaded from as the node of an off-site page.
 | ------------ | ------------------------------------------------------------- | ------------------------------------------------------ | -------------- |
 | Site content | `ss-feed`, `ss-event`, `ss-profile`, `ss-members`, `ss-query` | SPARQL (`/sparql`) of the node                         | State `error`  |
 | Discussion   | `ss-comments`, `ss-compose`, `ss-login`, `ss-relays`          | The relay protocol ([2.13](#213-reading-a-discussion)) | Works          |
-| Moderation   | `ss-moderation`, `ss-join`                                    | The node's API                                         | Render nothing |
+| Moderation   | `ss-moderation`, `ss-join`, `ss-signup`                       | The node's API                                         | Render nothing |
 
 An implementation MUST NOT read the same result by both paths. A discussion
 element reads the node's relay as it reads any other relay. If `publicSparql` is
@@ -574,6 +581,24 @@ button). The sign-in dialog is a `<dialog class="ss-dialog">` appended to
 States: `anonymous`, `ready`. It dispatches `ss-viewer` on `document` with
 `detail: { pubkey, role }` whenever the viewer or role changes. The viewer's
 profile is read from the relays of [2.12](#212-relays-of-a-discussion-element).
+
+**A key kept in the browser outlives signing out.** `sign-out` ends the session
+only; a secret key kept in the browser (on-site, [2.17](#217-security)) stays,
+and so does its profile kept by `<ss-signup>`. Signing in another way keeps it
+too; signing in with another secret key, or creating one, replaces it. When the
+dialog opens and such a key is kept, it shows first:
+
+- "Continue as _name_?" (the profile's name, else the short npub) with a button
+  `Continue` that signs in with the key,
+- a button `Other ways to sign in` (with `aria-expanded`) that reveals the
+  sections below,
+- a button `Forget this key`, which asks again with the warning that the
+  identity is lost unless the key was saved elsewhere, and then deletes the key
+  and its profile from the browser.
+
+Without a kept key the dialog shows its sections at once. The web client behaves
+the same way: its sign-in dialog offers "Continue as …" and "Forget this key",
+and its settings offer "Forget this key" next to "Sign out".
 
 ### 2.9 Discussions
 
@@ -1081,8 +1106,8 @@ requests with a body the `payload` tag is REQUIRED, and the node MUST verify it.
 | `DELETE /api/discussions/log`             | owner     | `204`; erases all entries, or with `?before=<unix>` the older ones                                     |
 | `GET /api/community`                      | none      | `Community`; `404` without a community                                                                 |
 | `GET /api/community/role/<pubkey hex>`    | none      | `{ "role": "owner" \| "moderator" \| "member" \| "pending" \| "visitor" }`                             |
-| `POST /api/community/requests`            | caller    | Body `{ "message": string }`, at most 500 characters                                                   |
-| `GET /api/community/requests`             | moderator | `{ "requests": [{ pubkey, message, receivedAt }] }`                                                    |
+| `POST /api/community/requests`            | caller    | Body `{ "message": string, "profile"?: NostrEvent }`, message at most 500 characters                   |
+| `GET /api/community/requests`             | moderator | `{ "requests": [{ pubkey, message, receivedAt, profile? }] }`                                          |
 | `DELETE /api/community/requests/<pubkey>` | moderator | `204`; rejects a join request                                                                          |
 
 ```ts
@@ -1111,6 +1136,18 @@ interface Community {
 accepted by a moderator adding the pubkey to their member set; when roles are
 recomputed, requests of pubkeys that are now members are erased.
 
+**The requester's profile.** The relay refuses events of authors outside the
+node's graph ([2.11](#211-admission-and-removal)), so a newcomer cannot publish
+a profile before being admitted. A join request MAY therefore carry `profile`:
+the caller's kind 0 event. The node answers `400` unless it is a validly signed
+event of kind 0 by the caller, its content is a JSON object, its `created_at` is
+at most 15 minutes ahead, and it takes at most 8 KiB as JSON. The node keeps it
+with the request (a repeated request without `profile` keeps the one sent
+before), returns it in `GET /api/community/requests` so that moderators see who
+asks, and, when roles are recomputed and the requester is a member, writes it to
+the graph like any event (an older one than the graph has changes nothing)
+before it erases the request. A rejected request takes its profile with it.
+
 A join request is not a Nostr event. NIP-43 defines one, but its events carry
 the protected tag of NIP-70, which a relay may accept only after authenticating
 the client (NIP-42), and its lists are signed by a key of the relay; the node
@@ -1136,7 +1173,8 @@ seconds and after each action. Three item templates, chosen by `data-ss-for`:
   the field `root` (the page URL, the community's name, or the `ref` of the root
   event).
 - `<template data-ss-for="request">`: the profile fields of the requester, plus
-  `message`, `received` and `received-iso`.
+  `message`, `received` and `received-iso`. The profile is the requester's in
+  the graph, else the one sent with the request (2.15).
 - `<template data-ss-for="log">`: a log entry, with the fields `action`,
   `target`, `at`, `at-iso`, `moderator-name` and `moderator-npub`, and
   `restorable` (`true` for a `remove` entry whose comment is still removed).
@@ -1183,6 +1221,43 @@ Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`. States:
 
 `submit` sends `POST /api/community/requests`.
 
+#### `<ss-signup>`
+
+Signing up for the community without knowing Nostr: a form whose fields are all
+optional. Submitting creates a key in the browser, signs the person in with it,
+signs a profile (kind 0, `name` and `display_name`) with the name if one was
+given, and sends `POST /api/community/requests` with `{ message, profile }`. The
+key is not shown in this path: no `nsec` is displayed, and the person is not
+asked to save one (the web client can reveal it later). The person stays signed
+in until they sign out, and signing out keeps the key ([2.8](#28-sign-in)).
+
+Parts: `name` (an `<input>`), `message` (a `<textarea>`), `note` (says that a
+key is kept in this browser; a page links from here to its own explanation),
+`submit`, `more` (opens the sign-in dialog, for people who use Nostr already),
+`status`, `sign-in`. A part inside a `<label>` of the default markup hides with
+its label. States:
+
+| State       | When                                                       | Shown                                       |
+| ----------- | ---------------------------------------------------------- | ------------------------------------------- |
+| `ready`     | No viewer who can sign, on-site, join requests `moderated` | `name`, `message`, `note`, `submit`, `more` |
+| `anonymous` | No viewer who can sign, off-site                           | `sign-in`                                   |
+| `signed-in` | A visitor who can sign, join requests `moderated`          | `message`, `submit`                         |
+| `pending`   | The viewer's role is `pending`                             | `status`                                    |
+| `member`    | Member, moderator or owner                                 | nothing (`hidden`)                          |
+| `closed`    | Join requests `off`                                        | `status`                                    |
+| `inactive`  | No node, or the node has no community                      | nothing (`hidden`)                          |
+
+Off-site the element creates no key ([2.17](#217-security)); it is a sign-in
+button, as `<ss-join>` is without a viewer. In `signed-in` a profile the element
+signed earlier and kept with the key is sent again with the request. Answers are
+read as for `<ss-join>`; on a refusal the person stays signed in with the new
+key, in `signed-in`, and the node's message is in `status`.
+
+Default English strings: "Your name (optional)", "A few words for the moderators
+(optional)", "A key is created for you and kept in this browser: you stay signed
+in on this device until you sign out.", "Sign up", "Other ways to sign in",
+"Sign in to join".
+
 #### In the web client
 
 The settings page gains sections for the owner: discussions (origins, visitor
@@ -1213,6 +1288,10 @@ elsewhere. Therefore:
   app (NIP-46) and read-only.
 - The sign-in dialog SHOULD present the extension and the signer app before the
   local key, and say of the local key that the site's scripts can read it.
+- `<ss-signup>` creates a local key without these choices, for people who would
+  not make them. A page that uses it SHOULD say near it that the key is kept in
+  this browser, readable by the site's scripts and lost when the browser's data
+  is cleared, and link to the other ways to sign in.
 - A site author SHOULD NOT include scripts from other origins on pages that load
   the library.
 

@@ -8,10 +8,14 @@
  * `payload` tag that matches it.
  * @module
  */
-import type { ModeratorCall, Node } from "../types.ts";
+import { validateEvent, verifyEvent } from "@nostr/tools/pure";
+import type { ModeratorCall, Node, NostrEvent } from "../types.ts";
 import { externalBase } from "../base_url.ts";
 import { clientAddress, noteLimitReached } from "../client_address.ts";
-import { MAX_REQUEST_MESSAGE } from "../discussions/mod.ts";
+import {
+  MAX_REQUEST_MESSAGE,
+  MAX_REQUEST_PROFILE_BYTES,
+} from "../discussions/mod.ts";
 import {
   type Authorization,
   authorizeOwner,
@@ -24,6 +28,7 @@ import {
   parseJsonObject,
   readBody,
 } from "./body.ts";
+import { MAX_FUTURE_SECONDS } from "../store/event_store.ts";
 import {
   errorResponse,
   HttpError,
@@ -301,7 +306,56 @@ function getRole(
   }));
 }
 
-/** `POST /api/community/requests` (caller) with `{ "message": string }`. */
+/**
+ * The `profile` of a join request: absent, or the caller's own kind 0, signed
+ * and not too large. @throws {HttpError} 400 otherwise.
+ */
+function requestProfile(
+  value: unknown,
+  caller: string,
+): NostrEvent | undefined {
+  if (value === undefined || value === null) return undefined;
+  const fail = (why: string) => {
+    throw new HttpError(400, `profile ${why}`);
+  };
+  if (
+    new TextEncoder().encode(JSON.stringify(value)).length >
+      MAX_REQUEST_PROFILE_BYTES
+  ) {
+    fail(`may be ${MAX_REQUEST_PROFILE_BYTES} bytes at most`);
+  }
+  const event = value as NostrEvent;
+  let valid = false;
+  try {
+    valid = typeof value === "object" && validateEvent(value) &&
+      verifyEvent(event);
+  } catch {
+    valid = false;
+  }
+  if (!valid) fail("must be a signed Nostr event");
+  if (event.kind !== 0) fail("must be of kind 0");
+  if (event.pubkey !== caller) fail("must be signed by the caller");
+  if (event.created_at > Math.floor(Date.now() / 1000) + MAX_FUTURE_SECONDS) {
+    fail("lies in the future");
+  }
+  try {
+    const content = JSON.parse(event.content);
+    if (
+      typeof content !== "object" || content === null || Array.isArray(content)
+    ) {
+      fail("content must be a JSON object");
+    }
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    fail("content must be a JSON object");
+  }
+  return event;
+}
+
+/**
+ * `POST /api/community/requests` (caller) with `{ "message": string }` and
+ * optionally `"profile"`: the caller's signed kind 0.
+ */
 async function postRequest(node: Node, request: Request): Promise<Response> {
   const body = await readBody(request, MAX_JSON_BODY);
   const authorized = await authorizeSigner(
@@ -314,7 +368,9 @@ async function postRequest(node: Node, request: Request): Promise<Response> {
   if (node.community.address() === undefined) {
     return errorResponse(404, "this node has no community");
   }
-  const message = parseJsonObject(body).message;
+  const json = parseJsonObject(body);
+  const message = json.message;
+  const profile = requestProfile(json.profile, authorized.pubkey);
   if (typeof message !== "string") {
     throw new HttpError(400, "message must be a string");
   }
@@ -328,6 +384,7 @@ async function postRequest(node: Node, request: Request): Promise<Response> {
     authorized.pubkey,
     message,
     clientAddress(request),
+    profile,
   );
   switch (outcome.status) {
     case "member":
@@ -352,10 +409,11 @@ async function getRequests(node: Node, request: Request): Promise<Response> {
   if (authorized instanceof Response) return authorized;
   const requests = await node.discussions.requests();
   return jsonResponse({
-    requests: requests.map(({ pubkey, message, receivedAt }) => ({
+    requests: requests.map(({ pubkey, message, receivedAt, profile }) => ({
       pubkey,
       message,
       receivedAt,
+      ...(profile ? { profile } : {}),
     })),
   });
 }

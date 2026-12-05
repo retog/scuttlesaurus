@@ -9,6 +9,11 @@
  * here creates or stores a secret key (the session refuses it as well, see
  * `web/src/lib/session_policy.ts`).
  *
+ * On-site, when a key is kept in this browser (the person signed out, or
+ * signed up with `<ss-signup>`), the dialog first asks "Continue as <name>?"
+ * with a button that signs in with that key, a button that reveals the other
+ * ways, and "Forget this key", which deletes it after a warning.
+ *
  * The relay that carries a `nostrconnect://` link is chosen by the person:
  * offered are the page's home relays (`<meta name="ss-relays">`), the node's
  * relay, and a relay they type. Nothing connects before they press "Connect".
@@ -21,13 +26,18 @@
 import { renderSVG } from "uqr";
 import {
   createIdentity,
+  forgetStoredKey,
   hasExtension,
   localKeysAllowed,
+  localProfile,
   loginReadOnly,
   loginWithExtension,
   loginWithRemote,
   loginWithSecretKey,
+  resumeStoredKey,
+  storedKeyPubkey,
 } from "../../src/lib/session.ts";
+import { shortNpub } from "../../src/lib/nostr.ts";
 import {
   chooseRelay,
   connectBunker,
@@ -39,6 +49,8 @@ import {
 import { h } from "./bind.ts";
 import { nodeStatus, pageNode, relayOf } from "./node.ts";
 import { ON_SITE } from "./policy.ts";
+import { displayName } from "./fields.ts";
+import { parseProfile, readViewerProfile } from "./viewer.ts";
 
 /** Why the dialog opens. */
 export interface SignInOptions {
@@ -269,6 +281,14 @@ function buildDialog(
         "Sign in with this key",
         attempt(() => loginWithSecretKey(keyInput.value)),
       ),
+      storedKeyPubkey()
+        ? h(
+          doc,
+          "p",
+          { class: "ss-hint" },
+          "A new key replaces the one kept in this browser.",
+        )
+        : null,
       button("Create a new key", () => {
         try {
           const { nsec } = createIdentity();
@@ -317,16 +337,80 @@ function buildDialog(
     ));
   }
 
-  dialog.append(
+  const header = h(
+    doc,
+    "header",
+    { class: "ss-dialog-header" },
+    h(doc, "h2", { class: "ss-dialog-title" }, "Sign in"),
+    button("Close", done, "ss-dialog-close"),
+  );
+  // Off-site the policy allows no local key, so there is none (2.17).
+  const stored = storedKeyPubkey();
+  if (!stored) {
+    dialog.append(header, ...sections, status);
+    return dialog;
+  }
+
+  // 0. A key kept in this browser: continue with it, or see the other ways.
+  const others = h(doc, "div", { class: "ss-dialog-others" }, ...sections);
+  others.hidden = true;
+  const who = h(doc, "strong", { class: "ss-stored-name" }, shortNpub(stored));
+  const kept = localProfile();
+  const nameOf = (profile: ReturnType<typeof parseProfile>) => {
+    if (profile?.display_name?.trim() || profile?.name?.trim()) {
+      who.textContent = displayName(stored, profile);
+    }
+  };
+  nameOf(kept ? parseProfile(kept.content) : undefined);
+  void readViewerProfile(stored).then(nameOf, () => {});
+  const showOthers = button("Other ways to sign in", () => {
+    others.hidden = false;
+    showOthers.hidden = true;
+  }, "ss-dialog-more");
+  showOthers.setAttribute("aria-expanded", "false");
+  showOthers.addEventListener("click", () => {
+    showOthers.setAttribute("aria-expanded", "true");
+  });
+  const forgetConfirm = h(
+    doc,
+    "div",
+    { class: "ss-forget-confirm", role: "group" },
     h(
       doc,
-      "header",
-      { class: "ss-dialog-header" },
-      h(doc, "h2", { class: "ss-dialog-title" }, "Sign in"),
-      button("Close", done, "ss-dialog-close"),
+      "p",
+      { class: "ss-warning" },
+      "The key will be deleted from this browser. Unless you saved it elsewhere, this identity is lost: nobody can sign in with it again, not even the site's moderators.",
     ),
-    ...sections,
-    status,
+    button("Delete the key", () => {
+      forgetStoredKey();
+      done();
+    }),
+    button("Keep it", () => {
+      forgetConfirm.hidden = true;
+      forget.hidden = false;
+    }),
   );
+  forgetConfirm.hidden = true;
+  const forget = button("Forget this key", () => {
+    forget.hidden = true;
+    forgetConfirm.hidden = false;
+  }, "ss-dialog-forget");
+  const resume = h(
+    doc,
+    "section",
+    { class: "ss-dialog-section ss-dialog-resume" },
+    h(doc, "p", {}, "Continue as ", who, "?"),
+    h(
+      doc,
+      "p",
+      { class: "ss-hint" },
+      "Your key is kept in this browser.",
+    ),
+    button("Continue", attempt(resumeStoredKey)),
+    showOthers,
+    forget,
+    forgetConfirm,
+  );
+  dialog.append(header, resume, others, status);
   return dialog;
 }

@@ -43,13 +43,14 @@ import {
   relayOf,
 } from "../core/node.ts";
 import { sparqlFor } from "../core/sparql.ts";
-import { getViewer, signEvent } from "../core/viewer.ts";
+import { getViewer, parseProfile, signEvent } from "../core/viewer.ts";
 import { profilesOf } from "../site/queries.ts";
 import { isModeratorRole } from "./actions.ts";
 import type { ActionDetail } from "./actions.ts";
 import {
   admitComment,
   commentStatus,
+  type JoinRequest,
   joinRequests,
   type LogEntry,
   moderationLog,
@@ -157,7 +158,11 @@ export class SsModeration extends SsElement {
       return item;
     });
     const requestItems = requests.map((request) => {
-      const item = requestItem(request, profiles.get(request.pubkey), ctx);
+      const item = requestItem(
+        request,
+        profiles.get(request.pubkey) ?? requestProfile(request),
+        ctx,
+      );
       this.#subjects.set(item, { kind: "request", pubkey: request.pubkey });
       return item;
     });
@@ -331,4 +336,19 @@ async function stillRemoved(
     targets.map((id) => commentStatus(node, id).catch(() => "unknown")),
   );
   return new Set(targets.filter((_, i) => statuses[i] === "removed"));
+}
+
+/**
+ * The profile a requester sent with their join request (2.15), used when the
+ * graph has none of theirs: the relay takes it only once they are admitted.
+ * The node verified its signature; only a kind 0 of the requester counts.
+ */
+export function requestProfile(
+  request: JoinRequest,
+): ProfileFields | undefined {
+  const event = request.profile;
+  if (!event || event.kind !== 0 || event.pubkey !== request.pubkey) {
+    return undefined;
+  }
+  return parseProfile(event.content);
 }

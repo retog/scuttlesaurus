@@ -31,10 +31,12 @@ import { getConfig } from "../lib/api.ts";
 import { useAsync, useDocumentTitle } from "../lib/hooks.ts";
 import {
   canSign as signable,
+  forgetStoredKey,
   logout,
   revealSecretKey,
   session,
 } from "../lib/session.ts";
+import { ConfirmButton } from "../components/ConfirmButton.tsx";
 import { remoteInfo, signerState } from "../lib/remote_signer.ts";
 import { BASE } from "../lib/base_path.ts";
 import { isOwner, ownerPubkey, status } from "../lib/node.ts";
@@ -347,7 +349,20 @@ function SignedIn({ pubkey, mode }: { pubkey: string; mode: string }) {
         >
           Sign out
         </Button>
+        {mode === "local" && (
+          <ConfirmButton
+            label="Forget this key"
+            question="Delete the key from this browser? Unless you saved it elsewhere, this identity is lost."
+            onConfirm={() => forgetStoredKey()}
+          />
+        )}
       </div>
+      {mode === "local" && (
+        <p class="muted">
+          Signing out keeps the key in this browser, so that you can sign in
+          with it again. Forget it to delete it from this browser.
+        </p>
+      )}
     </section>
   );
 }
