@@ -1,25 +1,36 @@
 /**
- * `<ss-join>`: ask to join the node's community. Contract: `docs/SITES.md`,
- * 2.16 (parts and states) and 2.15 (`POST /api/community/requests`).
+ * `<ss-join>`: ask to join the node's community, or with `role="<id>"` ask
+ * for that additional role. Contract: `docs/SITES.md`, 2.16 (parts and
+ * states), 2.10.1 (additional roles) and 2.15
+ * (`POST /api/community/requests`).
  *
  * Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`.
  *
- * | State       | When                                        | Shown               |
- * | ----------- | ------------------------------------------- | ------------------- |
- * | `anonymous` | No viewer                                   | `sign-in`           |
- * | `ready`     | Visitor, join requests `moderated`          | `message`, `submit` |
- * | `pending`   | The viewer's role is `pending`              | `status`            |
- * | `member`    | Member, moderator or owner                  | nothing             |
- * | `closed`    | Join requests `off`                         | `status`            |
- * | `inactive`  | No node, or the node has no community       | nothing (`hidden`)  |
+ * | State        | When                                                  | Shown               |
+ * | ------------ | ----------------------------------------------------- | ------------------- |
+ * | `anonymous`  | No viewer                                             | `sign-in`           |
+ * | `not-member` | With `role`: the viewer is not a member               | `status`            |
+ * | `ready`      | Visitor (with `role`: member), requests `moderated`   | `message`, `submit` |
+ * | `pending`    | The request is waiting for a moderator                | `status`            |
+ * | `member`     | Member, moderator or owner (with `role`: holder)      | nothing             |
+ * | `closed`     | Join requests (with `role`: requests for it) `off`    | `status`            |
+ * | `inactive`   | No node, no community, or (with `role`) no such role  | nothing (`hidden`)  |
  *
- * A member is `member` and a pending viewer `pending` whatever the setting;
- * with join requests `off` a visitor, signed in or not, sees `closed`.
+ * A member (holder) is `member` and a pending viewer `pending` whatever the
+ * setting; with requests `off` everybody else, signed in or not, sees
+ * `closed`.
  *
- * `submit` sends `POST /api/community/requests` with `{ message }`, NIP-98
- * signed by the viewer. `202` makes the element `pending`, `200` `member`;
- * a refusal (`403`, `429`, …) keeps it `ready` with the node's message in
- * `status` (for `429`, with the time to wait from `Retry-After`).
+ * For a private role (2.10.1) the node tells whether the viewer holds or
+ * asked for it only when asked with NIP-98 of the viewer, so the element
+ * signs that request when the viewer can sign (without opening the sign-in
+ * dialog); otherwise it shows `ready` to a member, and the node's answer to
+ * `submit` says whether they hold the role already.
+ *
+ * `submit` sends `POST /api/community/requests` with `{ message }` (and
+ * `role`), NIP-98 signed by the viewer. `202` makes the element `pending`,
+ * `200` `member`; a refusal (`403`, `429`, …) keeps it `ready` with the
+ * node's message in `status` (for `429`, with the time to wait from
+ * `Retry-After`).
  *
  * @module
  */
@@ -29,16 +40,23 @@ import { SsElement } from "../core/element.ts";
 import { errorMessage, nodeRequest } from "../core/nip98.ts";
 import {
   type ApiRole,
+  type Community,
   invalidateNode,
   nodeCommunity,
-  nodeRole,
+  nodeRoles,
+  type RoleAnswer,
 } from "../core/node.ts";
-import { getViewer, refreshViewer } from "../core/viewer.ts";
+import {
+  getViewer,
+  refreshViewer,
+  viewerAuthorization,
+} from "../core/viewer.ts";
 
 /** The states of `<ss-join>`. */
 export type JoinState =
   | "inactive"
   | "anonymous"
+  | "not-member"
   | "ready"
   | "pending"
   | "member"
@@ -64,10 +82,34 @@ export function joinState(input: {
   return "ready";
 }
 
+/**
+ * The state of `<ss-join role="…">` for a viewer (`pubkey`, their `answer`
+ * of `GET /api/community/role/<hex>`) and the community: the role `roleId`
+ * is held, asked for, or can be asked for by members.
+ */
+export function roleJoinState(input: {
+  pubkey: string | null;
+  answer: RoleAnswer | null;
+  community: Pick<Community, "roles"> | null;
+  roleId: string;
+}): JoinState {
+  const role = input.community?.roles?.find((r) => r.id === input.roleId);
+  if (!role) return "inactive";
+  const answer = input.pubkey ? input.answer : null;
+  if (answer?.roles.includes(role.id)) return "member";
+  if (answer?.pendingRoles.includes(role.id)) return "pending";
+  if (role.requests !== "moderated") return "closed";
+  if (!input.pubkey) return "anonymous";
+  const member = answer?.role === "member" || answer?.role === "moderator" ||
+    answer?.role === "owner";
+  return member ? "ready" : "not-member";
+}
+
 /** The parts shown in each state. */
 export const SHOWN: Record<JoinState, readonly string[]> = {
   inactive: [],
   anonymous: ["sign-in"],
+  "not-member": ["status"],
   ready: ["message", "submit"],
   pending: ["status"],
   member: [],
@@ -80,8 +122,28 @@ export const STATUS_TEXT: Partial<Record<JoinState, string>> = {
   closed: "This community does not take requests to join.",
 };
 
-/** Default markup with all parts. */
-export function joinMarkup(doc: Document): DocumentFragment {
+/** The text of `status` with `role`, for a role named `name`. */
+export function roleStatusText(
+  state: JoinState,
+  name: string,
+): string | undefined {
+  switch (state) {
+    case "pending":
+      return `Your request for the role ${name} is waiting for a moderator.`;
+    case "closed":
+      return `The role ${name} cannot be asked for.`;
+    case "not-member":
+      return "Join the community first.";
+    default:
+      return undefined;
+  }
+}
+
+/** Default markup with all parts; `role` names the role asked for. */
+export function joinMarkup(
+  doc: Document,
+  role?: { name: string },
+): DocumentFragment {
   const fragment = doc.createDocumentFragment();
   fragment.append(
     h(doc, "p", {
@@ -93,7 +155,7 @@ export function joinMarkup(doc: Document): DocumentFragment {
       doc,
       "button",
       { type: "button", class: "ss-button", "data-ss-part": "sign-in" },
-      "Sign in to join",
+      role ? "Sign in to ask" : "Sign in to join",
     ),
     h(doc, "textarea", {
       class: "ss-input",
@@ -107,7 +169,7 @@ export function joinMarkup(doc: Document): DocumentFragment {
       doc,
       "button",
       { type: "button", class: "ss-button", "data-ss-part": "submit" },
-      "Ask to join",
+      role ? `Ask for the role ${role.name}` : "Ask to join",
     ),
   );
   return fragment;
@@ -141,12 +203,22 @@ export async function readJoinAnswer(response: Response): Promise<JoinAnswer> {
 
 /** The element; see the module documentation. */
 export class SsJoin extends SsElement {
-  static observedAttributes = ["node"];
+  static observedAttributes = ["node", "role"];
   static override viewerDependent = true;
 
   #parts = new Map<string, HTMLElement>();
+  /** Whether the parts are the default markup, which names the role. */
+  #defaultMarkup = false;
+  /** The name of the role asked for, once known. */
+  #roleName?: string;
+
+  /** The id of the role asked for, or undefined for joining. */
+  get roleId(): string | undefined {
+    return this.getAttribute("role")?.trim() || undefined;
+  }
 
   protected override setup(): void {
+    this.#defaultMarkup = this.children.length === 0;
     this.#parts = findParts(this, joinMarkup);
     this.#parts.get("sign-in")?.addEventListener("click", (event) => {
       event.preventDefault();
@@ -170,8 +242,21 @@ export class SsJoin extends SsElement {
       part.hidden = !SHOWN[state].includes(name) &&
         !(name === "status" && statusText);
     }
-    this.#status(statusText ?? STATUS_TEXT[state] ?? "");
+    const fallback = this.roleId === undefined
+      ? STATUS_TEXT[state]
+      : roleStatusText(state, this.#roleName ?? this.roleId);
+    this.#status(statusText ?? fallback ?? "");
     this.setState(state);
+  }
+
+  /** Name the role in the default markup's labels. */
+  #nameRole(name: string): void {
+    if (!this.#defaultMarkup || this.#roleName === name) return;
+    this.#roleName = name;
+    const submit = this.#parts.get("submit");
+    if (submit) submit.textContent = `Ask for the role ${name}`;
+    const signIn = this.#parts.get("sign-in");
+    if (signIn) signIn.textContent = "Sign in to ask";
   }
 
   protected async load(isCurrent: () => boolean): Promise<void> {
@@ -181,12 +266,31 @@ export class SsJoin extends SsElement {
       return;
     }
     const viewer = getViewer();
-    const [community, role] = await Promise.all([
-      nodeCommunity(node),
-      viewer.pubkey ? nodeRole(node, viewer.pubkey) : Promise.resolve(null),
-    ]);
+    const roleId = this.roleId;
+    const community = await nodeCommunity(node);
+    const privateRole = roleId !== undefined &&
+      community?.roles?.some((r) =>
+          r.id === roleId && r.visibility === "private"
+        ) === true;
+    const answer = viewer.pubkey
+      ? await nodeRoles(
+        node,
+        viewer.pubkey,
+        privateRole && viewer.canSign ? viewerAuthorization : undefined,
+      )
+      : null;
     if (!isCurrent()) return;
-    this.#show(joinState({ pubkey: viewer.pubkey, role, community }));
+    if (roleId === undefined) {
+      const role: ApiRole | null = answer?.role ?? null;
+      this.#show(joinState({ pubkey: viewer.pubkey, role, community }));
+      return;
+    }
+    const role = community?.roles?.find((r) => r.id === roleId);
+    if (role) this.#nameRole(role.name);
+    else this.#roleName = undefined;
+    this.#show(
+      roleJoinState({ pubkey: viewer.pubkey, answer, community, roleId }),
+    );
   }
 
   async #submit(): Promise<void> {
@@ -206,9 +310,10 @@ export class SsJoin extends SsElement {
     }
     if (submit) submit.disabled = true;
     try {
+      const role = this.roleId;
       const response = await nodeRequest(node, "/api/community/requests", {
         method: "POST",
-        json: { message },
+        json: role === undefined ? { message } : { message, role },
       });
       const answer = await readJoinAnswer(response);
       if (answer.state !== "ready") {

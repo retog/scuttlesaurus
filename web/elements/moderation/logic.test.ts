@@ -22,7 +22,7 @@ import {
   nodeCall,
   nodeRequest,
 } from "../core/nip98.ts";
-import { joinState, readJoinAnswer } from "./join.ts";
+import { joinState, readJoinAnswer, roleJoinState } from "./join.ts";
 import { addMember, currentSet, replaces, withMember } from "./member_set.ts";
 import { commentItem, logItem, requestItem, rootOf } from "./fields.ts";
 import { applicableActions } from "./actions.ts";
@@ -52,6 +52,84 @@ Deno.test("ss-join: state from viewer, role and setting", () => {
   ];
   for (const [input, expected] of cases) {
     assertEquals(joinState(input), expected, JSON.stringify(input));
+  }
+});
+
+Deno.test("ss-join role: state from viewer, answer and the role", () => {
+  const role = (requests: "off" | "moderated") => ({
+    roles: [{
+      id: "association",
+      name: "Association",
+      requests,
+      visibility: "private" as const,
+      holders: 0,
+    }],
+  });
+  const answer = (
+    r: "member" | "visitor" | "pending" | "moderator",
+    roles: string[] = [],
+    pendingRoles: string[] = [],
+  ) => ({ role: r, roles, pendingRoles });
+  const cases: [Parameters<typeof roleJoinState>[0], string][] = [
+    [
+      { pubkey: A, answer: null, community: null, roleId: "association" },
+      "inactive",
+    ],
+    [
+      { pubkey: A, answer: null, community: role("moderated"), roleId: "x" },
+      "inactive",
+    ],
+    [{
+      pubkey: null,
+      answer: null,
+      community: role("moderated"),
+      roleId: "association",
+    }, "anonymous"],
+    [{
+      pubkey: null,
+      answer: null,
+      community: role("off"),
+      roleId: "association",
+    }, "closed"],
+    [{
+      pubkey: A,
+      answer: answer("visitor"),
+      community: role("moderated"),
+      roleId: "association",
+    }, "not-member"],
+    [{
+      pubkey: A,
+      answer: answer("pending"),
+      community: role("moderated"),
+      roleId: "association",
+    }, "not-member"],
+    [{
+      pubkey: A,
+      answer: answer("member"),
+      community: role("moderated"),
+      roleId: "association",
+    }, "ready"],
+    [{
+      pubkey: A,
+      answer: answer("moderator"),
+      community: role("off"),
+      roleId: "association",
+    }, "closed"],
+    [{
+      pubkey: A,
+      answer: answer("member", [], ["association"]),
+      community: role("off"),
+      roleId: "association",
+    }, "pending"],
+    [{
+      pubkey: A,
+      answer: answer("member", ["association"]),
+      community: role("off"),
+      roleId: "association",
+    }, "member"],
+  ];
+  for (const [input, expected] of cases) {
+    assertEquals(roleJoinState(input), expected, JSON.stringify(input));
   }
 });
 

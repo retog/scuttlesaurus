@@ -17,9 +17,13 @@ export interface HeldComment {
   receivedAt: number;
 }
 
-/** A join request (`GET /api/community/requests`). */
+/**
+ * A join request (`GET /api/community/requests`), or with `role` a request
+ * for that additional role.
+ */
 export interface JoinRequest {
   pubkey: string;
+  role?: string;
   message: string;
   receivedAt: number;
 }
@@ -27,9 +31,18 @@ export interface JoinRequest {
 /** A moderation log entry (2.11). */
 export interface LogEntry {
   at: number;
-  action: "admit" | "reject" | "remove" | "restore" | "reject-request";
+  action:
+    | "admit"
+    | "reject"
+    | "remove"
+    | "restore"
+    | "reject-request"
+    | "grant-role"
+    | "revoke-role";
   target: string;
   moderator: string;
+  /** The role of a role request, grant or revocation. */
+  role?: string;
   authorization?: Event;
   body?: string | null;
 }
@@ -139,16 +152,68 @@ export async function restoreComment(
   });
 }
 
-/** Reject a join request. */
+/** Reject a join request, or with `role` the request for that role. */
 export async function rejectJoinRequest(
   node: string,
   pubkey: string,
   sign?: Sign,
+  role?: string,
 ): Promise<void> {
-  await nodeCall(node, `/api/community/requests/${pubkey}`, {
+  const query = role === undefined ? "" : `?${new URLSearchParams({ role })}`;
+  await nodeCall(node, `/api/community/requests/${pubkey}${query}`, {
     method: "DELETE",
     sign,
   });
+}
+
+/** A grant of a private role, or a holder of a public one. */
+export interface RoleHolder {
+  pubkey: string;
+  /** Whether the grant counts now (the holder is a member, not muted). */
+  active: boolean;
+  grantedAt?: number;
+}
+
+/** The holders of a role, for moderators (`GET …/roles/<id>/holders`). */
+export async function roleHolders(
+  node: string,
+  role: string,
+  sign?: Sign,
+): Promise<RoleHolder[]> {
+  const answer = await nodeCall<{ holders?: RoleHolder[] }>(
+    node,
+    `/api/community/roles/${encodeURIComponent(role)}/holders`,
+    { sign },
+  );
+  return answer?.holders ?? [];
+}
+
+/** Grant a private role to a member (2.10.1). */
+export async function grantRole(
+  node: string,
+  role: string,
+  pubkey: string,
+  sign?: Sign,
+): Promise<void> {
+  await nodeCall(
+    node,
+    `/api/community/roles/${encodeURIComponent(role)}/holders`,
+    { method: "POST", json: { pubkey }, sign },
+  );
+}
+
+/** Withdraw a grant of a private role. */
+export async function revokeRole(
+  node: string,
+  role: string,
+  pubkey: string,
+  sign?: Sign,
+): Promise<void> {
+  await nodeCall(
+    node,
+    `/api/community/roles/${encodeURIComponent(role)}/holders/${pubkey}`,
+    { method: "DELETE", sign },
+  );
 }
 
 /** The status of a comment on the node (no authorization). */

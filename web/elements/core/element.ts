@@ -103,9 +103,11 @@ export abstract class SsElement extends HTMLElement {
     // signed in to a node whose graph is not public).
     const type = this.constructor as typeof SsElement;
     if (!this.#viewerOff) {
-      let last = `${getViewer().pubkey}:${getViewer().role}`;
+      const keyOf = (viewer: Viewer) =>
+        `${viewer.pubkey}:${viewer.role}:${viewer.roles.join(" ")}`;
+      let last = keyOf(getViewer());
       this.#viewerOff = onViewer((viewer) => {
-        const key = `${viewer.pubkey}:${viewer.role}`;
+        const key = keyOf(viewer);
         if (key === last) return;
         last = key;
         if (type.viewerDependent || this.#state === "error") {

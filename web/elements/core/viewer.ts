@@ -10,6 +10,13 @@
  *   (`pending` counts as `visitor`; {@link Viewer.pending} keeps it).
  * - `<html data-ss-viewer>` always carries the role, and `ss-viewer` is
  *   dispatched on `document` with `{ pubkey, role }` whenever either changes.
+ * - `<html data-ss-viewer-roles>` carries the ids of the additional roles
+ *   the viewer holds on the page's node (2.10.1), separated by spaces; it is
+ *   absent when they hold none. Private roles are only in the answer to a
+ *   request NIP-98 signed by the viewer; it is signed when the community has
+ *   a private role and the session signs without asking anybody (`local`
+ *   mode), so that loading a page never opens a signer's prompt. Otherwise
+ *   only public roles are listed.
  * - {@link signEvent} opens the sign-in dialog when there is no viewer who
  *   can sign (2.4, "Session").
  * - The viewer's profile is read by a {@link ProfileReader}. The discussion
@@ -27,7 +34,16 @@ import {
   signEvent as sessionSign,
 } from "../../src/lib/session.ts";
 import { ON_SITE } from "./policy.ts";
-import { nodeRole, nodeStatus, pageNode, relayOf } from "./node.ts";
+import {
+  hasPrivateRoles,
+  nodeCommunity,
+  nodeRoles,
+  nodeStatus,
+  pageNode,
+  relayOf,
+  type RoleSigner,
+} from "./node.ts";
+import { authorizationHeader, authorizationTemplate } from "./nip98_event.ts";
 import type { ProfileFields } from "./fields.ts";
 import { relaySocket } from "./socket.ts";
 import { openSignIn } from "./dialog.ts";
@@ -51,6 +67,8 @@ export interface Viewer {
   canSign: boolean;
   /** Whether the viewer has a pending join request on the page's node. */
   pending: boolean;
+  /** Ids of the additional roles the viewer holds on the page's node. */
+  roles: readonly string[];
 }
 
 /** Reads the profile of a pubkey; `undefined` when not found. */
@@ -64,6 +82,7 @@ const ANONYMOUS: Viewer = {
   mode: null,
   canSign: false,
   pending: false,
+  roles: [],
 };
 
 let current: Viewer = ANONYMOUS;
@@ -87,12 +106,14 @@ export function onViewer(callback: (viewer: Viewer) => void): () => void {
 function publish(next: Viewer): void {
   const changed = next.pubkey !== current.pubkey || next.role !== current.role;
   const any = changed || next.mode !== current.mode ||
-    next.pending !== current.pending;
+    next.pending !== current.pending ||
+    next.roles.join(" ") !== current.roles.join(" ");
   current = next;
-  globalThis.document?.documentElement?.setAttribute(
-    "data-ss-viewer",
-    next.role,
-  );
+  const root = globalThis.document?.documentElement;
+  root?.setAttribute("data-ss-viewer", next.role);
+  if (next.roles.length > 0) {
+    root?.setAttribute("data-ss-viewer-roles", next.roles.join(" "));
+  } else root?.removeAttribute("data-ss-viewer-roles");
   if (!any) return;
   for (const listener of [...listeners]) {
     try {
@@ -139,23 +160,47 @@ async function update(): Promise<void> {
     mode: s.mode,
     canSign: s.mode !== "readonly",
     pending: false,
+    roles: [],
   };
   const node = pageNode();
   // Keep a known role of the same pubkey while it is asked again.
   publish(
-    current.pubkey === s.pubkey ? { ...base, role: current.role } : base,
+    current.pubkey === s.pubkey
+      ? { ...base, role: current.role, roles: current.roles }
+      : base,
   );
   if (!node) {
     publish(base);
     return;
   }
   try {
-    const { role, pending } = viewerRoleOf(await nodeRole(node, s.pubkey));
-    if (gen === generation) publish({ ...base, role, pending });
+    const community = s.mode === "local"
+      ? await nodeCommunity(node).catch(() => null)
+      : null;
+    const answer = await nodeRoles(
+      node,
+      s.pubkey,
+      hasPrivateRoles(community) ? viewerAuthorization : undefined,
+    );
+    const { role, pending } = viewerRoleOf(answer.role);
+    if (gen === generation) {
+      publish({ ...base, role, pending, roles: answer.roles });
+    }
   } catch {
     if (gen === generation) publish(base);
   }
 }
+
+/**
+ * NIP-98 `Authorization` of the viewer for a GET of `url`, signed without
+ * opening the sign-in dialog (rejects when the viewer cannot sign).
+ */
+export const viewerAuthorization: RoleSigner = async (url) => {
+  if (!current.canSign) throw new Error("The viewer cannot sign");
+  return authorizationHeader(
+    await sessionSign(authorizationTemplate(url, "GET")),
+  );
+};
 
 /** Ask the node for the viewer's role again (after joining, for example). */
 export function refreshViewer(): Promise<void> {

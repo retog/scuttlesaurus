@@ -8,7 +8,8 @@
  *   `received-iso`. Held comments are rendered as `source` = `external`, so
  *   the sanitizer turns their media into links (2.17).
  * - request: the profile fields of the requester, plus `message`,
- *   `received`, `received-iso`.
+ *   `received`, `received-iso`, and for a request for an additional role
+ *   `role` (its id) and `role-name`.
  * - log: `action`, `target`, `at`, `at-iso`, `moderator-name`,
  *   `moderator-npub`, `restorable`. There is no default markup for the log.
  *
@@ -76,14 +77,24 @@ export function commentItem(
   };
 }
 
-/** The item of a join request. */
+/** The item of a join request or role request. */
 export function requestItem(
-  request: { pubkey: string; message: string; receivedAt: number },
+  request: {
+    pubkey: string;
+    role?: string;
+    message: string;
+    receivedAt: number;
+  },
   profile: ProfileFields | undefined,
   context: ItemContext,
+  roleName?: string,
 ): Item {
   return {
     ...profileItem(request.pubkey, profile, context),
+    role: request.role,
+    "role-name": request.role === undefined
+      ? undefined
+      : roleName ?? request.role,
     message: request.message,
     received: formatCreated(request.receivedAt, context.lang),
     "received-iso": isoTime(request.receivedAt),
@@ -155,8 +166,9 @@ export function commentMarkup(item: Item, doc: Document): HTMLElement {
 }
 
 /**
- * Default markup of a join request: who (avatar and name, linked to the
- * profile when there is a URL), when, the message, and the actions.
+ * Default markup of a join request or role request: who (avatar and name,
+ * linked to the profile when there is a URL), what they ask for, when, the
+ * message, and the actions.
  */
 export function requestMarkup(item: Item, doc: Document): HTMLElement {
   const who = [
@@ -171,12 +183,24 @@ export function requestMarkup(item: Item, doc: Document): HTMLElement {
   return h(
     doc,
     "article",
-    { class: "ss-request", "data-ss-pubkey": item.pubkey },
+    {
+      class: "ss-request",
+      "data-ss-pubkey": item.pubkey,
+      "data-ss-role": item.role,
+    },
     h(
       doc,
       "header",
       { class: "ss-note-header" },
       author,
+      h(
+        doc,
+        "span",
+        { class: "ss-asks" },
+        item.role === undefined
+          ? "asks to join"
+          : `asks for the role ${item["role-name"] ?? item.role}`,
+      ),
       h(
         doc,
         "time",
