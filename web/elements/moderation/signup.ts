@@ -11,11 +11,13 @@
  *
  * Parts: `name` (an `<input>`), `message` (a `<textarea>`), `note` (says that
  * a key is kept in this browser), `submit`, `more` (opens the sign-in dialog,
- * for people who use Nostr already), `status`, `sign-in` (off-site).
+ * for people who use Nostr already), `resume` (opens the sign-in dialog, which
+ * offers to continue with the key kept here), `status`, `sign-in` (off-site).
  *
  * | State       | When                                          | Shown                                       |
  * | ----------- | --------------------------------------------- | ------------------------------------------- |
  * | `ready`     | No viewer, on-site, join requests `moderated` | `name`, `message`, `note`, `submit`, `more` |
+ * | `returning` | No viewer, a key is kept in this browser      | `resume`, `more`                            |
  * | `anonymous` | No viewer, off-site (no key may be kept)      | `sign-in`                                   |
  * | `signed-in` | A visitor who can sign and may ask to join    | `message`, `submit`                         |
  * | `pending`   | The viewer's role is `pending`                | `status`                                    |
@@ -37,6 +39,7 @@ import {
   localKeysAllowed,
   localProfile,
   signEvent,
+  storedKeyPubkey,
 } from "../../src/lib/session.ts";
 import { joinState, MAX_MESSAGE, readJoinAnswer, STATUS_TEXT } from "./join.ts";
 
@@ -44,6 +47,7 @@ import { joinState, MAX_MESSAGE, readJoinAnswer, STATUS_TEXT } from "./join.ts";
 export type SignupState =
   | "inactive"
   | "anonymous"
+  | "returning"
   | "ready"
   | "signed-in"
   | "pending"
@@ -57,6 +61,7 @@ export const MAX_NAME = 100;
 export const SIGNUP_SHOWN: Record<SignupState, readonly string[]> = {
   inactive: [],
   anonymous: ["sign-in"],
+  returning: ["resume", "more"],
   ready: ["name", "message", "note", "submit", "more"],
   "signed-in": ["message", "submit"],
   pending: ["status"],
@@ -66,13 +71,20 @@ export const SIGNUP_SHOWN: Record<SignupState, readonly string[]> = {
 
 /**
  * The state for a viewer who can sign (`pubkey`, else `null`), their role,
- * the community, and whether a key may be created on this page.
+ * the community, whether a key may be created on this page and whether one
+ * is kept in this browser already (signing up again would replace it).
  */
 export function signupState(
-  input: Parameters<typeof joinState>[0] & { localKeys: boolean },
+  input: Parameters<typeof joinState>[0] & {
+    localKeys: boolean;
+    storedKey?: boolean;
+  },
 ): SignupState {
   const state = joinState(input);
-  if (state === "anonymous") return input.localKeys ? "ready" : "anonymous";
+  if (state === "anonymous") {
+    if (!input.localKeys) return "anonymous";
+    return input.storedKey ? "returning" : "ready";
+  }
   if (state === "ready") return "signed-in";
   return state;
 }
@@ -119,6 +131,12 @@ export function signupMarkup(doc: Document): DocumentFragment {
     h(
       doc,
       "button",
+      { type: "button", class: "ss-button", "data-ss-part": "resume" },
+      "Sign in again",
+    ),
+    h(
+      doc,
+      "button",
       { type: "button", class: "ss-button", "data-ss-part": "more" },
       "Other ways to sign in",
     ),
@@ -158,10 +176,12 @@ export class SsSignup extends SsElement {
 
   protected override setup(): void {
     this.#parts = findParts(this, signupMarkup);
-    for (const name of ["more", "sign-in"]) {
+    for (const name of ["more", "resume", "sign-in"]) {
       this.#parts.get(name)?.addEventListener("click", (event) => {
         event.preventDefault();
-        void openSignIn({ reason: name === "more" ? "login" : "sign" });
+        // The dialog may forget the kept key without changing the viewer.
+        void openSignIn({ reason: name === "sign-in" ? "sign" : "login" })
+          .then(() => this.refresh());
       });
     }
     this.#parts.get("submit")?.addEventListener("click", (event) => {
@@ -212,6 +232,7 @@ export class SsSignup extends SsElement {
       community,
       // False off-site, where the policy allows no local key (2.17).
       localKeys: localKeysAllowed(),
+      storedKey: storedKeyPubkey() !== null,
     }));
   }
 

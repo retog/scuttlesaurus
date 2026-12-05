@@ -1234,6 +1234,7 @@ in until they sign out, and signing out keeps the key ([2.8](#28-sign-in)).
 Parts: `name` (an `<input>`), `message` (a `<textarea>`), `note` (says that a
 key is kept in this browser; a page links from here to its own explanation),
 `submit`, `more` (opens the sign-in dialog, for people who use Nostr already),
+`resume` (opens the sign-in dialog, which offers to continue with the kept key),
 `status`, `sign-in`. A part inside a `<label>` of the default markup hides with
 its label. States:
 
@@ -1255,8 +1256,12 @@ key, in `signed-in`, and the node's message is in `status`.
 
 Default English strings: "Your name (optional)", "A few words for the moderators
 (optional)", "A key is created for you and kept in this browser: you stay signed
-in on this device until you sign out.", "Sign up", "Other ways to sign in",
-"Sign in to join".
+in on this device until you sign out.", "Sign up", "Sign in again", "Other ways
+to sign in", "Sign in to join".
+
+`returning` keeps a person who signed out from signing up again by accident,
+which would replace their key. After the dialog closes the element reads its
+state again (the dialog may have forgotten the key).
 
 #### In the web client
 

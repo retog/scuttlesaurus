@@ -122,6 +122,10 @@ Deno.test("signupState: a form without a viewer only where keys may be kept", ()
   assertEquals(signupState({ ...base, localKeys: true }), "ready");
   assertEquals(signupState({ ...base, localKeys: false }), "anonymous");
   assertEquals(
+    signupState({ ...base, localKeys: true, storedKey: true }),
+    "returning",
+  );
+  assertEquals(
     signupState({ ...base, pubkey: OWNER, role: "visitor", localKeys: true }),
     "signed-in",
   );
@@ -209,10 +213,14 @@ Deno.test({
       assertEquals(localProfile()?.id, profile.id);
       assertFalse(element.textContent?.includes("nsec1"));
 
-      // Signing out ends the session and keeps the key.
+      // Signing out ends the session and keeps the key; the element then
+      // offers to sign in again rather than a form that would replace it.
       logout();
       assertEquals(session.value, null);
       assertEquals(storedKeyPubkey(), pubkey);
+      assertEquals(await settled(element, "returning"), "returning");
+      assertFalse(part(element, "resume").hidden);
+      assert(part(element, "submit").hidden);
       assertEquals(resumeStoredKey().pubkey, pubkey);
       assertEquals(session.value?.mode, "local");
 
