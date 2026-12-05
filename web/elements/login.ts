@@ -1,21 +1,30 @@
 /**
  * `<ss-login>`: sign in and out. Contract: `docs/SITES.md`, 2.8.
  *
- * Parts: `sign-in` (a button, shown without a viewer), `viewer` (shown with
+ * Parts: `sign-in` (a button, shown without a viewer; "Sign in / Sign up"
+ * on-site, where the dialog offers the simple sign-up, else "Sign in"), `viewer` (shown with
  * one; its content is bound to the viewer's profile fields, as `<ss-profile>`
  * has them, plus `role`), `sign-out` (a button). States: `anonymous`, `ready`.
  * The sign-in dialog is the library's (`core/dialog.ts`); `ss-viewer` is
  * dispatched by `core/viewer.ts` for every change, with or without this
- * element.
+ * element. The `key-help` attribute is the URL of the page's explanation of a
+ * key kept in the browser, linked from the dialog's sign-up
+ * (`<meta name="ss-key-help">` does the same for every dialog).
  *
  * @module
  */
-import { logout } from "../src/lib/session.ts";
+import { localKeysAllowed, logout } from "../src/lib/session.ts";
 import { bindFragment, findParts, h } from "./core/bind.ts";
 import { openSignIn } from "./core/dialog.ts";
 import { SsElement } from "./core/element.ts";
 import { type ItemContext, profileItem } from "./core/fields.ts";
 import { getViewer, readViewerProfile } from "./core/viewer.ts";
+
+/** The label of `sign-in`: the dialog offers sign-up where it can keep a key. */
+export function signInLabel(): string {
+  // Off-site the policy allows no local key (`core/policy.ts`, 2.17).
+  return localKeysAllowed() ? "Sign in / Sign up" : "Sign in";
+}
 
 /** Default markup of `<ss-login>` with all parts. */
 export function loginMarkup(doc: Document): DocumentFragment {
@@ -25,7 +34,7 @@ export function loginMarkup(doc: Document): DocumentFragment {
       doc,
       "button",
       { type: "button", class: "ss-button", "data-ss-part": "sign-in" },
-      "Sign in",
+      signInLabel(),
     ),
     h(
       doc,
@@ -51,7 +60,7 @@ export function loginMarkup(doc: Document): DocumentFragment {
 
 /** The element; see the module documentation. */
 export class SsLogin extends SsElement {
-  static observedAttributes = ["profile-url", "node"];
+  static observedAttributes = ["profile-url", "node", "key-help"];
   static override viewerDependent = true;
 
   #parts = new Map<string, HTMLElement>();
@@ -70,7 +79,10 @@ export class SsLogin extends SsElement {
     }
     this.#parts.get("sign-in")?.addEventListener("click", (event) => {
       event.preventDefault();
-      void openSignIn({ reason: "login" });
+      void openSignIn({
+        reason: "login",
+        keyHelp: this.getAttribute("key-help"),
+      });
     });
     this.#parts.get("sign-out")?.addEventListener("click", (event) => {
       event.preventDefault();

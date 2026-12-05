@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 /**
- * `<ss-signup>` (`docs/SITES.md`, 2.16) and the session's local key that
+ * The sign-up of the sign-in dialog (`docs/SITES.md`, 2.8) and the session's local key that
  * outlives signing out (2.8), in a DOM (linkedom) against a stand-in node.
  * The tests run off-site; local keys are allowed by setting the policy as it
  * is on-site.
@@ -19,12 +19,9 @@ import {
   session,
   storedKeyPubkey,
 } from "../../src/lib/session.ts";
-import { invalidateNode } from "../core/node.ts";
-import { refreshViewer } from "../core/viewer.ts";
-import { openSignIn } from "../core/dialog.ts";
-import { requestProfile } from "./moderation.ts";
 import "../main.ts";
-import { signupState } from "./signup.ts";
+import { openSignIn } from "./dialog.ts";
+import { requestProfile } from "../moderation/moderation.ts";
 
 const NODE = "https://n.example";
 const OWNER = "a".repeat(64);
@@ -90,85 +87,49 @@ globalThis.fetch =
     return json({ error: "not found" }, 404);
   }) as typeof fetch;
 
-function settled(element: Element, ...states: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`still ${element.getAttribute("data-ss-state")}`)),
-      2000,
-    );
-    const check = () => {
-      const state = element.getAttribute("data-ss-state") ?? "";
-      if (!states.includes(state)) return;
-      clearTimeout(timer);
-      resolve(state);
-    };
-    check();
-    element.addEventListener("ss-state", check);
-  });
-}
-
 const click = (element: Element) =>
   element.dispatchEvent(
     new Event("click", { bubbles: true, cancelable: true }),
   );
 
-function part(element: Element, name: string): HTMLElement {
-  return element.querySelector(`[data-ss-part="${name}"]`) as HTMLElement;
+/** The dialog the library appended last. */
+function dialogEl(): HTMLElement {
+  const all = document.querySelectorAll(".ss-dialog");
+  return all[all.length - 1] as HTMLElement;
 }
 
-Deno.test("signupState: a form without a viewer only where keys may be kept", () => {
-  const community = { joinRequests: "moderated" as const };
-  const base = { pubkey: null, role: null, community };
-  assertEquals(signupState({ ...base, localKeys: true }), "ready");
-  assertEquals(signupState({ ...base, localKeys: false }), "anonymous");
-  assertEquals(
-    signupState({ ...base, localKeys: true, storedKey: true }),
-    "returning",
-  );
-  assertEquals(
-    signupState({ ...base, pubkey: OWNER, role: "visitor", localKeys: true }),
-    "signed-in",
-  );
-  assertEquals(
-    signupState({ ...base, pubkey: OWNER, role: "member", localKeys: true }),
-    "member",
-  );
-  assertEquals(
-    signupState({ ...base, community: null, localKeys: true }),
-    "inactive",
-  );
-  assertEquals(
-    signupState({
-      ...base,
-      community: { joinRequests: "off" },
-      localKeys: true,
-    }),
-    "closed",
-  );
-});
+function buttonIn(root: Element, text: string): HTMLElement {
+  const hit = (Array.from(root.querySelectorAll("button")) as HTMLElement[])
+    .find((b) => b.textContent === text);
+  assert(hit, `no button "${text}"`);
+  return hit;
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 20));
 
 Deno.test({
-  name: "ss-signup: off-site it offers sign-in, never a key",
+  name: "dialog off-site: the ways of Nostr only, no sign-up, no key",
   sanitizeOps: false,
   sanitizeResources: false,
   async fn() {
     sessionPolicy.allowLocal = false;
     logout();
-    invalidateNode();
-    await refreshViewer();
-    document.body.replaceChildren();
-    const element = document.createElement("ss-signup");
-    document.body.append(element);
-    assertEquals(await settled(element, "anonymous"), "anonymous");
-    assertFalse(part(element, "sign-in").hidden);
-    assert(part(element, "name").hidden);
-    assert(part(element, "submit").hidden);
+    const closed = openSignIn({ reason: "login" });
+    const dialog = dialogEl();
+    assertEquals(dialog.querySelector(".ss-signup"), null);
+    assertEquals(
+      dialog.querySelector(".ss-dialog-title")?.textContent,
+      "Sign in",
+    );
+    assertFalse(dialog.textContent?.includes("Already using Nostr?"));
+    click(buttonIn(dialog, "Close"));
+    await closed;
   },
 });
 
 Deno.test({
   name:
-    "ss-signup: creates a key, signs the profile, sends it with the request; sign-out keeps the key",
+    "dialog sign-up: creates a key, signs the profile, sends it with the request; sign-out keeps the key",
   sanitizeOps: false,
   sanitizeResources: false,
   async fn() {
@@ -176,23 +137,38 @@ Deno.test({
     try {
       logout();
       forgetStoredKey();
-      invalidateNode();
-      await refreshViewer();
-      document.body.replaceChildren();
-      const element = document.createElement("ss-signup");
-      document.body.append(element);
-      assertEquals(await settled(element, "ready"), "ready");
-      for (const name of ["name", "message", "note", "submit", "more"]) {
-        assertFalse(part(element, name).hidden, name);
-      }
-      assert(part(element, "sign-in").hidden);
-      // No secret key is ever shown.
-      assertFalse(element.textContent?.includes("nsec1"));
+      stand.posts = [];
+      const closed = openSignIn({ reason: "sign", keyHelp: "/key.html" });
+      const dialog = dialogEl();
+      assertEquals(
+        dialog.querySelector(".ss-dialog-title")?.textContent,
+        "Sign in / Sign up",
+      );
+      // The ways of Nostr wait behind "Already using Nostr?".
+      const others = dialog.querySelector(".ss-dialog-others") as HTMLElement;
+      assert(others.hidden);
+      const more = buttonIn(dialog, "Sign in with Nostr");
+      click(more);
+      assertFalse(others.hidden);
+      assertEquals(more.getAttribute("aria-expanded"), "true");
+      // The node takes join requests: the message field shows.
+      await tick();
+      const form = dialog.querySelector(".ss-signup") as HTMLFormElement;
+      const fields = Array.from(
+        form.querySelectorAll(".ss-field"),
+      ) as HTMLElement[];
+      assertEquals(fields.length, 2);
+      assertFalse(fields[1].hidden);
+      assertEquals(
+        form.querySelector(".ss-key-note a")?.getAttribute("href"),
+        "/key.html",
+      );
+      assertFalse(dialog.textContent?.includes("nsec1"));
 
-      (part(element, "name") as HTMLInputElement).value = " Lena ";
-      (part(element, "message") as HTMLTextAreaElement).value = "Hello";
-      click(part(element, "submit"));
-      assertEquals(await settled(element, "pending"), "pending");
+      (form.querySelector("input") as HTMLInputElement).value = " Lena ";
+      (form.querySelector("textarea") as HTMLTextAreaElement).value = "Hello";
+      form.dispatchEvent(new Event("submit", { cancelable: true }));
+      await closed;
 
       const pubkey = session.value?.pubkey;
       assert(pubkey);
@@ -211,16 +187,11 @@ Deno.test({
         display_name: "Lena",
       });
       assertEquals(localProfile()?.id, profile.id);
-      assertFalse(element.textContent?.includes("nsec1"));
 
-      // Signing out ends the session and keeps the key; the element then
-      // offers to sign in again rather than a form that would replace it.
+      // Signing out ends the session and keeps the key.
       logout();
       assertEquals(session.value, null);
       assertEquals(storedKeyPubkey(), pubkey);
-      assertEquals(await settled(element, "returning"), "returning");
-      assertFalse(part(element, "resume").hidden);
-      assert(part(element, "submit").hidden);
       assertEquals(resumeStoredKey().pubkey, pubkey);
       assertEquals(session.value?.mode, "local");
 
@@ -232,6 +203,27 @@ Deno.test({
     } finally {
       logout();
       forgetStoredKey();
+      sessionPolicy.allowLocal = false;
+    }
+  },
+});
+
+Deno.test({
+  name: "dialog sign-up: without a help page, a short explanation",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    sessionPolicy.allowLocal = true;
+    try {
+      logout();
+      forgetStoredKey();
+      const closed = openSignIn({ reason: "login" });
+      const note = dialogEl().querySelector(".ss-key-note") as HTMLElement;
+      assertEquals(note.querySelector("a"), null);
+      assert(note.textContent?.includes("clear this browser's data"));
+      click(buttonIn(dialogEl(), "Close"));
+      await closed;
+    } finally {
       sessionPolicy.allowLocal = false;
     }
   },

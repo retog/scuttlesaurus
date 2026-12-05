@@ -223,16 +223,12 @@ site, whether or not you follow them.
    <ss-members></ss-members>
    ```
 
-   For people who have never heard of Nostr, use `<ss-signup>` instead of
-   `<ss-login>` and `<ss-join>`: a name and a few words for the moderators, both
-   optional, and one button. It creates a key in the browser, keeps it there,
-   and asks to join with the name. Explain on your page what a key kept in the
-   browser means ([2.17](#217-security)), and offer `<ss-login>` to those who
-   already use Nostr.
-
-To add a member directly, open their profile in the built-in client and add them
-to the community. Removing a member stops their future posts; what they posted
-before stays unless a moderator removes it.
+   People who have never heard of Nostr sign up in the dialog of `<ss-login>`: a
+   name and a few words for the moderators, both optional, and one button. It
+   creates a key in the browser, keeps it there, and asks to join with the name.
+   Explain on a page of your site what a key kept in the browser means
+   ([2.17](#217-security)) and link it with
+   `<meta name="ss-key-help" content="/key.html">`.
 
 ### 9. Let visitors bring their own relays
 
@@ -395,7 +391,7 @@ it was loaded from as the node of an off-site page.
 | ------------ | ------------------------------------------------------------- | ------------------------------------------------------ | -------------- |
 | Site content | `ss-feed`, `ss-event`, `ss-profile`, `ss-members`, `ss-query` | SPARQL (`/sparql`) of the node                         | State `error`  |
 | Discussion   | `ss-comments`, `ss-compose`, `ss-login`, `ss-relays`          | The relay protocol ([2.13](#213-reading-a-discussion)) | Works          |
-| Moderation   | `ss-moderation`, `ss-join`, `ss-signup`                       | The node's API                                         | Render nothing |
+| Moderation   | `ss-moderation`, `ss-join`                                    | The node's API                                         | Render nothing |
 
 An implementation MUST NOT read the same result by both paths. A discussion
 element reads the node's relay as it reads any other relay. If `publicSparql` is
@@ -574,7 +570,8 @@ one column per variable.
 
 #### `<ss-login>`
 
-Parts: `sign-in` (a button, shown without a viewer), `viewer` (shown with one;
+Parts: `sign-in` (a button, shown without a viewer; "Sign in / Sign up" where
+the dialog offers the sign-up below, else "Sign in"), `viewer` (shown with one;
 may contain bindings to the profile fields of the viewer), `sign-out` (a
 button). The sign-in dialog is a `<dialog class="ss-dialog">` appended to
 `<body>`; the identity modes it offers are limited by [2.17](#217-security).
@@ -582,11 +579,40 @@ States: `anonymous`, `ready`. It dispatches `ss-viewer` on `document` with
 `detail: { pubkey, role }` whenever the viewer or role changes. The viewer's
 profile is read from the relays of [2.12](#212-relays-of-a-discussion-element).
 
+**The dialog on-site** leads with the simple way, for people who do not know
+Nostr; the ways of [2.17](#217-security) wait behind a button. It is titled
+"Sign in / Sign up", whether `<ss-login>` opened it or an element that needs a
+signature. Off-site it has no sign-up and shows those ways at once.
+
+- **Without a key kept in the browser:** "Already using Nostr?" with a button
+  `Sign in with Nostr` (with `aria-expanded`) that reveals the other ways. Below
+  it the sign-up, a `form.ss-signup` with `label.ss-field`s: a name (optional),
+  a few words for the moderators (optional; only when the page's node has a
+  community with join requests `moderated`), a note `.ss-key-note` that a key is
+  created and kept in this browser, and `Sign up`. The note links to the page's
+  explanation: the `key-help` attribute of the `<ss-login>` that opened the
+  dialog, else `<meta name="ss-key-help">`; without either it says in a sentence
+  that the key is lost with the browser's data and readable by the site's
+  scripts, and points to `Sign in with Nostr`.
+- `Sign up` creates a key in the browser and signs the person in with it, signs
+  a profile (kind 0, `name` and `display_name`) when a name was given, and, when
+  the node's community takes join requests, sends `POST /api/community/requests`
+  with `{ message, profile }` ([2.15](#215-api)). Then the dialog closes. The
+  key is not shown: no `nsec` is displayed and the person is not asked to save
+  one (the web client can reveal it later). A refused request leaves the person
+  signed in with the new key; the node's message is shown and trying again
+  reuses that key.
+
+Default English strings of the sign-up: "Already using Nostr?", "Sign in with
+Nostr", "Your name (optional)", "A few words for the moderators (optional)", "A
+key is created for you and kept in this browser: you stay signed in on this
+device until you sign out.", "What this means, and other ways", "Sign up".
+
 **A key kept in the browser outlives signing out.** `sign-out` ends the session
 only; a secret key kept in the browser (on-site, [2.17](#217-security)) stays,
-and so does its profile kept by `<ss-signup>`. Signing in another way keeps it
-too; signing in with another secret key, or creating one, replaces it. When the
-dialog opens and such a key is kept, it shows first:
+and so does the profile the sign-up kept with it. Signing in another way keeps
+it too; signing in with another secret key, or creating one, replaces it. When
+the dialog opens and such a key is kept, it shows first:
 
 - "Continue as _name_?" (the profile's name, else the short npub) with a button
   `Continue` that signs in with the key,
@@ -1221,48 +1247,6 @@ Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`. States:
 
 `submit` sends `POST /api/community/requests`.
 
-#### `<ss-signup>`
-
-Signing up for the community without knowing Nostr: a form whose fields are all
-optional. Submitting creates a key in the browser, signs the person in with it,
-signs a profile (kind 0, `name` and `display_name`) with the name if one was
-given, and sends `POST /api/community/requests` with `{ message, profile }`. The
-key is not shown in this path: no `nsec` is displayed, and the person is not
-asked to save one (the web client can reveal it later). The person stays signed
-in until they sign out, and signing out keeps the key ([2.8](#28-sign-in)).
-
-Parts: `name` (an `<input>`), `message` (a `<textarea>`), `note` (says that a
-key is kept in this browser; a page links from here to its own explanation),
-`submit`, `more` (opens the sign-in dialog, for people who use Nostr already),
-`resume` (opens the sign-in dialog, which offers to continue with the kept key),
-`status`, `sign-in`. A part inside a `<label>` of the default markup hides with
-its label. States:
-
-| State       | When                                                       | Shown                                       |
-| ----------- | ---------------------------------------------------------- | ------------------------------------------- |
-| `ready`     | No viewer who can sign, on-site, join requests `moderated` | `name`, `message`, `note`, `submit`, `more` |
-| `anonymous` | No viewer who can sign, off-site                           | `sign-in`                                   |
-| `signed-in` | A visitor who can sign, join requests `moderated`          | `message`, `submit`                         |
-| `pending`   | The viewer's role is `pending`                             | `status`                                    |
-| `member`    | Member, moderator or owner                                 | nothing (`hidden`)                          |
-| `closed`    | Join requests `off`                                        | `status`                                    |
-| `inactive`  | No node, or the node has no community                      | nothing (`hidden`)                          |
-
-Off-site the element creates no key ([2.17](#217-security)); it is a sign-in
-button, as `<ss-join>` is without a viewer. In `signed-in` a profile the element
-signed earlier and kept with the key is sent again with the request. Answers are
-read as for `<ss-join>`; on a refusal the person stays signed in with the new
-key, in `signed-in`, and the node's message is in `status`.
-
-Default English strings: "Your name (optional)", "A few words for the moderators
-(optional)", "A key is created for you and kept in this browser: you stay signed
-in on this device until you sign out.", "Sign up", "Sign in again", "Other ways
-to sign in", "Sign in to join".
-
-`returning` keeps a person who signed out from signing up again by accident,
-which would replace their key. After the dialog closes the element reads its
-state again (the dialog may have forgotten the key).
-
 #### In the web client
 
 The settings page gains sections for the owner: discussions (origins, visitor
@@ -1293,10 +1277,12 @@ elsewhere. Therefore:
   app (NIP-46) and read-only.
 - The sign-in dialog SHOULD present the extension and the signer app before the
   local key, and say of the local key that the site's scripts can read it.
-- `<ss-signup>` creates a local key without these choices, for people who would
-  not make them. A page that uses it SHOULD say near it that the key is kept in
-  this browser, readable by the site's scripts and lost when the browser's data
-  is cleared, and link to the other ways to sign in.
+- The sign-up of the dialog ([2.8](#28-sign-in)) creates a local key without
+  these choices, for people who would not make them. It shows the other ways
+  first, behind "Already using Nostr?", and says that the key is kept in this
+  browser; a site SHOULD explain on a page linked with `ss-key-help` that the
+  key is readable by the site's scripts and lost when the browser's data is
+  cleared.
 - A site author SHOULD NOT include scripts from other origins on pages that load
   the library.
 

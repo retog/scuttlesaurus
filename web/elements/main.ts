@@ -25,7 +25,6 @@ import {
 import { installCommentActions } from "./moderation/comment_actions.ts";
 import { SsJoin } from "./moderation/join.ts";
 import { SsModeration } from "./moderation/moderation.ts";
-import { SsSignup } from "./moderation/signup.ts";
 import { SsEvent } from "./site/event.ts";
 import { SsFeed } from "./site/feed.ts";
 import { SsMembers } from "./site/members.ts";
@@ -60,4 +59,3 @@ defineElement("ss-compose", SsCompose);
 defineElement("ss-relays", SsRelays);
 defineElement("ss-moderation", SsModeration);
 defineElement("ss-join", SsJoin);
-defineElement("ss-signup", SsSignup);
