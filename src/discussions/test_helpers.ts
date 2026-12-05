@@ -92,6 +92,11 @@ export interface FixedRoles {
   moderators?: string[];
   members?: string[];
   muted?: string[];
+  /**
+   * Holders of additional roles, by role id; only members among them hold a
+   * role (2.10.1), and only roles of `config.community.roles` count.
+   */
+  holders?: Record<string, string[]>;
 }
 
 /**
@@ -128,6 +133,14 @@ export function fixedRoles(
       : members().has(pubkey)
       ? "member"
       : "visitor";
+  const holders = (roleId: string): Set<string> =>
+    new Set(
+      config.community.roles.some((r) => r.id === roleId)
+        ? (roles.holders?.[roleId] ?? []).filter((pubkey) =>
+          members().has(pubkey) && !muted(pubkey)
+        )
+        : [],
+    );
   return {
     address,
     role,
@@ -136,6 +149,11 @@ export function fixedRoles(
     isMuted: muted,
     moderators,
     members,
+    additionalRoles: (pubkey) =>
+      config.community.roles.map((r) => r.id).filter((id) =>
+        holders(id).has(pubkey)
+      ),
+    holders,
     info(): CommunityInfo | undefined {
       const at = address();
       if (at === undefined || roles.id === undefined) return undefined;
@@ -148,6 +166,10 @@ export function fixedRoles(
         name: roles.id,
         joinRequests: config.community.joinRequests,
         visitorPosts: config.community.visitorPosts,
+        roles: config.community.roles.map((r) => ({
+          ...r,
+          holders: holders(r.id).size,
+        })),
       };
     },
     recompute: () => Promise.resolve(),

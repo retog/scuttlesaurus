@@ -184,6 +184,7 @@ function configDocument(context: ApiContext): unknown {
         id: config.community.id ?? null,
         joinRequests: config.community.joinRequests,
         visitorPosts: config.community.visitorPosts,
+        roles: config.community.roles,
       },
     },
     locked: [...configManager.locked].sort(),

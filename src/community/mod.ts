@@ -1,19 +1,20 @@
 /**
  * Roles on this node: owner, moderators, members and visitors, from the
- * owner's NIP-51 sets and mute list. Contract: `docs/SITES.md`, 2.9 and 2.10.
+ * owner's NIP-51 sets and mute list, and the holders of additional roles from
+ * the moderators' role sets. Contract: `docs/SITES.md`, 2.9, 2.10 and 2.10.1.
  * @module
  */
 import type { CommunityRoles, Config, EventStore } from "../types.ts";
 import { type CommunityRolesOptions, StoreCommunityRoles } from "./roles.ts";
 
 export type { CommunityRolesOptions } from "./roles.ts";
-export { communityAddress, moderatorSetId } from "./compute.ts";
+export { communityAddress, moderatorSetId, roleSetId } from "./compute.ts";
 
 /**
  * Create the roles of a node. They read `config.owner` and `config.community`
  * every time they recompute, and recompute by themselves, debounced, when the
- * owner's moderator set, a moderator's member set, the owner's mute list or a
- * deletion of one of them is stored, and when the store repairs its
+ * owner's moderator set, a moderator's member set or role set, the owner's
+ * mute list or a deletion of one of them is stored, and when the store repairs its
  * bookkeeping. They start with the owner as the only moderator and member:
  * call `recompute()` to fill them, and again when the configuration changes.
  *
@@ -44,6 +45,8 @@ export function ownerOnlyRoles(config: Config): CommunityRoles {
     isMuted: () => false,
     moderators: () => config.owner === undefined ? [] : [config.owner],
     members: () => new Set(config.owner === undefined ? [] : [config.owner]),
+    additionalRoles: () => [],
+    holders: () => new Set(),
     info: () => undefined,
     recompute: () => Promise.resolve(),
     onChange: () => () => {},

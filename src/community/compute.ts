@@ -1,8 +1,10 @@
 /**
  * Computing the roles of a node from the store: the moderators from the
  * owner's moderator set, the members from the member sets of the moderators,
- * minus the owner's mute list. A pure read of the store; the object that keeps
- * the result is in `roles.ts`. Contract: `docs/SITES.md`, 2.9 and 2.10.
+ * minus the owner's mute list, and the holders of each additional role from
+ * the moderators' role sets, among the members. A pure read of the store; the
+ * object that keeps the result is in `roles.ts`. Contract: `docs/SITES.md`,
+ * 2.9, 2.10 and 2.10.1.
  * @module
  */
 import type { EventStore, NostrEvent } from "../types.ts";
@@ -17,6 +19,15 @@ const HEX_PUBKEY = /^[0-9a-f]{64}$/;
 /** The `d` of the owner's moderator set for a community identifier. */
 export function moderatorSetId(communityId: string): string {
   return `${communityId}-moderators`;
+}
+
+/**
+ * The `d` of a moderator's set of the holders of an additional role
+ * (`docs/SITES.md`, 2.10.1). The `-role-` infix keeps it apart from the
+ * member set and the moderator set, whatever the role's id.
+ */
+export function roleSetId(communityId: string, roleId: string): string {
+  return `${communityId}-role-${roleId}`;
 }
 
 /** The community address (`docs/SITES.md`, 2.1). */
@@ -36,6 +47,11 @@ export interface RoleSnapshot {
   members: ReadonlySet<string>;
   /** The owner's public mute list. */
   muted: ReadonlySet<string>;
+  /**
+   * The holders of each additional role, by role id, in the order of the
+   * configuration; every configured role has an entry.
+   */
+  holders: ReadonlyMap<string, ReadonlySet<string>>;
   /** `title`, `description` and `image` of the owner's member set. */
   name?: string;
   description?: string;
@@ -49,6 +65,7 @@ export function ownerOnlySnapshot(owner: string | undefined): RoleSnapshot {
     moderators: owner === undefined ? [] : [owner],
     members: new Set(owner === undefined ? [] : [owner]),
     muted: new Set(),
+    holders: new Map(),
   };
 }
 
@@ -91,11 +108,18 @@ function newestByAuthor(events: NostrEvent[], d: string) {
  * member. Moderators are members even when the owner has muted them: the
  * owner listed them by name, and the mute list still refuses their comments
  * (`docs/SITES.md`, 2.11).
+ *
+ * The holders of an additional role (2.10.1) are the pubkeys of the
+ * moderators' sets with `d` = {@link roleSetId}, except muted ones, and only
+ * those that are members: a role set does not make anybody a member.
+ *
+ * @param roleIds The ids of the additional roles (`community.roles`).
  */
 export async function computeRoles(
   events: EventStore,
   owner: string | undefined,
   communityId: string | undefined,
+  roleIds: readonly string[] = [],
 ): Promise<RoleSnapshot> {
   if (owner === undefined) return ownerOnlySnapshot(undefined);
   const muted = new Set(await events.mutes(owner));
@@ -115,19 +139,30 @@ export async function computeRoles(
     if (pubkey !== owner) moderators.push(pubkey);
   }
 
-  const memberSets = newestByAuthor(
-    await events.query([{
-      kinds: [FOLLOW_SET],
-      authors: moderators,
-      "#d": [communityId],
-    }]),
-    communityId,
+  const roleSets = new Map(
+    roleIds.map((roleId) => [roleId, roleSetId(communityId, roleId)]),
   );
+  const moderatorSets = await events.query([{
+    kinds: [FOLLOW_SET],
+    authors: moderators,
+    "#d": [communityId, ...roleSets.values()],
+  }]);
+  const memberSets = newestByAuthor(moderatorSets, communityId);
   const members = new Set(moderators);
   for (const set of memberSets.values()) {
     for (const pubkey of listed(set)) {
       if (!muted.has(pubkey)) members.add(pubkey);
     }
+  }
+  const holders = new Map<string, Set<string>>();
+  for (const [roleId, d] of roleSets) {
+    const held = new Set<string>();
+    for (const set of newestByAuthor(moderatorSets, d).values()) {
+      for (const pubkey of listed(set)) {
+        if (members.has(pubkey) && !muted.has(pubkey)) held.add(pubkey);
+      }
+    }
+    holders.set(roleId, held);
   }
 
   const ownerSet = memberSets.get(owner);
@@ -137,6 +172,7 @@ export async function computeRoles(
     moderators,
     members,
     muted,
+    holders,
     name: tagValue(ownerSet, "title"),
     description: tagValue(ownerSet, "description"),
     image: tagValue(ownerSet, "image"),
@@ -149,6 +185,17 @@ function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return true;
 }
 
+function sameHolders(
+  a: ReadonlyMap<string, ReadonlySet<string>>,
+  b: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  if (a.size !== b.size) return false;
+  const bIds = [...b.keys()];
+  return [...a].every(([id, held], i) =>
+    bIds[i] === id && sameSet(held, b.get(id)!)
+  );
+}
+
 /** Whether two snapshots give anybody a different role or the community a different look. */
 export function sameRoles(a: RoleSnapshot, b: RoleSnapshot): boolean {
   return a.owner === b.owner &&
@@ -157,6 +204,7 @@ export function sameRoles(a: RoleSnapshot, b: RoleSnapshot): boolean {
     a.moderators.every((pubkey, i) => b.moderators[i] === pubkey) &&
     sameSet(a.members, b.members) &&
     sameSet(a.muted, b.muted) &&
+    sameHolders(a.holders, b.holders) &&
     a.name === b.name &&
     a.description === b.description &&
     a.image === b.image;

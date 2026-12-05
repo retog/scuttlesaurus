@@ -288,6 +288,7 @@ Deno.test("GET and PUT /api/config carry discussions and community", async () =>
       id: null,
       joinRequests: "off",
       visitorPosts: "off",
+      roles: [],
     });
 
     const changed = await jsonOf(
@@ -297,7 +298,11 @@ Deno.test("GET and PUT /api/config carry discussions and community", async () =>
           visitors: "moderated",
           powBits: 8,
         },
-        community: { id: "gardeners", joinRequests: "moderated" },
+        community: {
+          id: "gardeners",
+          joinRequests: "moderated",
+          roles: [{ id: "association", name: "Association member" }],
+        },
       })),
       200,
     ) as { settings: Settings };
@@ -310,6 +315,11 @@ Deno.test("GET and PUT /api/config carry discussions and community", async () =>
       id: "gardeners",
       joinRequests: "moderated",
       visitorPosts: "off",
+      roles: [{
+        id: "association",
+        name: "Association member",
+        requests: "off",
+      }],
     });
     assertEquals(fixture.node.configManager.config.community.id, "gardeners");
 

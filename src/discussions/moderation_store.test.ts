@@ -11,6 +11,7 @@ import {
   MODERATION_FILE,
   ModerationStore,
   type PruneRules,
+  requestKey,
 } from "./moderation_store.ts";
 
 const DAY = 86400;
@@ -179,4 +180,91 @@ Deno.test("moderation store: rejected ids are kept, capped and erased after pend
     assertEquals(reopened.rejected.size, MAX_REJECTED);
     assert(!reopened.rejected.has("b".repeat(64)));
     assert(reopened.rejected.has(String(MAX_REJECTED + 1).padStart(64, "0")));
+  }));
+
+Deno.test("moderation store: role requests are kept apart from join requests and survive a reopen", () =>
+  withDir(async (dir) => {
+    const store = await ModerationStore.open(dir);
+    store.requests.set(requestKey(author.pubkey), {
+      pubkey: author.pubkey,
+      message: "let me in",
+      receivedAt: NOW,
+    });
+    store.requests.set(requestKey(author.pubkey, "association"), {
+      pubkey: author.pubkey,
+      role: "association",
+      message: "and on the board",
+      receivedAt: NOW,
+    });
+    await store.save();
+    const reopened = await ModerationStore.open(dir);
+    assertEquals(reopened.requests.get(author.pubkey)?.role, undefined);
+    assertEquals(
+      reopened.requests.get(`${author.pubkey}:association`),
+      {
+        pubkey: author.pubkey,
+        role: "association",
+        message: "and on the board",
+        receivedAt: NOW,
+      },
+    );
+  }));
+
+Deno.test("moderation store: a file without roles loads its requests as join requests", () =>
+  withDir(async (dir) => {
+    await Deno.writeTextFile(
+      `${dir}/${MODERATION_FILE}`,
+      JSON.stringify({
+        version: 1,
+        held: [],
+        requests: [{
+          pubkey: author.pubkey,
+          message: "old",
+          receivedAt: NOW,
+          client: "a",
+        }],
+        log: [],
+      }),
+    );
+    const store = await ModerationStore.open(dir);
+    assertEquals([...store.requests.keys()], [author.pubkey]);
+    assertEquals(store.requests.get(author.pubkey), {
+      pubkey: author.pubkey,
+      message: "old",
+      receivedAt: NOW,
+      client: "a",
+    });
+  }));
+
+Deno.test("moderation store: prune erases role requests of non-members, holders and removed roles", () =>
+  withDir(async (dir) => {
+    const store = await ModerationStore.open(dir);
+    const [member, holder, outsider, old] = [
+      keyPair(),
+      keyPair(),
+      keyPair(),
+      keyPair(),
+    ];
+    const add = (pubkey: string, role: string, receivedAt = NOW) =>
+      store.requests.set(requestKey(pubkey, role), {
+        pubkey,
+        role,
+        message: "",
+        receivedAt,
+      });
+    add(member.pubkey, "association");
+    add(member.pubkey, "gone");
+    add(holder.pubkey, "association");
+    add(outsider.pubkey, "association");
+    add(old.pubkey, "association", NOW - 15 * DAY);
+    const members = new Set([member, holder, old].map((p) => p.pubkey));
+    assert(store.prune(rules({
+      isMember: (pubkey) => members.has(pubkey),
+      hasRole: (role) => role === "association",
+      holds: (pubkey, role) =>
+        pubkey === holder.pubkey && role === "association",
+    })));
+    assertEquals([...store.requests.keys()], [
+      `${member.pubkey}:association`,
+    ]);
   }));

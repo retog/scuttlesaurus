@@ -609,6 +609,7 @@ Deno.test("site, discussion and community settings come from the environment", (
       id: "garden",
       joinRequests: "moderated",
       visitorPosts: "moderated",
+      roles: [],
     });
     assert(locked.has("community.id"));
     assert(locked.has("discussions.origins"));
@@ -694,3 +695,82 @@ Deno.test("community and discussion settings are changed and cleared by update",
       undefined,
     );
   }));
+
+Deno.test("additional roles: from config.json and the environment, which locks them", () =>
+  withDataDir(async (dir) => {
+    const manager = await loadConfig({ DATA_DIR: dir });
+    assertEquals(manager.config.community.roles, []);
+    await manager.update({
+      community: {
+        roles: [
+          {
+            id: "association",
+            name: " Association member ",
+            requests: "moderated",
+          },
+          { id: "choir", name: "Choir" } as never,
+        ],
+      },
+    });
+    const expected = [
+      { id: "association", name: "Association member", requests: "moderated" },
+      { id: "choir", name: "Choir", requests: "off" },
+    ];
+    assertEquals(manager.config.community.roles, expected);
+    const again = await loadConfig({ DATA_DIR: dir });
+    assertEquals(again.config.community.roles, expected);
+    assert(!again.locked.has("community.roles"));
+    await manager.update({ community: { roles: [] } });
+    assertEquals(manager.config.community.roles, []);
+
+    const locked = await loadConfig({
+      DATA_DIR: dir,
+      COMMUNITY_ROLES: JSON.stringify([{ id: "board", name: "Board" }]),
+    });
+    assertEquals(locked.config.community.roles, [
+      { id: "board", name: "Board", requests: "off" },
+    ]);
+    assert(locked.locked.has("community.roles"));
+    await assertRejects(
+      () => locked.update({ community: { roles: [] } }),
+      Error,
+      "COMMUNITY_ROLES",
+    );
+  }));
+
+Deno.test("additional roles: invalid lists are refused", async () => {
+  const cases: unknown[] = [
+    "association",
+    [{ id: "Association", name: "x" }],
+    [{ id: "moderators", name: "x" }],
+    [{ id: "a".repeat(33), name: "x" }],
+    [{ id: "a", name: "" }],
+    [{ id: "a", name: "x".repeat(81) }],
+    [{ id: "a", name: "x", requests: "open" }],
+    [{ id: "a", name: "x" }, { id: "a", name: "y" }],
+    Array.from({ length: 21 }, (_, i) => ({ id: `r${i}`, name: "x" })),
+  ];
+  for (const roles of cases) {
+    await withDataDir(async (dir) => {
+      const manager = await loadConfig({ DATA_DIR: dir });
+      await assertRejects(
+        () =>
+          manager.update({
+            community: { roles: roles as never },
+          }),
+        Error,
+        "community.roles",
+      );
+      await assertRejects(() =>
+        loadConfig({ DATA_DIR: dir, COMMUNITY_ROLES: JSON.stringify(roles) })
+      );
+    });
+  }
+  await withDataDir(async (dir) => {
+    await assertRejects(
+      () => loadConfig({ DATA_DIR: dir, COMMUNITY_ROLES: "[{" }),
+      Error,
+      "COMMUNITY_ROLES",
+    );
+  });
+});

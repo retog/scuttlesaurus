@@ -12,6 +12,7 @@ import * as nip19 from "@nostr/tools/nip19";
 import { normalizeURL } from "@nostr/tools/utils";
 import { MAX_TRUSTED_PROXIES } from "./client_address.ts";
 import type {
+  AdditionalRole,
   Config,
   ConfigManager,
   ConfigPatch,
@@ -78,7 +79,7 @@ const DEFAULTS: Raw = {
     pendingDays: 14,
     logDays: 365,
   },
-  community: { joinRequests: "off", visitorPosts: "off" },
+  community: { joinRequests: "off", visitorPosts: "off", roles: [] },
 };
 
 /** The settings that `config.json` holds and `update` may change. */
@@ -103,6 +104,7 @@ const CHANGEABLE = [
   "community.id",
   "community.joinRequests",
   "community.visitorPosts",
+  "community.roles",
 ] as const;
 
 /** Converts a raw environment string into a value for a setting. */
@@ -231,6 +233,7 @@ const ENV_SETTINGS: readonly EnvSetting[] = [
     key: "community.visitorPosts",
     parse: parseText,
   },
+  { variable: "COMMUNITY_ROLES", key: "community.roles", parse: parseJson },
 ];
 
 /** The validator for each setting, by dotted path. */
@@ -273,6 +276,7 @@ const CHECKS: Record<string, Check> = {
   "community.id": checkCommunityId,
   "community.joinRequests": checkOneOf(["off", "moderated"]),
   "community.visitorPosts": checkOneOf(["off", "moderated"]),
+  "community.roles": checkRoles,
 };
 
 /**
@@ -330,6 +334,7 @@ export async function loadConfig(
     config.community.id = next.community.id;
     config.community.joinRequests = next.community.joinRequests;
     config.community.visitorPosts = next.community.visitorPosts;
+    config.community.roles = next.community.roles;
 
     for (const listener of [...listeners]) {
       try {
@@ -539,6 +544,7 @@ function assemble(dataDir: string, file: Raw, env: Raw): Config {
       id: at<string | undefined>("community.id"),
       joinRequests: at("community.joinRequests"),
       visitorPosts: at("community.visitorPosts"),
+      roles: at("community.roles"),
     },
   };
 }
@@ -628,6 +634,15 @@ function parseList(item: Parse): Parse {
       .map((part) => part.trim())
       .filter((part) => part !== "")
       .map(item);
+}
+
+/** A JSON value. */
+function parseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error("must be JSON");
+  }
 }
 
 /** `off` turns the header off (`null`); anything else is the header value. */
@@ -851,6 +866,58 @@ function checkCommunityId(value: unknown): string | undefined {
     );
   }
   return value;
+}
+
+/** The identifier rule of an additional role (`docs/SITES.md`, 2.10.1). */
+const ROLE_ID = /^[a-z0-9-]{1,32}$/;
+/** At most this many additional roles. */
+export const MAX_ROLES = 20;
+/** Longest name of an additional role, in characters. */
+export const MAX_ROLE_NAME = 80;
+
+/**
+ * The additional roles: a list of at most {@link MAX_ROLES} objects
+ * `{ id, name, requests }`. `id` matches `^[a-z0-9-]{1,32}$`, is not
+ * `moderators` and is unique; `name` is 1 to {@link MAX_ROLE_NAME}
+ * characters after trimming; `requests` is `off` (the default) or
+ * `moderated`. Other keys are dropped.
+ */
+function checkRoles(value: unknown): AdditionalRole[] {
+  if (!Array.isArray(value)) {
+    throw new Error("must be a list of roles { id, name, requests }");
+  }
+  if (value.length > MAX_ROLES) {
+    throw new Error(`may list ${MAX_ROLES} roles at most`);
+  }
+  const roles: AdditionalRole[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) {
+      throw new Error("must be a list of roles { id, name, requests }");
+    }
+    const { id, name } = item;
+    if (typeof id !== "string" || !ROLE_ID.test(id) || id === "moderators") {
+      throw new Error(
+        `role id ${
+          JSON.stringify(id)
+        } must be 1 to 32 characters a-z, 0-9 or -, and not moderators`,
+      );
+    }
+    if (roles.some((role) => role.id === id)) {
+      throw new Error(`role id ${JSON.stringify(id)} is given twice`);
+    }
+    const text = typeof name === "string" ? name.trim() : "";
+    if (text === "" || [...text].length > MAX_ROLE_NAME) {
+      throw new Error(
+        `the name of role ${id} must be 1 to ${MAX_ROLE_NAME} characters`,
+      );
+    }
+    const requests = item.requests ?? "off";
+    if (requests !== "off" && requests !== "moderated") {
+      throw new Error(`requests of role ${id} must be one of off, moderated`);
+    }
+    roles.push({ id, name: text, requests });
+  }
+  return roles;
 }
 
 /** `user:password`. */

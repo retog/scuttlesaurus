@@ -113,12 +113,28 @@ export interface DiscussionsConfig {
   logDays: number;
 }
 
+/**
+ * An additional role of the community, such as membership of an association
+ * (`docs/SITES.md`, 2.10.1). Its holders are listed by the moderators' sets
+ * with `d` = `<community.id>-role-<id>`.
+ */
+export interface AdditionalRole {
+  /** `^[a-z0-9-]{1,32}$`, not `moderators`; unique among the roles. */
+  id: string;
+  /** The display name. */
+  name: string;
+  /** Whether members can ask for the role (`moderated`) or not (`off`). */
+  requests: Lane;
+}
+
 /** The node's community (`docs/SITES.md`, 2.2 and 2.9). */
 export interface CommunityConfig {
   /** The `d` of the owner's member set; undefined: no community. */
   id?: string;
   joinRequests: Lane;
   visitorPosts: Lane;
+  /** The additional roles, in the order the owner gave them. */
+  roles: AdditionalRole[];
 }
 
 /**
@@ -463,6 +479,14 @@ export interface CommunityInfo {
   image?: string;
   joinRequests: Lane;
   visitorPosts: Lane;
+  /** The additional roles and how many hold each (2.10.1). */
+  roles: AdditionalRoleInfo[];
+}
+
+/** An additional role as `GET /api/community` describes it. */
+export interface AdditionalRoleInfo extends AdditionalRole {
+  /** Number of holders. */
+  holders: number;
 }
 
 /**
@@ -484,6 +508,13 @@ export interface CommunityRoles {
   moderators(): readonly string[];
   /** Every member, moderators included. */
   members(): ReadonlySet<string>;
+  /**
+   * The ids of the additional roles the pubkey holds (2.10.1), in the order
+   * of `community.roles`; empty for anybody who is not a member.
+   */
+  additionalRoles(pubkey: string): string[];
+  /** The holders of an additional role; empty for an unknown role. */
+  holders(roleId: string): ReadonlySet<string>;
   /** The community, or undefined when the node has none. */
   info(): CommunityInfo | undefined;
   /** Recompute from the store; resolves when done. */
@@ -506,9 +537,14 @@ export interface HeldComment {
   client?: string;
 }
 
-/** A request of a visitor to join the community (`docs/SITES.md`, 2.15). */
+/**
+ * A request of a visitor to join the community, or of a member for an
+ * additional role (`docs/SITES.md`, 2.15).
+ */
 export interface JoinRequest {
   pubkey: string;
+  /** The id of the additional role asked for; absent for a join request. */
+  role?: string;
   message: string;
   /** Unix seconds, the node's clock. */
   receivedAt: number;
@@ -532,6 +568,8 @@ export interface LogEntry {
   target: string;
   /** Hex pubkey of the moderator. */
   moderator: string;
+  /** For `reject-request` of a role request: the id of the role. */
+  role?: string;
   /** The NIP-98 event of the call. */
   authorization: NostrEvent;
   /** The request body, verbatim. */
@@ -586,6 +624,20 @@ export type JoinOutcome =
   /** `retryAfter` in seconds. */
   | { status: "rate-limited"; retryAfter: number };
 
+/** The outcome of `POST /api/community/requests` with a `role`. */
+export type RoleRequestOutcome =
+  | { status: "holder" }
+  | { status: "pending" }
+  /** No such role (or no community). */
+  | { status: "unknown" }
+  /** Requests for the role are off. */
+  | { status: "closed" }
+  | { status: "muted" }
+  /** The caller is not a member of the community. */
+  | { status: "not-member" }
+  /** `retryAfter` in seconds. */
+  | { status: "rate-limited"; retryAfter: number };
+
 /**
  * Hosted discussions: admission of comments, the moderation store, the acts
  * of moderators, the moderation log and join requests
@@ -621,18 +673,34 @@ export interface Discussions {
   log(options: { before?: number; limit: number }): Promise<LogEntry[]>;
   /** Erase all log entries, or those older than `before`. */
   eraseLog(before?: number): Promise<void>;
-  /** Pending join requests, oldest first. */
+  /** Pending join and role requests, oldest first. */
   requests(): Promise<JoinRequest[]>;
   /** Whether the pubkey has a pending join request. */
   hasRequest(pubkey: string): boolean;
+  /** The ids of the roles the pubkey has a pending request for. */
+  pendingRoles(pubkey: string): string[];
   /** A join request of `pubkey`, sent from the client address `client`. */
   requestToJoin(
     pubkey: string,
     message: string,
     client: string,
   ): Promise<JoinOutcome>;
-  /** Erase a join request; false when there is none. */
-  rejectRequest(pubkey: string, call: ModeratorCall): Promise<boolean>;
+  /** A request of `pubkey` for the additional role `role` (2.10.1). */
+  requestRole(
+    pubkey: string,
+    role: string,
+    message: string,
+    client: string,
+  ): Promise<RoleRequestOutcome>;
+  /**
+   * Erase a join request, or with `role` a request for that role; false
+   * when there is none.
+   */
+  rejectRequest(
+    pubkey: string,
+    call: ModeratorCall,
+    role?: string,
+  ): Promise<boolean>;
   /** Stop the timers and wait for pending writes. */
   close(): Promise<void>;
 }

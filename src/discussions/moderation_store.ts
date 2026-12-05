@@ -1,6 +1,6 @@
 /**
  * The moderation store, `<dataDir>/moderation.json`: held comments, join
- * requests and the moderation log. It is kept outside the graph because the
+ * requests, requests for additional roles and the moderation log. It is kept outside the graph because the
  * graph only grows, and held comments, requests and the log must be
  * erasable. Contract: `docs/SITES.md`, 2.11 ("The moderation store", "The
  * moderation log") and 2.15.
@@ -39,6 +39,15 @@ const SECONDS_PER_DAY = 86400;
 /** At most this many rejected ids are remembered; the oldest go first. */
 export const MAX_REJECTED = 5000;
 
+/**
+ * The key of a request in {@link ModerationStore.requests}: the pubkey for a
+ * join request, `<pubkey>:<role id>` for a request for an additional role.
+ * A pubkey thus has at most one join request and one request per role.
+ */
+export function requestKey(pubkey: string, role?: string): string {
+  return role === undefined ? pubkey : `${pubkey}:${role}`;
+}
+
 /** What decides that an entry is erased; see {@link ModerationStore.prune}. */
 export interface PruneRules {
   /** Unix seconds. */
@@ -52,8 +61,18 @@ export interface PruneRules {
   logDays: number;
   /** Entries of muted authors are erased. */
   isMuted(pubkey: string): boolean;
-  /** Join requests of members are erased. */
+  /**
+   * Join requests of members are erased, and role requests of anybody who
+   * is not a member.
+   */
   isMember(pubkey: string): boolean;
+  /**
+   * Whether `role` is a configured additional role; requests for any other
+   * are erased. Without it, every role counts as configured.
+   */
+  hasRole?(role: string): boolean;
+  /** Role requests of holders of the role are erased. */
+  holds?(pubkey: string, role: string): boolean;
 }
 
 /** The file's JSON document. */
@@ -73,7 +92,10 @@ export class ModerationStore {
   readonly path: string;
   /** Held comments by event id, in the order they were received. */
   readonly held = new Map<string, HeldComment>();
-  /** Join requests by pubkey, in the order they were received. */
+  /**
+   * Join requests and role requests by {@link requestKey}, in the order they
+   * were received.
+   */
   readonly requests = new Map<string, JoinRequest>();
   /** Log entries, oldest first. */
   log: LogEntry[] = [];
@@ -142,8 +164,11 @@ export class ModerationStore {
         typeof entry.message === "string" &&
         typeof entry.receivedAt === "number"
       ) {
-        this.requests.set(entry.pubkey, {
+        // A file written before role requests has no `role`: a join request.
+        const role = typeof entry.role === "string" ? entry.role : undefined;
+        this.requests.set(requestKey(entry.pubkey, role), {
           pubkey: entry.pubkey,
+          ...(role !== undefined ? { role } : {}),
           message: entry.message,
           receivedAt: entry.receivedAt,
           ...(typeof entry.client === "string" ? { client: entry.client } : {}),
@@ -183,9 +208,10 @@ export class ModerationStore {
   }
 
   /**
-   * Erase what the rules say is due: held comments and join requests older
-   * than `pendingDays`, held comments whose NIP-40 expiration has passed,
-   * entries of muted authors, requests of members, rejected ids older than
+   * Erase what the rules say is due: held comments and requests older than
+   * `pendingDays`, held comments whose NIP-40 expiration has passed, entries
+   * of muted authors, join requests of members, role requests of non-members,
+   * of holders and for roles no longer configured, rejected ids older than
    * `pendingDays`, and log entries older than `logDays` (all of them with 0).
    * Returns whether anything was erased; the caller saves.
    */
@@ -203,12 +229,16 @@ export class ModerationStore {
         changed = true;
       }
     }
-    for (const [pubkey, entry] of this.requests) {
+    for (const [key, entry] of this.requests) {
+      const { pubkey, role } = entry;
+      const settled = role === undefined
+        ? rules.isMember(pubkey)
+        : !rules.isMember(pubkey) || !(rules.hasRole?.(role) ?? true) ||
+          (rules.holds?.(pubkey, role) ?? false);
       if (
-        entry.receivedAt < pendingSince || rules.isMuted(pubkey) ||
-        rules.isMember(pubkey)
+        entry.receivedAt < pendingSince || rules.isMuted(pubkey) || settled
       ) {
-        this.requests.delete(pubkey);
+        this.requests.delete(key);
         changed = true;
       }
     }
@@ -282,6 +312,7 @@ function isLogEntry(value: unknown): value is LogEntry {
   return isRecord(value) && typeof value.at === "number" &&
     ACTIONS.has(value.action as ModerationAction) &&
     typeof value.target === "string" && typeof value.moderator === "string" &&
+    (value.role === undefined || typeof value.role === "string") &&
     isEvent(value.authorization) &&
     (value.body === null || typeof value.body === "string");
 }

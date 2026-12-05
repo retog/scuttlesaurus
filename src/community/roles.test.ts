@@ -1,8 +1,8 @@
 /**
- * Tests of the community roles (`docs/SITES.md`, 2.10): moderators, member
- * sets by moderators only, mutes, superseded and deleted sets, nodes without
- * community or owner, automatic recomputation and change notification, on a
- * real event store.
+ * Tests of the community roles (`docs/SITES.md`, 2.10 and 2.10.1):
+ * moderators, member sets by moderators only, mutes, superseded and deleted
+ * sets, nodes without community or owner, holders of additional roles,
+ * automatic recomputation and change notification, on a real event store.
  * @module
  */
 import { assert, assertEquals } from "@std/assert";
@@ -230,6 +230,7 @@ Deno.test("info describes the community from the owner's set and the config", as
       name: ID,
       joinRequests: "off",
       visitorPosts: "off",
+      roles: [],
     });
 
     await set(f, owner, `${ID}-moderators`, [mod]);
@@ -254,6 +255,7 @@ Deno.test("info describes the community from the owner's set and the config", as
       image: "https://example.com/garden.png",
       joinRequests: "moderated",
       visitorPosts: "off",
+      roles: [],
     });
   } finally {
     await close(f);
@@ -380,6 +382,122 @@ Deno.test("concurrent recompute calls share a run", async () => {
     ]);
     assert(f.roles.isMember(a.pubkey));
     assertEquals(changes, 1);
+  } finally {
+    await close(f);
+  }
+});
+
+// --- Additional roles (2.10.1) ---------------------------------------------------
+
+const BOARD = { id: "association", name: "Association member" };
+
+/** A fixture whose community has the roles `association` and `choir`. */
+async function withRoles(count: number): Promise<Fixture> {
+  const f = await fixture(count);
+  f.config.community.roles = [
+    { ...BOARD, requests: "moderated" },
+    { id: "choir", name: "Choir", requests: "off" },
+  ];
+  return f;
+}
+
+Deno.test("role holders: members listed in a moderator's role set", async () => {
+  const f = await withRoles(6);
+  const [owner, mod, a, b, c, stranger] = f.people;
+  try {
+    await set(f, owner, `${ID}-moderators`, [mod]);
+    await set(f, owner, ID, [a, b, c]);
+    await set(f, owner, `${ID}-role-association`, [a]);
+    await set(f, mod, `${ID}-role-association`, [b, mod]);
+    await set(f, mod, `${ID}-role-choir`, [c]);
+    // Not a moderator: ignored.
+    await set(f, stranger, `${ID}-role-association`, [c]);
+    // Another role id that is not configured: ignored.
+    await set(f, owner, `${ID}-role-board`, [a]);
+    await f.roles.recompute();
+    assertEquals(sorted(f.roles.holders("association")), keys([a, b, mod]));
+    assertEquals(sorted(f.roles.holders("choir")), keys([c]));
+    assertEquals(f.roles.holders("board").size, 0);
+    assertEquals(f.roles.additionalRoles(a.pubkey), ["association"]);
+    assertEquals(f.roles.additionalRoles(c.pubkey), ["choir"]);
+    assertEquals(f.roles.additionalRoles(stranger.pubkey), []);
+    // The role changes nothing of the role of 2.10.
+    assertEquals(f.roles.role(a.pubkey), "member");
+    assertEquals(f.roles.info()?.roles, [
+      { ...BOARD, requests: "moderated", holders: 3 },
+      { id: "choir", name: "Choir", requests: "off", holders: 1 },
+    ]);
+  } finally {
+    await close(f);
+  }
+});
+
+Deno.test("role holders: a role set makes nobody a member, and muted pubkeys hold nothing", async () => {
+  const f = await withRoles(5);
+  const [owner, mod, a, outsider, muted] = f.people;
+  try {
+    await set(f, owner, `${ID}-moderators`, [mod]);
+    await set(f, owner, ID, [a, muted]);
+    await set(f, owner, `${ID}-role-association`, [a, outsider, muted, mod]);
+    await mute(f, owner, [muted, mod]);
+    await f.roles.recompute();
+    assert(!f.roles.isMember(outsider.pubkey));
+    assertEquals(f.roles.additionalRoles(outsider.pubkey), []);
+    assertEquals(f.roles.additionalRoles(muted.pubkey), []);
+    // A muted moderator stays a member (2.10), but holds no role.
+    assert(f.roles.isMember(mod.pubkey));
+    assertEquals(sorted(f.roles.holders("association")), keys([a]));
+
+    // A holder who stops being a member stops holding the role.
+    await set(f, owner, ID, [], { created_at: NOW + 1 });
+    await f.roles.recompute();
+    assertEquals(f.roles.holders("association").size, 0);
+  } finally {
+    await close(f);
+  }
+});
+
+Deno.test("role holders: superseded and deleted role sets are ignored", async () => {
+  const f = await withRoles(4);
+  const [owner, a, b, c] = f.people;
+  try {
+    await set(f, owner, ID, [a, b, c]);
+    await set(f, owner, `${ID}-role-association`, [a], {
+      created_at: NOW - 10,
+    });
+    const current = await set(f, owner, `${ID}-role-association`, [b]);
+    await f.roles.recompute();
+    assertEquals(sorted(f.roles.holders("association")), keys([b]));
+    await f.events.add(sign(owner, 5, { tags: [["e", current.id]] }));
+    await f.roles.recompute();
+    assertEquals(f.roles.holders("association").size, 0);
+  } finally {
+    await close(f);
+  }
+});
+
+Deno.test("role holders: recomputed when a role set is stored, and on a configuration change", async () => {
+  const f = await withRoles(3);
+  const [owner, mod, a] = f.people;
+  let changes = 0;
+  f.roles.onChange(() => changes++);
+  try {
+    await set(f, owner, `${ID}-moderators`, [mod]);
+    await set(f, owner, ID, [a]);
+    await f.roles.recompute();
+    const before = changes;
+    await set(f, mod, `${ID}-role-choir`, [a]);
+    await until(
+      () => f.roles.additionalRoles(a.pubkey).includes("choir"),
+      "the holder of the role",
+    );
+    assertEquals(changes, before + 1);
+
+    // The role is removed from the configuration: nobody holds it.
+    f.config.community.roles = [{ ...BOARD, requests: "off" }];
+    await f.roles.recompute();
+    assertEquals(f.roles.additionalRoles(a.pubkey), []);
+    assertEquals(changes, before + 2);
   } finally {
     await close(f);
   }

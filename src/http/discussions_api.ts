@@ -1,14 +1,15 @@
 /**
  * The API of hosted discussions and the community: held comments, the acts
  * of moderators, the moderation log, the status of a comment, the community,
- * roles and join requests. Contract: `docs/SITES.md`, 2.15.
+ * roles, join requests and requests for additional roles. Contract:
+ * `docs/SITES.md`, 2.15.
  *
  * "Moderator" endpoints need NIP-98 signed by a current moderator, "caller"
  * endpoints NIP-98 signed by anybody. Requests with a body must carry a
  * `payload` tag that matches it.
  * @module
  */
-import type { ModeratorCall, Node } from "../types.ts";
+import type { ModeratorCall, Node, RoleRequestOutcome } from "../types.ts";
 import { externalBase } from "../base_url.ts";
 import { clientAddress, noteLimitReached } from "../client_address.ts";
 import { MAX_REQUEST_MESSAGE } from "../discussions/mod.ts";
@@ -286,7 +287,10 @@ function getCommunity(node: Node): Promise<Response> {
   );
 }
 
-/** `GET /api/community/role/<pubkey hex>`; `pending` for a visitor who asked to join. */
+/**
+ * `GET /api/community/role/<pubkey hex>`: the role (`pending` for a visitor
+ * who asked to join), the additional roles held and those asked for.
+ */
 function getRole(
   node: Node,
   _request: Request,
@@ -298,10 +302,24 @@ function getRole(
     role: role === "visitor" && node.discussions.hasRequest(pubkey)
       ? "pending"
       : role,
+    roles: node.community.additionalRoles(pubkey),
+    pendingRoles: node.discussions.pendingRoles(pubkey),
   }));
 }
 
-/** `POST /api/community/requests` (caller) with `{ "message": string }`. */
+/** The `role` of a request body or query: absent, or a role id. */
+function roleOf(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || value === "") {
+    throw new HttpError(400, "role must be the id of a role");
+  }
+  return value;
+}
+
+/**
+ * `POST /api/community/requests` (caller) with `{ "message": string }`, and
+ * optionally `"role": <id>` to ask for an additional role.
+ */
 async function postRequest(node: Node, request: Request): Promise<Response> {
   const body = await readBody(request, MAX_JSON_BODY);
   const authorized = await authorizeSigner(
@@ -314,7 +332,9 @@ async function postRequest(node: Node, request: Request): Promise<Response> {
   if (node.community.address() === undefined) {
     return errorResponse(404, "this node has no community");
   }
-  const message = parseJsonObject(body).message;
+  const json = parseJsonObject(body);
+  const message = json.message;
+  const role = roleOf(json.role);
   if (typeof message !== "string") {
     throw new HttpError(400, "message must be a string");
   }
@@ -322,6 +342,17 @@ async function postRequest(node: Node, request: Request): Promise<Response> {
     throw new HttpError(
       400,
       `message may be ${MAX_REQUEST_MESSAGE} characters at most`,
+    );
+  }
+  if (role !== undefined) {
+    return roleRequestResponse(
+      request,
+      await node.discussions.requestRole(
+        authorized.pubkey,
+        role,
+        message,
+        clientAddress(request),
+      ),
     );
   }
   const outcome = await node.discussions.requestToJoin(
@@ -346,21 +377,57 @@ async function postRequest(node: Node, request: Request): Promise<Response> {
   }
 }
 
-/** `GET /api/community/requests` (moderator): the pending join requests. */
+/** The answer to a request for an additional role. */
+function roleRequestResponse(
+  request: Request,
+  outcome: RoleRequestOutcome,
+): Response {
+  switch (outcome.status) {
+    case "holder":
+      return jsonResponse({ status: "holder" }, 200);
+    case "pending":
+      return jsonResponse({ status: "pending" }, 202);
+    case "unknown":
+      return errorResponse(404, "this community has no such role");
+    case "closed":
+      return errorResponse(403, "this role takes no requests");
+    case "muted":
+      return errorResponse(403, "you are muted on this node");
+    case "not-member":
+      return errorResponse(
+        403,
+        "only members of the community may ask for a role; join the community first",
+      );
+    case "rate-limited":
+      noteLimitReached(request);
+      return errorResponse(429, "too many requests, try again later", {
+        "Retry-After": String(Math.max(1, Math.ceil(outcome.retryAfter))),
+      });
+  }
+}
+
+/**
+ * `GET /api/community/requests` (moderator): the pending join and role
+ * requests; a role request has `role`.
+ */
 async function getRequests(node: Node, request: Request): Promise<Response> {
   const authorized = await authorizeModerator(node, request, NO_BODY, false);
   if (authorized instanceof Response) return authorized;
   const requests = await node.discussions.requests();
   return jsonResponse({
-    requests: requests.map(({ pubkey, message, receivedAt }) => ({
+    requests: requests.map(({ pubkey, role, message, receivedAt }) => ({
       pubkey,
+      ...(role !== undefined ? { role } : {}),
       message,
       receivedAt,
     })),
   });
 }
 
-/** `DELETE /api/community/requests/<pubkey>` (moderator): reject a request. */
+/**
+ * `DELETE /api/community/requests/<pubkey>` (moderator): reject the join
+ * request, or with `?role=<id>` the request for that role.
+ */
 async function deleteRequest(
   node: Node,
   request: Request,
@@ -369,8 +436,14 @@ async function deleteRequest(
   const authorized = await authorizeModerator(node, request, NO_BODY, false);
   if (authorized instanceof Response) return authorized;
   if (!HEX64.test(pubkey)) throw new HttpError(400, "not a hex public key");
+  const role = roleOf(
+    new URL(request.url).searchParams.get("role") ?? undefined,
+  );
   const call = callOf(node, request, authorized, null);
-  return await node.discussions.rejectRequest(pubkey, call)
+  return await node.discussions.rejectRequest(pubkey, call, role)
     ? noContent()
-    : errorResponse(404, "no such join request");
+    : errorResponse(
+      404,
+      role === undefined ? "no such join request" : "no such role request",
+    );
 }
