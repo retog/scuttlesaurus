@@ -10,13 +10,16 @@
  * first, then the moderators, then the members, each by name. `role`
  * (one or more roles separated by spaces) restricts the list.
  *
- * Additional roles (2.10.1): items also have `roles` (the ids of the roles
- * held, separated by spaces) and `role-names` (their names, separated by
- * `, `). The holders of public roles come from the role sets in the graph;
+ * Roles (2.10): items also have `roles`, the ids of the roles the member
+ * carries separated by spaces, and `role-names`, their names separated by
+ * `, `. The built-in role comes first, as `moderator` ("Moderator"), for the
+ * owner and the moderators; then the configured roles in their order. The
+ * holders of public roles come from the role sets in the graph;
  * those of private roles only from `GET /api/community/roles/<id>/holders`,
  * which answers moderators alone, so for anybody else private roles are
  * absent from the items. `holds` (one or more role ids separated by spaces)
- * restricts the list to holders of any of them; when it names a private role
+ * restricts the list to holders of any of them (`moderator` included); when
+ * it names a private role
  * and the viewer is not a moderator, the element is `inactive`.
  *
  * @module
@@ -53,10 +56,13 @@ export function sortMembers(items: Item[], lang?: string): Item[] {
   );
 }
 
+/** The id of the built-in role in `roles` and `holds` (2.10). */
+export const MODERATOR = "moderator";
+
 /**
- * The holders of each additional role the viewer may see, by role id: public
+ * The holders of each configured role the viewer may see, by role id: public
  * roles from the graph, private ones from the node's API for moderators.
- * Only `members` count (2.10.1).
+ * Only `members` count (2.10).
  */
 export async function visibleHolders(
   client: SparqlClient,
@@ -136,7 +142,11 @@ export class SsMembers extends SsElement {
     }
     if (holds.length > 0) {
       members = members.filter((m) =>
-        holds.some((id) => holders.get(id)?.has(m.pubkey))
+        holds.some((id) =>
+          id === MODERATOR
+            ? m.role !== "member"
+            : holders.get(id)?.has(m.pubkey)
+        )
       );
     }
     const [profiles, context] = await Promise.all([
@@ -144,10 +154,16 @@ export class SsMembers extends SsElement {
       this.itemContext(node),
     ]);
     if (!isCurrent()) return;
-    const names = new Map((community?.roles ?? []).map((r) => [r.id, r.name]));
+    const names = new Map([
+      [MODERATOR, "Moderator"],
+      ...(community?.roles ?? []).map((r) => [r.id, r.name] as const),
+    ]);
     const items = members.map((member) => {
-      const held = [...holders].filter(([, set]) => set.has(member.pubkey))
-        .map(([id]) => id);
+      const held = [
+        ...(member.role === "member" ? [] : [MODERATOR]),
+        ...[...holders].filter(([, set]) => set.has(member.pubkey))
+          .map(([id]) => id),
+      ];
       return {
         ...profileItem(member.pubkey, profiles.get(member.pubkey), context),
         role: member.role,

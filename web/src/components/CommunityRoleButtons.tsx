@@ -1,6 +1,6 @@
 /**
  * On a profile, for a moderator of the node's community: one control per
- * additional role (docs/SITES.md, 2.10.1) that grants the role to the person
+ * configured role (docs/SITES.md, 2.10) that grants the role to the person
  * or withdraws it, shown only when the person is a member of the community.
  *
  * - A private role is granted and withdrawn through the node's API
@@ -12,7 +12,7 @@
  *   node and rewritten with all its tags kept, as the member control does
  *   (`lib/community.ts`).
  *
- * Contract: docs/SITES.md, 2.10.1 and 2.16 ("In the web client").
+ * Contract: docs/SITES.md, 2.10 and 2.16 ("In the web client").
  *
  * @module
  */
@@ -30,7 +30,7 @@ import { isInMemberSet, setMembership } from "../lib/community.ts";
 import { useAsync } from "../lib/hooks.ts";
 import { status } from "../lib/node.ts";
 import { canSign, session } from "../lib/session.ts";
-import type { AdditionalRoleInfo } from "../../../src/types.ts";
+import type { ConfiguredRoleInfo } from "../../../src/types.ts";
 import { Button } from "./Button.tsx";
 import { toast } from "./Toast.tsx";
 
@@ -87,7 +87,7 @@ export function CommunityRoleButtons(
   if (!data) return null;
   const { community, held, listed } = data;
 
-  const toggle = async (role: AdditionalRoleInfo, on: boolean) => {
+  const toggle = async (role: ConfiguredRoleInfo, on: boolean) => {
     if (busy) return;
     setBusy(role.id);
     try {

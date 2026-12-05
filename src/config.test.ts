@@ -696,7 +696,7 @@ Deno.test("community and discussion settings are changed and cleared by update",
     );
   }));
 
-Deno.test("additional roles: from config.json and the environment, which locks them", () =>
+Deno.test("configured roles: from config.json and the environment, which locks them", () =>
   withDataDir(async (dir) => {
     const manager = await loadConfig({ DATA_DIR: dir });
     assertEquals(manager.config.community.roles, []);
@@ -704,23 +704,28 @@ Deno.test("additional roles: from config.json and the environment, which locks t
       community: {
         roles: [
           {
-            id: "association",
-            name: " Association member ",
+            id: "flowers",
+            name: " Flower growers ",
             requests: "moderated",
             visibility: "public",
           },
-          { id: "choir", name: "Choir" } as never,
+          { id: "bees", name: "Beekeepers" } as never,
         ],
       },
     });
     const expected = [
       {
-        id: "association",
-        name: "Association member",
+        id: "flowers",
+        name: "Flower growers",
         requests: "moderated",
         visibility: "public",
       },
-      { id: "choir", name: "Choir", requests: "off", visibility: "private" },
+      {
+        id: "bees",
+        name: "Beekeepers",
+        requests: "off",
+        visibility: "private",
+      },
     ];
     assertEquals(manager.config.community.roles, expected);
     const again = await loadConfig({ DATA_DIR: dir });
@@ -731,10 +736,18 @@ Deno.test("additional roles: from config.json and the environment, which locks t
 
     const locked = await loadConfig({
       DATA_DIR: dir,
-      COMMUNITY_ROLES: JSON.stringify([{ id: "board", name: "Board" }]),
+      COMMUNITY_ROLES: JSON.stringify([{
+        id: "compost",
+        name: "Compost keepers",
+      }]),
     });
     assertEquals(locked.config.community.roles, [
-      { id: "board", name: "Board", requests: "off", visibility: "private" },
+      {
+        id: "compost",
+        name: "Compost keepers",
+        requests: "off",
+        visibility: "private",
+      },
     ]);
     assert(locked.locked.has("community.roles"));
     await assertRejects(
@@ -744,11 +757,12 @@ Deno.test("additional roles: from config.json and the environment, which locks t
     );
   }));
 
-Deno.test("additional roles: invalid lists are refused", async () => {
+Deno.test("configured roles: invalid lists are refused", async () => {
   const cases: unknown[] = [
-    "association",
-    [{ id: "Association", name: "x" }],
+    "flowers",
+    [{ id: "Flowers", name: "x" }],
     [{ id: "moderators", name: "x" }],
+    [{ id: "moderator", name: "x" }],
     [{ id: "a".repeat(33), name: "x" }],
     [{ id: "a", name: "" }],
     [{ id: "a", name: "x".repeat(81) }],

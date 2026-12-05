@@ -1,6 +1,6 @@
 /**
  * The owner's community settings: the `community.*` settings of the node
- * (identifier, join requests, visitor posts, additional roles;
+ * (identifier, join requests, visitor posts, configured roles;
  * `PUT /api/config`) and the two
  * NIP-51 sets that define the community (name, description and image in the
  * owner's set with `d` = the identifier, moderators in the set with `d` =
@@ -8,7 +8,7 @@
  * node's relay. A set is read from the node before it is rewritten, and all
  * its tags are kept (`lib/community_sets.ts`).
  *
- * Contract: docs/SITES.md, 2.2, 2.9, 2.10, 2.10.1 and 2.16 ("In the web
+ * Contract: docs/SITES.md, 2.2, 2.9, 2.10 and 2.16 ("In the web
  * client").
  *
  * @module
@@ -440,7 +440,7 @@ const NEW_ROLE: RoleDraft = {
 };
 
 /**
- * The additional roles (docs/SITES.md, 2.10.1): identifier, name, whether
+ * The configured roles (docs/SITES.md, 2.10): identifier, name, whether
  * members can ask for the role, and whether its holders are public.
  */
 function RolesEditor(
@@ -462,11 +462,11 @@ function RolesEditor(
         Roles <LockedNote locked={locked} />
       </legend>
       <p class="muted">
-        Further roles members can hold, such as membership of an association.
-        Moderators grant them, from a person's profile or by admitting a
-        request. The holders of a private role are known only to this node, to
-        its moderators and to themselves; those of a public role are published
-        as lists anybody can read.
+        Roles members can carry besides moderator, such as the flower growers or
+        the beekeepers of a garden. Moderators grant them, from a member's
+        profile or by admitting a request. The holders of a private role are
+        known only to this node, to its moderators and to themselves; those of a
+        public role are published as lists anybody can read.
       </p>
       <FieldError path="community.roles" errors={errors} />
       {roles.map((role, i) => (
@@ -484,7 +484,7 @@ function RolesEditor(
               spellcheck={false}
               autoComplete="off"
               maxLength={32}
-              placeholder="association"
+              placeholder="flowers"
               aria-label={`Identifier of role ${i + 1}`}
               aria-invalid={errors[`community.roles.${i}.id`]
                 ? "true"
@@ -500,7 +500,7 @@ function RolesEditor(
               class="field__input"
               type="text"
               maxLength={MAX_ROLE_NAME}
-              placeholder="Member of the association"
+              placeholder="Flower growers"
               aria-label={`Name of role ${i + 1}`}
               aria-invalid={errors[`community.roles.${i}.name`]
                 ? "true"

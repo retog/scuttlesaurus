@@ -9,9 +9,9 @@
  * @module
  */
 import type {
-  AdditionalRole,
   CommunityConfig,
   ConfigPatch,
+  ConfiguredRole,
   DiscussionsConfig,
   Lane,
   RoleVisibility,
@@ -31,7 +31,7 @@ export interface DiscussionsDraft {
   logDays: string;
 }
 
-/** An additional role as the form holds it (docs/SITES.md, 2.10.1). */
+/** A configured role as the form holds it (docs/SITES.md, 2.10). */
 export interface RoleDraft {
   id: string;
   name: string;
@@ -45,7 +45,7 @@ export interface CommunityDraft {
   id: string;
   joinRequests: Lane;
   visitorPosts: Lane;
-  /** The additional roles, in order. */
+  /** The configured roles, in order. */
   roles: RoleDraft[];
 }
 
@@ -54,8 +54,8 @@ export type CommunitySettings =
   & Omit<CommunityConfig, "id" | "roles">
   & {
     id?: string | null;
-    /** Absent on a node older than additional roles. */
-    roles?: AdditionalRole[];
+    /** Absent on a node older tha configured roles. */
+    roles?: ConfiguredRole[];
   };
 
 /** The draft of saved discussion settings. */
@@ -143,17 +143,17 @@ export function validateDiscussions(draft: DiscussionsDraft): Errors {
 /** The identifier rule of `COMMUNITY`. */
 export const COMMUNITY_ID = /^[a-z0-9-]{1,32}$/;
 
-/** The identifier rule of an additional role. */
+/** The identifier rule of a configured role. */
 export const ROLE_ID = /^[a-z0-9-]{1,32}$/;
-/** Longest name of an additional role. */
+/** Longest name of a configured role. */
 export const MAX_ROLE_NAME = 80;
-/** Most additional roles. */
+/** Most configured roles. */
 export const MAX_ROLES = 20;
 
 /**
  * Checks the community identifier (empty means no community) and the
- * additional roles: identifiers by the rule of 2.10.1, unique and not
- * `moderators`, names 1 to {@link MAX_ROLE_NAME} characters. Errors of a role
+ * configured roles: identifiers by the rule of 2.10, unique and not
+ * `moderator` or `moderators`, names 1 to {@link MAX_ROLE_NAME} characters. Errors of a role
  * are under `community.roles.<index>.id` and `.name`.
  */
 export function validateCommunity(draft: CommunityDraft): Errors {
@@ -171,9 +171,12 @@ export function validateCommunity(draft: CommunityDraft): Errors {
   const seen = new Set<string>();
   draft.roles.forEach((role, i) => {
     const roleId = role.id.trim();
-    if (!ROLE_ID.test(roleId) || roleId === "moderators") {
+    if (
+      !ROLE_ID.test(roleId) || roleId === "moderator" ||
+      roleId === "moderators"
+    ) {
       errors[`community.roles.${i}.id`] =
-        "1 to 32 characters: a to z, 0 to 9 and -, not moderators.";
+        "1 to 32 characters: a to z, 0 to 9 and -, not moderator(s).";
     } else if (seen.has(roleId)) {
       errors[`community.roles.${i}.id`] = "Another role has this identifier.";
     }
@@ -188,7 +191,7 @@ export function validateCommunity(draft: CommunityDraft): Errors {
 }
 
 /** The roles of a draft as the node stores them. */
-export function draftRoles(draft: CommunityDraft): AdditionalRole[] {
+export function draftRoles(draft: CommunityDraft): ConfiguredRole[] {
   return draft.roles.map((role) => ({
     id: role.id.trim(),
     name: role.name.trim(),

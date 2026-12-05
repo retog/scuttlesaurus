@@ -144,10 +144,10 @@ Deno.test("parseModerators reads npubs and hex keys", () => {
   );
 });
 
-Deno.test("additional roles: checked, trimmed, and sent only when changed", () => {
+Deno.test("configured roles: checked, trimmed, and sent only when changed", () => {
   const role = {
-    id: "association",
-    name: "Association member",
+    id: "flowers",
+    name: "Flower growers",
     requests: "moderated" as const,
     visibility: "private" as const,
   };
@@ -160,10 +160,10 @@ Deno.test("additional roles: checked, trimmed, and sent only when changed", () =
   assertEquals(communityPatch(saved, saved), {});
   // The draft is a copy: editing it leaves the saved roles alone.
   const draft = communityDraftOf({ ...saved, roles: saved.roles });
-  draft.roles[0].name = " Member of the association ";
-  assertEquals(saved.roles[0].name, "Association member");
+  draft.roles[0].name = " Growers of flowers ";
+  assertEquals(saved.roles[0].name, "Flower growers");
   assertEquals(communityPatch(saved, draft), {
-    community: { roles: [{ ...role, name: "Member of the association" }] },
+    community: { roles: [{ ...role, name: "Growers of flowers" }] },
   });
   assertEquals(communityPatch(saved, { ...saved, roles: [] }), {
     community: { roles: [] },
@@ -175,7 +175,7 @@ Deno.test("additional roles: checked, trimmed, and sent only when changed", () =
       role,
       { ...role, name: "" },
       { ...role, id: "moderators" },
-      { ...role, id: "Board" },
+      { ...role, id: "Compost keepers" },
     ],
   };
   assertEquals(Object.keys(validateCommunity(bad)).sort(), [

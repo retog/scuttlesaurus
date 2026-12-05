@@ -150,7 +150,7 @@ export async function listedMembers(
 }
 
 /**
- * Holders of public additional roles (2.10.1, 2.18): pubkeys listed by the
+ * Holders of public configured roles (2.10, 2.18): pubkeys listed by the
  * current kind 30000 sets with `d` = `<id>-role-<role id>` of `moderators`,
  * by role id. Membership and mutes are applied by the caller.
  */

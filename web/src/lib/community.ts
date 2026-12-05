@@ -11,10 +11,10 @@
  * from the version this client published last when the relay still returns
  * an older one.
  *
- * A moderator's role sets of public additional roles (2.10.1) are written
+ * A moderator's role sets of public configured roles (2.10) are written
  * the same way as their member set: they are sets with another `d`.
  *
- * Contract: docs/SITES.md, 2.9, 2.10, 2.10.1 and 2.16 ("In the web client").
+ * Contract: docs/SITES.md, 2.9, 2.10 and 2.16 ("In the web client").
  *
  * @module
  */

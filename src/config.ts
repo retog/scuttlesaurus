@@ -12,10 +12,10 @@ import * as nip19 from "@nostr/tools/nip19";
 import { normalizeURL } from "@nostr/tools/utils";
 import { MAX_TRUSTED_PROXIES } from "./client_address.ts";
 import type {
-  AdditionalRole,
   Config,
   ConfigManager,
   ConfigPatch,
+  ConfiguredRole,
   StoreConfig,
 } from "./types.ts";
 
@@ -868,39 +868,41 @@ function checkCommunityId(value: unknown): string | undefined {
   return value;
 }
 
-/** The identifier rule of an additional role (`docs/SITES.md`, 2.10.1). */
+/** The identifier rule of a configured role (`docs/SITES.md`, 2.10). */
 const ROLE_ID = /^[a-z0-9-]{1,32}$/;
-/** At most this many additional roles. */
+/** Role ids taken by the built-in role and its set. */
+const RESERVED = new Set(["moderator", "moderators"]);
+/** At most this many configured roles. */
 export const MAX_ROLES = 20;
-/** Longest name of an additional role, in characters. */
+/** Longest name of a configured role, in characters. */
 export const MAX_ROLE_NAME = 80;
 
 /**
- * The additional roles: a list of at most {@link MAX_ROLES} objects
+ * The configured roles: a list of at most {@link MAX_ROLES} objects
  * `{ id, name, requests }`. `id` matches `^[a-z0-9-]{1,32}$`, is not
- * `moderators` and is unique; `name` is 1 to {@link MAX_ROLE_NAME}
+ * `moderator` or `moderators` and is unique; `name` is 1 to {@link MAX_ROLE_NAME}
  * characters after trimming; `requests` is `off` (the default) or
  * `moderated`; `visibility` is `private` (the default) or `public`. Other
  * keys are dropped.
  */
-function checkRoles(value: unknown): AdditionalRole[] {
+function checkRoles(value: unknown): ConfiguredRole[] {
   if (!Array.isArray(value)) {
     throw new Error("must be a list of roles { id, name, requests }");
   }
   if (value.length > MAX_ROLES) {
     throw new Error(`may list ${MAX_ROLES} roles at most`);
   }
-  const roles: AdditionalRole[] = [];
+  const roles: ConfiguredRole[] = [];
   for (const item of value) {
     if (!isRecord(item)) {
       throw new Error("must be a list of roles { id, name, requests }");
     }
     const { id, name } = item;
-    if (typeof id !== "string" || !ROLE_ID.test(id) || id === "moderators") {
+    if (typeof id !== "string" || !ROLE_ID.test(id) || RESERVED.has(id)) {
       throw new Error(
         `role id ${
           JSON.stringify(id)
-        } must be 1 to 32 characters a-z, 0-9 or -, and not moderators`,
+        } must be 1 to 32 characters a-z, 0-9 or -, and not moderator or moderators`,
       );
     }
     if (roles.some((role) => role.id === id)) {

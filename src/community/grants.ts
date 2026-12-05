@@ -1,5 +1,5 @@
 /**
- * Grants of private additional roles (`docs/SITES.md`, 2.10.1): which pubkey
+ * Grants of private configured roles (`docs/SITES.md`, 2.10): which pubkey
  * a moderator gave which private role, held by the node itself in
  * `<dataDir>/role-grants.json`. A grant is not a Nostr event: it never enters
  * the graph, is never replicated or forwarded, and is served only to the

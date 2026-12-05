@@ -1,6 +1,6 @@
 /**
  * The moderation store, `<dataDir>/moderation.json`: held comments, join
- * requests, requests for additional roles and the moderation log. It is kept outside the graph because the
+ * requests, requests for configured roles and the moderation log. It is kept outside the graph because the
  * graph only grows, and held comments, requests and the log must be
  * erasable. Contract: `docs/SITES.md`, 2.11 ("The moderation store", "The
  * moderation log") and 2.15.
@@ -41,7 +41,7 @@ export const MAX_REJECTED = 5000;
 
 /**
  * The key of a request in {@link ModerationStore.requests}: the pubkey for a
- * join request, `<pubkey>:<role id>` for a request for an additional role.
+ * join request, `<pubkey>:<role id>` for a request for a configured role.
  * A pubkey thus has at most one join request and one request per role.
  */
 export function requestKey(pubkey: string, role?: string): string {
@@ -67,7 +67,7 @@ export interface PruneRules {
    */
   isMember(pubkey: string): boolean;
   /**
-   * Whether `role` is a configured additional role; requests for any other
+   * Whether `role` is a configured configured role; requests for any other
    * are erased. Without it, every role counts as configured.
    */
   hasRole?(role: string): boolean;

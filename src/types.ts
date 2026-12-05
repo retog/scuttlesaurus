@@ -114,14 +114,15 @@ export interface DiscussionsConfig {
 }
 
 /**
- * An additional role of the community, such as membership of an association
- * (`docs/SITES.md`, 2.10.1). The holders of a `public` role are listed by the
+ * A role members of the community may carry besides the built-in
+ * `moderator`, such as the flower growers of a garden (`docs/SITES.md`,
+ * 2.10). The holders of a `public` role are listed by the
  * moderators' sets with `d` = `<community.id>-role-<id>`, which anybody can
  * read; those of a `private` role are granted on the node itself and shown
  * only to themselves and to moderators.
  */
-export interface AdditionalRole {
-  /** `^[a-z0-9-]{1,32}$`, not `moderators`; unique among the roles. */
+export interface ConfiguredRole {
+  /** `^[a-z0-9-]{1,32}$`, not `moderator` or `moderators`; unique among the roles. */
   id: string;
   /** The display name. */
   name: string;
@@ -131,7 +132,7 @@ export interface AdditionalRole {
   visibility: RoleVisibility;
 }
 
-/** Whether the holders of an additional role are public (2.10.1). */
+/** Whether the holders of a configured role are public (2.10). */
 export type RoleVisibility = "private" | "public";
 
 /** The node's community (`docs/SITES.md`, 2.2 and 2.9). */
@@ -140,8 +141,8 @@ export interface CommunityConfig {
   id?: string;
   joinRequests: Lane;
   visitorPosts: Lane;
-  /** The additional roles, in the order the owner gave them. */
-  roles: AdditionalRole[];
+  /** The configured roles, in the order the owner gave them. */
+  roles: ConfiguredRole[];
 }
 
 /**
@@ -486,8 +487,8 @@ export interface CommunityInfo {
   image?: string;
   joinRequests: Lane;
   visitorPosts: Lane;
-  /** The additional roles and how many hold each (2.10.1). */
-  roles: AdditionalRoleInfo[];
+  /** The configured roles and how many hold each (2.10). */
+  roles: ConfiguredRoleInfo[];
 }
 
 /** A grant of a private role, as moderators see it (2.15). */
@@ -499,8 +500,8 @@ export interface RoleGrantInfo {
   active: boolean;
 }
 
-/** An additional role as `GET /api/community` describes it. */
-export interface AdditionalRoleInfo extends AdditionalRole {
+/** A configured role as `GET /api/community` describes it. */
+export interface ConfiguredRoleInfo extends ConfiguredRole {
   /** Number of holders. */
   holders: number;
 }
@@ -525,14 +526,14 @@ export interface CommunityRoles {
   /** Every member, moderators included. */
   members(): ReadonlySet<string>;
   /**
-   * The ids of the additional roles the pubkey holds (2.10.1), in the order
+   * The ids of the configured roles the pubkey holds (2.10), in the order
    * of `community.roles`; empty for anybody who is not a member.
    */
-  additionalRoles(pubkey: string): string[];
-  /** The holders of an additional role; empty for an unknown role. */
+  rolesOf(pubkey: string): string[];
+  /** The holders of a configured role; empty for an unknown role. */
   holders(roleId: string): ReadonlySet<string>;
   /**
-   * The stored grants of a private role (2.10.1), oldest first, whether
+   * The stored grants of a private role (2.10), oldest first, whether
    * they count now or not; empty for any other role.
    */
   grants(roleId: string): RoleGrantInfo[];
@@ -567,11 +568,11 @@ export interface HeldComment {
 
 /**
  * A request of a visitor to join the community, or of a member for an
- * additional role (`docs/SITES.md`, 2.15).
+ * configured role (`docs/SITES.md`, 2.15).
  */
 export interface JoinRequest {
   pubkey: string;
-  /** The id of the additional role asked for; absent for a join request. */
+  /** The id of the configured role asked for; absent for a join request. */
   role?: string;
   message: string;
   /** Unix seconds, the node's clock. */
@@ -715,7 +716,7 @@ export interface Discussions {
   /** Erase all log entries, or those older than `before`. */
   eraseLog(before?: number): Promise<void>;
   /**
-   * Grant a private role to a member (2.10.1), erase their request for it
+   * Grant a private role to a member (2.10), erase their request for it
    * and log the act.
    */
   grantRole(
@@ -741,7 +742,7 @@ export interface Discussions {
     message: string,
     client: string,
   ): Promise<JoinOutcome>;
-  /** A request of `pubkey` for the additional role `role` (2.10.1). */
+  /** A request of `pubkey` for the configured role `role` (2.10). */
   requestRole(
     pubkey: string,
     role: string,

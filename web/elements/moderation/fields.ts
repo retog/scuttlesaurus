@@ -8,7 +8,7 @@
  *   `received-iso`. Held comments are rendered as `source` = `external`, so
  *   the sanitizer turns their media into links (2.17).
  * - request: the profile fields of the requester, plus `message`,
- *   `received`, `received-iso`, and for a request for an additional role
+ *   `received`, `received-iso`, and for a request for a configured role
  *   `role` (its id) and `role-name`.
  * - log: `action`, `target`, `at`, `at-iso`, `moderator-name`,
  *   `moderator-npub`, `restorable`. There is no default markup for the log.

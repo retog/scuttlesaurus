@@ -19,7 +19,7 @@ export interface HeldComment {
 
 /**
  * A join request (`GET /api/community/requests`), or with `role` a request
- * for that additional role.
+ * for that configured role.
  */
 export interface JoinRequest {
   pubkey: string;
@@ -188,7 +188,7 @@ export async function roleHolders(
   return answer?.holders ?? [];
 }
 
-/** Grant a private role to a member (2.10.1). */
+/** Grant a private role to a member (2.10). */
 export async function grantRole(
   node: string,
   role: string,

@@ -227,32 +227,31 @@ To add a member directly, open their profile in the built-in client and add them
 to the community. Removing a member stops their future posts; what they posted
 before stays unless a moderator removes it.
 
-### 8a. Give members a role
+### 8a. Give members roles
 
-Beyond being a member, a person can hold further roles that you name: a choir
-within a community, or membership of an association whose board admits new
-members. Take an association: whoever wants to become a member first joins the
-community, then asks the board to be admitted.
+Members can carry roles: who grows flowers, who keeps bees. A moderator is a
+member with the built-in role `moderator`; the roles you add work the same way,
+and moderators grant them.
 
-1. In the settings, under Community, add a role: identifier `association`, name
-   "Association member", members can ask for it.
-2. Add the request form for it to a page:
+1. In the settings, under Community, add a role: identifier `flowers`, name
+   "Flower growers", members can ask for it.
+2. Let members ask for it on a page, and list who carries it:
 
    ```html
-   <ss-join role="association"></ss-join>
+   <ss-join role="flowers"></ss-join>
+   <ss-members holds="flowers"></ss-members>
    ```
 
-   A member sees a form; a visitor is told to join the community first.
+   The form shows only to signed-in members who do not carry the role yet.
 3. The request waits in `<ss-moderation>` beside join requests, marked with the
-   role. A moderator (a member of the board) admits or rejects it. They can also
-   give or withdraw the role from a person's profile in the built-in client.
+   role. A moderator admits or rejects it. Moderators can also give or withdraw
+   a role from a member's profile in the built-in client.
 
-A role is private unless you make it public. The node itself keeps who holds a
-private role, and tells only the holders and your moderators: the list of the
-association's members is not published. The holders of a public role are
-published as the moderators' Nostr lists, as members are, so that anybody can
-read them, also with other clients. A member who leaves the community stops
-holding the role.
+A role is private unless you make it public. The node itself keeps who carries a
+private role and tells only them and your moderators; `<ss-members>` lists them
+to moderators only. The holders of a public role are published as the
+moderators' Nostr lists, as members are, so that anybody can read them, also
+with other clients. A role counts only while its holder is a member.
 
 ### 9. Let visitors bring their own relays
 
@@ -337,7 +336,7 @@ settings are set by the environment only.
 | `COMMUNITY`               | `community.id`            | none                      | `^[a-z0-9-]{1,32}$`, not ending in `-moderators` |
 | `COMMUNITY_JOIN_REQUESTS` | `community.joinRequests`  | `off`                     | `off`, `moderated`                               |
 | `COMMUNITY_VISITOR_POSTS` | `community.visitorPosts`  | `off`                     | `off`, `moderated`                               |
-| `COMMUNITY_ROLES`         | `community.roles`         | `[]`                      | JSON, see [2.10.1](#2101-additional-roles)       |
+| `COMMUNITY_ROLES`         | `community.roles`         | `[]`                      | JSON, see [2.10](#210-roles)                     |
 
 The node has a community when `community.id` is set and the node has an owner.
 `GET /api/status` gains `site: boolean`, `community: string | null` (the
@@ -432,12 +431,11 @@ Rules common to all elements:
   `detail: { state, error? }`.
 - **Viewer role.** While the library is loaded, `<html>` carries
   `data-ss-viewer`: `anonymous`, `visitor`, `member`, `moderator` or `owner`.
-  Without a node, a signed-in viewer is `visitor`. When the viewer holds
-  additional roles ([2.10.1](#2101-additional-roles)), it also carries
-  `data-ss-viewer-roles`: their ids, separated by spaces. Private roles are
-  listed only when the library could ask the node with NIP-98 of the viewer
-  without prompting them (a key held by the session); the library MUST NOT open
-  a signer's prompt for it.
+  Without a node, a signed-in viewer is `visitor`. When the viewer carries roles
+  ([2.10](#210-roles)), it also carries `data-ss-viewer-roles`: their ids,
+  `moderator` first, separated by spaces. Private roles are listed only when the
+  library could ask the node with NIP-98 of the viewer without prompting them (a
+  key held by the session); the library MUST NOT open a signer's prompt for it.
 - **Session.** On-site, the library and the web client share one session: same
   storage keys, same identity modes
   ([ARCHITECTURE.md](ARCHITECTURE.md#web-client-web)). Off-site the library has
@@ -580,15 +578,15 @@ the viewer). Fields: `npub`, `name`, `display-name`, `about`, `picture`,
 One item per member, with the profile fields and `role` (`owner`, `moderator` or
 `member`); moderators first, then by name. Attribute `role` restricts the list.
 
-Items also have `roles`, the ids of the additional roles
-([2.10.1](#2101-additional-roles)) the member holds, separated by spaces, and
-`role-names`, their names separated by `,`; both are absent for a member who
-holds none. Holders of public roles are read from the graph; holders of private
-roles only from `GET /api/community/roles/<id>/holders`, which answers
-moderators alone, so for any other viewer private roles are absent from the
-items. Attribute `holds` (role ids, separated by spaces) restricts the list to
-holders of any of them; when it names a private role and the viewer is not a
-moderator, the element is in state `inactive`.
+Items also have `roles`, the ids of the roles ([2.10](#210-roles)) the member
+carries, `moderator` first, separated by spaces, and `role-names`, their names
+(`Moderator` for the built-in role) separated by `,`; both are absent for a
+member who carries none. Holders of public roles are read from the graph;
+holders of private roles only from `GET /api/community/roles/<id>/holders`,
+which answers moderators alone, so for any other viewer private roles are absent
+from the items. Attribute `holds` (role ids, separated by spaces, `moderator`
+included) restricts the list to holders of any of them; when it names a private
+role and the viewer is not a moderator, the element is in state `inactive`.
 
 #### `<ss-query>`
 
@@ -712,6 +710,11 @@ enforces group state. Admission is the node's own record
 
 ### 2.10 Roles
 
+A community has members, and members may carry roles: distinctions within the
+membership, like a tag on a member. `moderator` is the built-in role, granted by
+the owner. Further roles are configured per node and granted by moderators
+("Configured roles" below). Carrying a role requires membership.
+
 - The **moderators** are the owner and, with a community, every valid pubkey in
   a `p` tag of the owner's current kind 30000 set with `d` =
   `<community.id>-moderators`.
@@ -745,54 +748,60 @@ Effects on the node:
   at distance 1, has no distance, and does not extend the graph.
 - For moderators the node additionally fetches kind 30000.
 
-### 2.10.1 Additional roles
-
-A community MAY have **additional roles**, configured in `community.roles`: a
-JSON array of at most 20 objects
+**Configured roles.** A community MAY have further roles, configured in
+`community.roles`: a JSON array of at most 20 objects
 
 ```ts
-interface AdditionalRole {
-  id: string; // ^[a-z0-9-]{1,32}$, not "moderators", unique
+interface ConfiguredRole {
+  id: string; // ^[a-z0-9-]{1,32}$, not "moderator" or "moderators", unique
   name: string; // 1 to 80 characters, the display name
   requests?: "off" | "moderated"; // default "off"
   visibility?: "private" | "public"; // default "private"
 }
 ```
 
-A role is something a member holds in addition to being a member, such as
-membership of an association that admits its members by a decision of its board.
-Only members hold additional roles: a pubkey that stops being a member stops
-holding them, and nothing of this section makes anybody a member. A pubkey on
-the owner's mute list holds none, moderators included. Holding a role changes
-nothing of [2.10](#210-roles) and [2.11](#211-admission-and-removal).
+In a garden, for example, `flowers` ("Flower growers") and `bees`
+("Beekeepers"). A role counts only while its holder is a member: a pubkey that
+stops being a member stops carrying it, and no role makes anybody a member. A
+pubkey on the owner's mute list carries no configured role, moderators included.
+Carrying a configured role changes nothing of the rules above or of
+[2.11](#211-admission-and-removal).
+
+Where the node lists the roles a pubkey carries (`roles` in [2.15](#215-api),
+`<ss-members>` in [2.7](#27-site-content-elements), `data-ss-viewer-roles` in
+[2.4](#24-the-library)), the built-in role comes first, as `moderator`, for the
+owner and the moderators; then the configured roles, in the order of
+`community.roles`. The `role` field of those places (`owner`, `moderator`,
+`member`) is unchanged, and so is the moderator set: there is no
+`-role-moderator` set.
 
 **Public and private roles.** A Nostr list is public: whoever reads the relay
-can read who is on it. A role whose holders must not be published, such as
-membership of an association, is therefore not a list.
+can read who is on it. A role whose holders should not be published is therefore
+not a list.
 
 - The holders of a **public** role are the members listed in a `p` tag of a
   current kind 30000 set with `d` = `<community.id>-role-<role id>` whose author
   is a moderator. The `-role-` infix keeps these sets apart from the member set
   and the moderator set, whatever the ids. They are recomputed as member sets
-  are (2.10).
+  are.
 - The holders of a **private** role are the members a moderator granted it on
   the node, through the API of [2.15](#215-api). A grant is not an event: the
   node keeps it in `<dataDir>/role-grants.json`, and MUST NOT write it, or
   anything derived from it, to the graph, publish, replicate or forward it, or
   serve it over the relay or `/sparql`. A kind 30000 set with the `d` of a
-  private role grants nothing. A grant stays stored while its holder is not a
-  member or is muted, and counts again when they are a member again; it is
-  erased only when a moderator withdraws it.
+  private role grants nothing. A grant counts only while its holder is a member
+  and not muted; it stays stored meanwhile, and is erased only when a moderator
+  withdraws it.
 
-The node MUST show who holds a private role, and who asked for it, only to that
-pubkey and to moderators ([2.15](#215-api)). It MAY publish how many hold it.
-Changing a role's visibility changes where its holders are read from: grants are
-not turned into sets, nor sets into grants.
+The node MUST show who carries a private role, and who asked for it, only to
+that pubkey and to moderators ([2.15](#215-api)). It MAY publish how many carry
+it. Changing a role's visibility changes where its holders are read from: grants
+are not turned into sets, nor sets into grants.
 
-Members ask for a role with the endpoint of join requests, when the role's
-`requests` is `moderated`. A pubkey has at most one pending request per role,
-besides one join request. A role request is erased when it is granted (a grant,
-or a set of a moderator listing the pubkey), rejected or older than
+Members ask for a configured role with the endpoint of join requests, when the
+role's `requests` is `moderated`. A pubkey has at most one pending request per
+role, besides one join request. A role request is erased when it is granted (a
+grant, or a set of a moderator listing the pubkey), rejected or older than
 `discussions.pendingDays`, when its author stops being a member or is muted, and
 when its role is removed from `community.roles`.
 
@@ -1211,11 +1220,12 @@ interface Community {
 }
 ```
 
-`GET /api/community/role/<hex>` also gives `roles`, the ids of the additional
-roles ([2.10.1](#2101-additional-roles)) the pubkey holds, and `pendingRoles`,
-those it has a pending request for. Without authorization both leave private
-roles out. With NIP-98 signed by that pubkey or by a moderator they include
-them; NIP-98 by anybody else is a `403`, and one that does not verify a `401`.
+`GET /api/community/role/<hex>` also gives `roles`, the ids of the roles
+([2.10](#210-roles)) the pubkey carries, `moderator` first, and `pendingRoles`,
+the configured roles it has a pending request for. Without authorization both
+leave private roles out. With NIP-98 signed by that pubkey or by a moderator
+they include them; NIP-98 by anybody else is a `403`, and one that does not
+verify a `401`.
 
 `POST /api/community/requests` answers:
 
@@ -1226,9 +1236,8 @@ them; NIP-98 by anybody else is a `403`, and one that does not verify a `401`.
 | `403`  | error                     | `community.joinRequests` is `off`, or the caller is muted                                      |
 | `429`  | error, `Retry-After`      | More than 5 requests from this client address in the last hour, or 200 pending requests in all |
 
-With `role`, the request is for that additional role
-([2.10.1](#2101-additional-roles)), under the same limits, which join and role
-requests share:
+With `role`, the request is for that configured role ([2.10](#210-roles)), under
+the same limits, which join and role requests share:
 
 | Status | Body                      | When                                                                    |
 | ------ | ------------------------- | ----------------------------------------------------------------------- |
@@ -1314,34 +1323,37 @@ answer within 5 s counts as not moderated by the viewer.
 
 #### `<ss-join>`
 
-Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`. With
-`role="<id>"` it asks for that additional role
-([2.10.1](#2101-additional-roles)) instead of membership. States:
+Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`. States:
 
-| State        | When, without `role`               | When, with `role`                              | Shown               |
-| ------------ | ---------------------------------- | ---------------------------------------------- | ------------------- |
-| `anonymous`  | No viewer                          | No viewer                                      | `sign-in`           |
-| `not-member` | never                              | The viewer is not a member                     | `status`            |
-| `ready`      | Visitor, join requests `moderated` | Member, the role's `requests` `moderated`      | `message`, `submit` |
-| `pending`    | The viewer's role is `pending`     | The role is in the viewer's `pendingRoles`     | `status`            |
-| `member`     | Member, moderator or owner         | The role is in the viewer's `roles`            | nothing             |
-| `closed`     | Join requests `off`                | The role's `requests` is `off`                 | `status`            |
-| `inactive`   | No node, or no community           | No node, no community, or no role with this id | nothing (`hidden`)  |
+| State       | When                               | Shown               |
+| ----------- | ---------------------------------- | ------------------- |
+| `anonymous` | No viewer                          | `sign-in`           |
+| `ready`     | Visitor, join requests `moderated` | `message`, `submit` |
+| `pending`   | The viewer's role is `pending`     | `status`            |
+| `member`    | Member, moderator or owner         | nothing             |
+| `closed`    | Join requests `off`                | `status`            |
 
-`submit` sends `POST /api/community/requests`, with `role` when the element has
-one. For a private role the element asks for the viewer's roles with NIP-98 of
-the viewer when the viewer can sign; otherwise a member who holds the role sees
-`ready`, and the node's `200` answer to `submit` makes the element `member`.
+`submit` sends `POST /api/community/requests`.
+
+With `role="<id>"` the element asks for that configured role
+([2.10](#210-roles)) instead, and shows something only to a signed-in member who
+may ask for it: `ready` (the form), `pending` (status) once they asked, or
+`closed` (status) when the role's `requests` is `off`. In every other case (no
+viewer, not a member, the role carried already, no node, community or such role)
+it renders nothing, in state `inactive`. For a private role the element asks for
+the viewer's roles with NIP-98 of the viewer when the viewer can sign; a member
+who carries the role and cannot sign sees the form, and the node's `200` answer
+makes the element `inactive`.
 
 #### In the web client
 
 The settings page gains sections for the owner: discussions (origins, visitor
 comments, proof of work, how long the log is kept, erasing the log) and
-community (the `community.*` settings, additional roles with their identifier,
+community (the `community.*` settings, configured roles with their identifier,
 name, requests and visibility included, and the two sets that define the
 community: identifier, name, description, image, moderators). A profile page
 shows moderators a control that adds the person to, or removes them from, the
-viewer's member set, and for a member a control per additional role that grants
+viewer's member set, and for a member a control per configured role that grants
 or withdraws it (a private role through the API of 2.15, a public one in the
 viewer's role set, under the same rules), under the rule on keeping tags above
 (and starting from the version the client published last when the node still

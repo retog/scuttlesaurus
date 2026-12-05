@@ -190,21 +190,21 @@ Deno.test("moderation store: role requests are kept apart from join requests and
       message: "let me in",
       receivedAt: NOW,
     });
-    store.requests.set(requestKey(author.pubkey, "association"), {
+    store.requests.set(requestKey(author.pubkey, "flowers"), {
       pubkey: author.pubkey,
-      role: "association",
-      message: "and on the board",
+      role: "flowers",
+      message: "and on the compost",
       receivedAt: NOW,
     });
     await store.save();
     const reopened = await ModerationStore.open(dir);
     assertEquals(reopened.requests.get(author.pubkey)?.role, undefined);
     assertEquals(
-      reopened.requests.get(`${author.pubkey}:association`),
+      reopened.requests.get(`${author.pubkey}:flowers`),
       {
         pubkey: author.pubkey,
-        role: "association",
-        message: "and on the board",
+        role: "flowers",
+        message: "and on the compost",
         receivedAt: NOW,
       },
     );
@@ -252,19 +252,18 @@ Deno.test("moderation store: prune erases role requests of non-members, holders 
         message: "",
         receivedAt,
       });
-    add(member.pubkey, "association");
+    add(member.pubkey, "flowers");
     add(member.pubkey, "gone");
-    add(holder.pubkey, "association");
-    add(outsider.pubkey, "association");
-    add(old.pubkey, "association", NOW - 15 * DAY);
+    add(holder.pubkey, "flowers");
+    add(outsider.pubkey, "flowers");
+    add(old.pubkey, "flowers", NOW - 15 * DAY);
     const members = new Set([member, holder, old].map((p) => p.pubkey));
     assert(store.prune(rules({
       isMember: (pubkey) => members.has(pubkey),
-      hasRole: (role) => role === "association",
-      holds: (pubkey, role) =>
-        pubkey === holder.pubkey && role === "association",
+      hasRole: (role) => role === "flowers",
+      holds: (pubkey, role) => pubkey === holder.pubkey && role === "flowers",
     })));
     assertEquals([...store.requests.keys()], [
-      `${member.pubkey}:association`,
+      `${member.pubkey}:flowers`,
     ]);
   }));

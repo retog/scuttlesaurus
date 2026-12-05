@@ -224,16 +224,16 @@ export async function getCommunityRole(
   return answer.role;
 }
 
-/** What `GET /api/community/role/<pubkey>` answers in full (2.10.1). */
+/** What `GET /api/community/role/<pubkey>` answers in full (2.10). */
 export interface CommunityRoles {
   role: CommunityRole;
-  /** Ids of the additional roles held (private ones only when signed). */
+  /** Ids of the configured roles held (private ones only when signed). */
   roles: string[];
   pendingRoles: string[];
 }
 
 /**
- * `GET /api/community/role/<pubkey hex>` with the additional roles. With
+ * `GET /api/community/role/<pubkey hex>` with the configured roles. With
  * `signed`, NIP-98 of the signed-in person, so that a moderator or the
  * person themselves also sees private roles.
  */

@@ -1,8 +1,8 @@
 /**
  * Roles on this node: owner, moderators, members and visitors, from the
- * owner's NIP-51 sets and mute list, and the holders of additional roles from
+ * owner's NIP-51 sets and mute list, and the holders of configured roles from
  * the moderators' role sets (public roles) or the node's own grants (private
- * roles). Contract: `docs/SITES.md`, 2.9, 2.10 and 2.10.1.
+ * roles). Contract: `docs/SITES.md`, 2.9, 2.10.
  * @module
  */
 import type { CommunityRoles, Config, EventStore } from "../types.ts";
@@ -47,7 +47,7 @@ export function ownerOnlyRoles(config: Config): CommunityRoles {
     isMuted: () => false,
     moderators: () => config.owner === undefined ? [] : [config.owner],
     members: () => new Set(config.owner === undefined ? [] : [config.owner]),
-    additionalRoles: () => [],
+    rolesOf: () => [],
     holders: () => new Set(),
     grants: () => [],
     grant: () => Promise.resolve(false),

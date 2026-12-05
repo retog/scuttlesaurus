@@ -93,8 +93,8 @@ export interface FixedRoles {
   members?: string[];
   muted?: string[];
   /**
-   * Holders of additional roles, by role id; only members among them hold a
-   * role (2.10.1), and only roles of `config.community.roles` count. Grants
+   * Holders of configured roles, by role id; only members among them hold a
+   * role (2.10), and only roles of `config.community.roles` count. Grants
    * of private roles made through `grant` are added here.
    */
   holders?: Record<string, string[]>;
@@ -150,7 +150,7 @@ export function fixedRoles(
     isMuted: muted,
     moderators,
     members,
-    additionalRoles: (pubkey) =>
+    rolesOf: (pubkey) =>
       config.community.roles.map((r) => r.id).filter((id) =>
         holders(id).has(pubkey)
       ),

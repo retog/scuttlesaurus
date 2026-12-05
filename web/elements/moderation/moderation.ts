@@ -17,7 +17,7 @@
  *   comments and requests, `restore` on log entries that are `restorable`
  *   (other `restore` elements are removed). Admitting a join request
  *   publishes the viewer's member set with the pubkey added
- *   (`member_set.ts`). Admitting a request for an additional role (2.10.1)
+ *   (`member_set.ts`). Admitting a request for a configured role (2.10)
  *   grants a private role through the node's API, and for a public role
  *   publishes the viewer's role set (`d` = `<community id>-role-<role id>`,
  *   `title` = the role's name) with the pubkey added, under the same rules
@@ -330,7 +330,7 @@ export class SsModeration extends SsElement {
   }
 
   /**
-   * Accept a request for the additional role `roleId`: a grant on the node
+   * Accept a request for the configured role `roleId`: a grant on the node
    * for a private role, the viewer's role set with `pubkey` added for a
    * public one.
    */

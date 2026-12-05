@@ -1,16 +1,16 @@
 /**
  * The roles object: holds the current moderators, members, mutes and holders
- * of additional roles, and recomputes them on request and, debounced, when
+ * of configured roles, and recomputes them on request and, debounced, when
  * the store accepts a set or list that defines them. Recomputations are
  * coalesced as in `src/social/graph.ts`. Contract: `docs/SITES.md`, 2.10 and
- * 2.10.1.
+ * 2.10.
  * @module
  */
 import type {
-  AdditionalRole,
   CommunityInfo,
   CommunityRoles,
   Config,
+  ConfiguredRole,
   EventStore,
   NostrEvent,
   Role,
@@ -133,7 +133,7 @@ export class StoreCommunityRoles implements CommunityRoles {
     return this.#roles.members;
   }
 
-  additionalRoles(pubkey: string): string[] {
+  rolesOf(pubkey: string): string[] {
     const held: string[] = [];
     for (const [id, holders] of this.#roles.holders) {
       if (holders.has(pubkey)) held.push(id);
@@ -146,7 +146,7 @@ export class StoreCommunityRoles implements CommunityRoles {
   }
 
   /** The configured role `id` if it is private. */
-  #privateRole(id: string): AdditionalRole | undefined {
+  #privateRole(id: string): ConfiguredRole | undefined {
     return this.#config.community.roles.find((role) =>
       role.id === id && role.visibility === "private"
     );
@@ -234,7 +234,7 @@ export class StoreCommunityRoles implements CommunityRoles {
 
   /**
    * Whether a stored event can change a role: the owner's moderator set or
-   * member set, a moderator's member set or set of a public role (2.10.1), the owner's
+   * member set, a moderator's member set or set of a public role (2.10), the owner's
    * mute list, or a deletion by the owner or a moderator that may retract one
    * of them.
    *

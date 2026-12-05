@@ -280,12 +280,13 @@ owner's mute list or a deletion request of a moderator is stored, and after a
 bookkeeping repair; and at once when the configuration changes. A change of
 roles changes nothing already stored.
 
-Additional roles ([SITES.md](SITES.md#2101-additional-roles)) are held by
-members only. A public role's holders are read like members, from the
-moderators' sets with `d` = `<community.id>-role-<role id>`. A private role's
-holders are grants a moderator made through the API; `grants.ts` keeps them in
-`<dataDir>/role-grants.json`, outside the graph, so that the list is never
-published.
+Members may carry roles ([SITES.md](SITES.md#210-roles)): the built-in
+`moderator`, and the roles configured in `community.roles`, which count only
+while their holder is a member. A public role's holders are read like members,
+from the moderators' sets with `d` = `<community.id>-role-<role id>`. A private
+role's holders are grants a moderator made through the API; `grants.ts` keeps
+them in `<dataDir>/role-grants.json`, outside the graph, so that the list is
+never published.
 
 ## Discussions (`src/discussions/`)
 
@@ -600,15 +601,16 @@ the environment is locked: the settings page shows it but cannot change it.
 | `COMMUNITY`                   | `community.id`                                  | none: no community                                                                          |
 | `COMMUNITY_JOIN_REQUESTS`     | `community.joinRequests` (`off`, `moderated`)   | `off`                                                                                       |
 | `COMMUNITY_VISITOR_POSTS`     | `community.visitorPosts` (`off`, `moderated`)   | `off`                                                                                       |
-| `COMMUNITY_ROLES`             | `community.roles` (JSON array)                  | `[]`: no additional roles                                                                   |
+| `COMMUNITY_ROLES`             | `community.roles` (JSON array)                  | `[]`: no configured roles                                                                   |
 
 The `site.*` settings come from the environment only. The `discussions.*` and
 `community.*` settings can also be changed through `PUT /api/config` and the
 settings page. A community identifier matches `^[a-z0-9-]{1,32}$` and does not
 end in `-moderators`. `community.roles` is a list of at most 20
 `{ id, name, requests, visibility }`: `id` matches `^[a-z0-9-]{1,32}$`, is not
-`moderators` and is unique; `name` has 1 to 80 characters; `requests` is `off`
-(default) or `moderated`; `visibility` is `private` (default) or `public`.
+`moderator` or `moderators` and is unique; `name` has 1 to 80 characters;
+`requests` is `off` (default) or `moderated`; `visibility` is `private`
+(default) or `public`.
 
 Files in `dataDir`: `graph.nt` (the graph of the embedded store), `blobs/`,
 `config.json`, `sync-state.json`, `qlever-dir-state.json`, `moderation.json`

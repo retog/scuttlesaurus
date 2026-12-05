@@ -6,10 +6,10 @@
  */
 import { verifyEvent } from "@nostr/tools/pure";
 import type {
-  AdditionalRole,
   CommentStatus,
   CommunityRoles,
   Config,
+  ConfiguredRole,
   Discussions,
   EventStore,
   GrantOutcome,
@@ -659,8 +659,8 @@ class NodeDiscussions implements Discussions {
     return await this.#storeRequest(pubkey, undefined, message, client);
   }
 
-  /** The configured additional role `id`, if any. */
-  #roleConfig(id: string): AdditionalRole | undefined {
+  /** The configured configured role `id`, if any. */
+  #roleConfig(id: string): ConfiguredRole | undefined {
     return this.#config.community.roles.find((role) => role.id === id);
   }
 

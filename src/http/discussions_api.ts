@@ -1,7 +1,7 @@
 /**
  * The API of hosted discussions and the community: held comments, the acts
  * of moderators, the moderation log, the status of a comment, the community,
- * roles, join requests and requests for additional roles. Contract:
+ * roles, join requests and requests for configured roles. Contract:
  * `docs/SITES.md`, 2.15.
  *
  * "Moderator" endpoints need NIP-98 signed by a current moderator, "caller"
@@ -81,6 +81,8 @@ const ROUTES: Route[] = [
 ];
 
 const HEX64 = /^[0-9a-f]{64}$/;
+/** The id of the built-in role in `roles` (`docs/SITES.md`, 2.10). */
+const MODERATOR_ROLE = "moderator";
 /** Default and largest page of `GET /api/discussions/log`. */
 const LOG_PAGE = 50;
 const MAX_LOG_PAGE = 200;
@@ -301,8 +303,8 @@ function getCommunity(node: Node): Promise<Response> {
 
 /**
  * `GET /api/community/role/<pubkey hex>`: the role (`pending` for a visitor
- * who asked to join), the additional roles held and those asked for. Private
- * roles (2.10.1) are left out unless the request is NIP-98 signed by that
+ * who asked to join), the configured roles held and those asked for. Private
+ * roles (2.10) are left out unless the request is NIP-98 signed by that
  * pubkey or by a moderator; a signature that does not verify is a 401.
  */
 async function getRole(
@@ -336,7 +338,11 @@ async function getRole(
     role: role === "visitor" && node.discussions.hasRequest(pubkey)
       ? "pending"
       : role,
-    roles: node.community.additionalRoles(pubkey).filter(shown),
+    // `moderator` is the built-in role (2.10), carried by the owner too.
+    roles: [
+      ...(node.community.isModerator(pubkey) ? [MODERATOR_ROLE] : []),
+      ...node.community.rolesOf(pubkey).filter(shown),
+    ],
     pendingRoles: node.discussions.pendingRoles(pubkey).filter(shown),
   });
 }
@@ -352,7 +358,7 @@ function roleOf(value: unknown): string | undefined {
 
 /**
  * `POST /api/community/requests` (caller) with `{ "message": string }`, and
- * optionally `"role": <id>` to ask for an additional role.
+ * optionally `"role": <id>` to ask for a configured role.
  */
 async function postRequest(node: Node, request: Request): Promise<Response> {
   const body = await readBody(request, MAX_JSON_BODY);
@@ -411,7 +417,7 @@ async function postRequest(node: Node, request: Request): Promise<Response> {
   }
 }
 
-/** The answer to a request for an additional role. */
+/** The answer to a request for a configured role. */
 function roleRequestResponse(
   request: Request,
   outcome: RoleRequestOutcome,
@@ -482,7 +488,7 @@ async function deleteRequest(
     );
 }
 
-// --- holders of additional roles ---------------------------------------------------
+// --- holders of configured roles ---------------------------------------------------
 
 /** The configured role `id`. @throws {HttpError} 404 when there is none. */
 function configuredRole(node: Node, id: string) {

@@ -1,30 +1,32 @@
 /**
  * `<ss-join>`: ask to join the node's community, or with `role="<id>"` ask
- * for that additional role. Contract: `docs/SITES.md`, 2.16 (parts and
- * states), 2.10.1 (additional roles) and 2.15
- * (`POST /api/community/requests`).
+ * for that role. Contract: `docs/SITES.md`, 2.16 (parts and states), 2.10
+ * (roles) and 2.15 (`POST /api/community/requests`).
  *
  * Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`.
  *
- * | State        | When                                                  | Shown               |
- * | ------------ | ----------------------------------------------------- | ------------------- |
- * | `anonymous`  | No viewer                                             | `sign-in`           |
- * | `not-member` | With `role`: the viewer is not a member               | `status`            |
- * | `ready`      | Visitor (with `role`: member), requests `moderated`   | `message`, `submit` |
- * | `pending`    | The request is waiting for a moderator                | `status`            |
- * | `member`     | Member, moderator or owner (with `role`: holder)      | nothing             |
- * | `closed`     | Join requests (with `role`: requests for it) `off`    | `status`            |
- * | `inactive`   | No node, no community, or (with `role`) no such role  | nothing (`hidden`)  |
+ * | State       | When                                        | Shown               |
+ * | ----------- | ------------------------------------------- | ------------------- |
+ * | `anonymous` | No viewer                                   | `sign-in`           |
+ * | `ready`     | Visitor, join requests `moderated`          | `message`, `submit` |
+ * | `pending`   | The viewer's role is `pending`              | `status`            |
+ * | `member`    | Member, moderator or owner                  | nothing             |
+ * | `closed`    | Join requests `off`                         | `status`            |
+ * | `inactive`  | No node, or the node has no community       | nothing (`hidden`)  |
  *
- * A member (holder) is `member` and a pending viewer `pending` whatever the
- * setting; with requests `off` everybody else, signed in or not, sees
- * `closed`.
+ * A member is `member` and a pending viewer `pending` whatever the setting;
+ * with join requests `off` a visitor, signed in or not, sees `closed`.
  *
- * For a private role (2.10.1) the node tells whether the viewer holds or
- * asked for it only when asked with NIP-98 of the viewer, so the element
+ * With `role` the element is a form for members only: it shows something
+ * only to a signed-in member who may ask for the role, `ready` (the form)
+ * when requests for it are `moderated`, `pending` when they asked, `closed`
+ * when requests are `off`. In every other case (no viewer, not a member,
+ * holds the role already, no node, community or such role) it is `inactive`
+ * and `hidden`. For a private role the node tells whether the viewer holds
+ * or asked for it only when asked with NIP-98 of the viewer, so the element
  * signs that request when the viewer can sign (without opening the sign-in
- * dialog); otherwise it shows `ready` to a member, and the node's answer to
- * `submit` says whether they hold the role already.
+ * dialog); otherwise a holder sees `ready`, and the node's answer to
+ * `submit` (`200`) makes the element `inactive`.
  *
  * `submit` sends `POST /api/community/requests` with `{ message }` (and
  * `role`), NIP-98 signed by the viewer. `202` makes the element `pending`,
@@ -56,7 +58,6 @@ import {
 export type JoinState =
   | "inactive"
   | "anonymous"
-  | "not-member"
   | "ready"
   | "pending"
   | "member"
@@ -94,22 +95,18 @@ export function roleJoinState(input: {
   roleId: string;
 }): JoinState {
   const role = input.community?.roles?.find((r) => r.id === input.roleId);
-  if (!role) return "inactive";
   const answer = input.pubkey ? input.answer : null;
-  if (answer?.roles.includes(role.id)) return "member";
-  if (answer?.pendingRoles.includes(role.id)) return "pending";
-  if (role.requests !== "moderated") return "closed";
-  if (!input.pubkey) return "anonymous";
   const member = answer?.role === "member" || answer?.role === "moderator" ||
     answer?.role === "owner";
-  return member ? "ready" : "not-member";
+  if (!role || !member || answer!.roles.includes(role.id)) return "inactive";
+  if (answer!.pendingRoles.includes(role.id)) return "pending";
+  return role.requests === "moderated" ? "ready" : "closed";
 }
 
 /** The parts shown in each state. */
 export const SHOWN: Record<JoinState, readonly string[]> = {
   inactive: [],
   anonymous: ["sign-in"],
-  "not-member": ["status"],
   ready: ["message", "submit"],
   pending: ["status"],
   member: [],
@@ -132,8 +129,6 @@ export function roleStatusText(
       return `Your request for the role ${name} is waiting for a moderator.`;
     case "closed":
       return `The role ${name} cannot be asked for.`;
-    case "not-member":
-      return "Join the community first.";
     default:
       return undefined;
   }
@@ -321,10 +316,14 @@ export class SsJoin extends SsElement {
         invalidateNode(node);
         void refreshViewer();
       }
-      this.#show(answer.state, answer.message);
+      // With `role`, a holder sees nothing (`200`: holds it already).
+      const state = role !== undefined && answer.state === "member"
+        ? "inactive"
+        : answer.state;
+      this.#show(state, answer.message);
     } catch (error) {
       this.#show(
-        getViewer().pubkey ? "ready" : "anonymous",
+        getViewer().pubkey || this.roleId !== undefined ? "ready" : "anonymous",
         error instanceof Error ? error.message : String(error),
       );
     } finally {

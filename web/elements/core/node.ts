@@ -2,7 +2,7 @@
  * The node of an element, and what the library reads from a node's API.
  * Contract: `docs/SITES.md`, 2.4 ("The node of an element"), 2.2 (the status
  * fields) and 2.15 (`GET /api/community`, `GET /api/community/role/<hex>`,
- * with the additional roles of 2.10.1).
+ * with the configured roles of 2.10).
  *
  * On-site the node is the origin the library was loaded from. Off-site it is
  * the element's `node` attribute, else `<meta name="ss-node">`, else there is
@@ -97,11 +97,11 @@ export interface Community {
   image?: string;
   joinRequests: "off" | "moderated";
   visitorPosts: "off" | "moderated";
-  /** The additional roles (2.10.1); absent on an older node. */
+  /** The configured roles (2.10); absent on an older node. */
   roles?: CommunityRole[];
 }
 
-/** An additional role of the community (2.10.1, 2.15). */
+/** A configured role of the community (2.10, 2.15). */
 export interface CommunityRole {
   id: string;
   name: string;
@@ -120,13 +120,13 @@ export type ApiRole = "owner" | "moderator" | "member" | "pending" | "visitor";
 /** What `GET /api/community/role/<hex>` answers in full. */
 export interface RoleAnswer {
   role: ApiRole;
-  /** Ids of the additional roles held. */
+  /** Ids of the configured roles held. */
   roles: string[];
-  /** Ids of the additional roles asked for and not yet decided. */
+  /** Ids of the configured roles asked for and not yet decided. */
   pendingRoles: string[];
 }
 
-/** The `d` of a moderator's set of the holders of a role (2.10.1). */
+/** The `d` of a moderator's set of the holders of a role (2.10). */
 export function roleSetId(communityId: string, roleId: string): string {
   return `${communityId}-role-${roleId}`;
 }
@@ -234,9 +234,9 @@ export async function nodeRole(node: string, pubkey: string): Promise<ApiRole> {
 }
 
 /**
- * The role of `pubkey` on the node with the additional roles held and asked
- * for (2.10.1). A node that does not answer the role endpoint is asked for
- * its owner instead; a node without additional roles answers none.
+ * The role of `pubkey` on the node with the configured roles held and asked
+ * for (2.10). A node that does not answer the role endpoint is asked for
+ * its owner instead; a node without configured roles answers none.
  *
  * Without `authorize` the answer is public and leaves private roles out.
  * With it, the request carries the `Authorization` header it returns for the
@@ -303,7 +303,7 @@ function signedJson<T>(
   return value;
 }
 
-/** Whether the community has a private role (2.10.1). */
+/** Whether the community has a private role (2.10). */
 export function hasPrivateRoles(community: Community | null): boolean {
   return community?.roles?.some((role) => role.visibility === "private") ??
     false;

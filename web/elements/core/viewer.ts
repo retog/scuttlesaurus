@@ -10,9 +10,10 @@
  *   (`pending` counts as `visitor`; {@link Viewer.pending} keeps it).
  * - `<html data-ss-viewer>` always carries the role, and `ss-viewer` is
  *   dispatched on `document` with `{ pubkey, role }` whenever either changes.
- * - `<html data-ss-viewer-roles>` carries the ids of the additional roles
- *   the viewer holds on the page's node (2.10.1), separated by spaces; it is
- *   absent when they hold none. Private roles are only in the answer to a
+ * - `<html data-ss-viewer-roles>` carries the ids of the roles the viewer
+ *   carries on the page's node (2.10): `moderator` for the owner and the
+ *   moderators, then configured roles, separated by spaces; it is absent
+ *   when they carry none. Private roles are only in the answer to a
  *   request NIP-98 signed by the viewer; it is signed when the community has
  *   a private role and the session signs without asking anybody (`local`
  *   mode), so that loading a page never opens a signer's prompt. Otherwise
@@ -67,7 +68,7 @@ export interface Viewer {
   canSign: boolean;
   /** Whether the viewer has a pending join request on the page's node. */
   pending: boolean;
-  /** Ids of the additional roles the viewer holds on the page's node. */
+  /** Ids of the configured roles the viewer holds on the page's node. */
   roles: readonly string[];
 }
 

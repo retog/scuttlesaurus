@@ -63,12 +63,12 @@ async function withDiscussions(
     visitorPosts: "moderated",
     roles: [
       {
-        id: "association",
-        name: "Association member",
+        id: "flowers",
+        name: "Flower growers",
         requests: "moderated",
         visibility: "private",
       },
-      { id: "choir", name: "Choir", requests: "off", visibility: "public" },
+      { id: "bees", name: "Beekeepers", requests: "off", visibility: "public" },
     ],
   };
   configure(config);
@@ -943,16 +943,16 @@ Deno.test("role requests: outcomes, one per role beside the join request", () =>
     roles.members = [member.pubkey, muted.pubkey];
     const ask = (pubkey: string, role: string, message = "") =>
       discussions.requestRole(pubkey, role, message, "a");
-    assertEquals(await ask(member.pubkey, "board"), { status: "unknown" });
-    assertEquals(await ask(member.pubkey, "choir"), { status: "closed" });
-    assertEquals(await ask(muted.pubkey, "association"), { status: "muted" });
-    assertEquals(await ask(visitor.pubkey, "association"), {
+    assertEquals(await ask(member.pubkey, "compost"), { status: "unknown" });
+    assertEquals(await ask(member.pubkey, "bees"), { status: "closed" });
+    assertEquals(await ask(muted.pubkey, "flowers"), { status: "muted" });
+    assertEquals(await ask(visitor.pubkey, "flowers"), {
       status: "not-member",
     });
-    assertEquals(await ask(member.pubkey, "association", "first"), {
+    assertEquals(await ask(member.pubkey, "flowers", "first"), {
       status: "pending",
     });
-    assertEquals(await ask(member.pubkey, "association", "second"), {
+    assertEquals(await ask(member.pubkey, "flowers", "second"), {
       status: "pending",
     });
     // A visitor's join request and a member's role request side by side.
@@ -960,17 +960,17 @@ Deno.test("role requests: outcomes, one per role beside the join request", () =>
     assertEquals(
       (await discussions.requests()).map((r) => [r.pubkey, r.role, r.message]),
       [
-        [member.pubkey, "association", "second"],
+        [member.pubkey, "flowers", "second"],
         [visitor.pubkey, undefined, "let me in"],
       ],
     );
-    assertEquals(discussions.pendingRoles(member.pubkey), ["association"]);
+    assertEquals(discussions.pendingRoles(member.pubkey), ["flowers"]);
     assertFalse(discussions.hasRequest(member.pubkey));
     assertEquals(discussions.pendingRoles(visitor.pubkey), []);
 
     // Granted: the holder is answered so, and the request is erased.
-    roles.holders = { association: [member.pubkey] };
-    assertEquals(await ask(member.pubkey, "association"), {
+    roles.holders = { flowers: [member.pubkey] };
+    assertEquals(await ask(member.pubkey, "flowers"), {
       status: "holder",
     });
     assertEquals(discussions.pendingRoles(member.pubkey), []);
@@ -984,23 +984,23 @@ Deno.test("role requests: erased when the requester stops being a member or the 
   withDiscussions(async ({ discussions, roles, config, community }) => {
     const other = keyPair();
     roles.members = [member.pubkey, other.pubkey];
-    await discussions.requestRole(member.pubkey, "association", "", "a");
-    await discussions.requestRole(other.pubkey, "association", "", "a");
+    await discussions.requestRole(member.pubkey, "flowers", "", "a");
+    await discussions.requestRole(other.pubkey, "flowers", "", "a");
     config.community.roles[1].requests = "moderated";
-    await discussions.requestRole(other.pubkey, "choir", "", "a");
+    await discussions.requestRole(other.pubkey, "bees", "", "a");
     assertEquals((await discussions.requests()).length, 3);
 
     roles.members = [other.pubkey];
     community.changed();
     assertEquals(
       (await discussions.requests()).map((r) => [r.pubkey, r.role]),
-      [[other.pubkey, "association"], [other.pubkey, "choir"]],
+      [[other.pubkey, "flowers"], [other.pubkey, "bees"]],
     );
 
     config.community.roles = config.community.roles.slice(1);
     assertEquals(
       (await discussions.requests()).map((r) => [r.pubkey, r.role]),
-      [[other.pubkey, "choir"]],
+      [[other.pubkey, "bees"]],
     );
   }));
 
@@ -1010,7 +1010,7 @@ Deno.test("role requests: the hourly limit is shared with join requests; rejecti
     roles.members = [member.pubkey, ...people.map((p) => p.pubkey)];
     for (const person of people) {
       assertEquals(
-        (await discussions.requestRole(person.pubkey, "association", "", "c"))
+        (await discussions.requestRole(person.pubkey, "flowers", "", "c"))
           .status,
         "pending",
       );
@@ -1019,7 +1019,7 @@ Deno.test("role requests: the hourly limit is shared with join requests; rejecti
       await discussions.requestToJoin(keyPair().pubkey, "", "c");
     }
     assertEquals(
-      (await discussions.requestRole(member.pubkey, "association", "", "c"))
+      (await discussions.requestRole(member.pubkey, "flowers", "", "c"))
         .status,
       "rate-limited",
     );
@@ -1028,39 +1028,39 @@ Deno.test("role requests: the hourly limit is shared with join requests; rejecti
     // Without the role, the join request is meant: there is none.
     assertFalse(await discussions.rejectRequest(first.pubkey, callBy(owner)));
     assertFalse(
-      await discussions.rejectRequest(first.pubkey, callBy(owner), "choir"),
+      await discussions.rejectRequest(first.pubkey, callBy(owner), "bees"),
     );
     assert(
       await discussions.rejectRequest(
         first.pubkey,
         callBy(moderator),
-        "association",
+        "flowers",
       ),
     );
     const [entry] = await discussions.log({ limit: 1 });
     assertEquals(entry.action, "reject-request");
     assertEquals(entry.target, first.pubkey);
-    assertEquals(entry.role, "association");
+    assertEquals(entry.role, "flowers");
     assertEquals(discussions.pendingRoles(first.pubkey), []);
   }));
 
 Deno.test("role requests: kept across a restart", () =>
   withDiscussions(async ({ discussions, reopen }) => {
-    await discussions.requestRole(member.pubkey, "association", "hi", "a");
+    await discussions.requestRole(member.pubkey, "flowers", "hi", "a");
     const reopened = await reopen();
-    assertEquals(reopened.pendingRoles(member.pubkey), ["association"]);
+    assertEquals(reopened.pendingRoles(member.pubkey), ["flowers"]);
     const [request] = await reopened.requests();
-    assertEquals(request.role, "association");
+    assertEquals(request.role, "flowers");
     assertEquals(request.message, "hi");
   }));
 
 Deno.test("private roles: granting erases the request and is logged, as is revoking", () =>
   withDiscussions(async ({ discussions, roles, config }) => {
     const visitor = keyPair();
-    await discussions.requestRole(member.pubkey, "association", "", "a");
+    await discussions.requestRole(member.pubkey, "flowers", "", "a");
     assertEquals(
       await discussions.grantRole(
-        "association",
+        "flowers",
         member.pubkey,
         callBy(moderator),
       ),
@@ -1068,33 +1068,33 @@ Deno.test("private roles: granting erases the request and is logged, as is revok
     );
     assertEquals(discussions.pendingRoles(member.pubkey), []);
     assertEquals(await discussions.requests(), []);
-    assertEquals(roles.holders?.association, [member.pubkey]);
+    assertEquals(roles.holders?.flowers, [member.pubkey]);
     assertEquals(
-      await discussions.grantRole("association", member.pubkey, callBy(owner)),
+      await discussions.grantRole("flowers", member.pubkey, callBy(owner)),
       { status: "holder" },
     );
     assertEquals(
-      await discussions.grantRole("association", visitor.pubkey, callBy(owner)),
+      await discussions.grantRole("flowers", visitor.pubkey, callBy(owner)),
       { status: "not-member" },
     );
     assertEquals(
-      await discussions.grantRole("choir", member.pubkey, callBy(owner)),
+      await discussions.grantRole("bees", member.pubkey, callBy(owner)),
       { status: "public" },
     );
     assertEquals(
-      await discussions.grantRole("board", member.pubkey, callBy(owner)),
+      await discussions.grantRole("compost", member.pubkey, callBy(owner)),
       { status: "unknown" },
     );
     assert(
-      await discussions.revokeRole("association", member.pubkey, callBy(owner)),
+      await discussions.revokeRole("flowers", member.pubkey, callBy(owner)),
     );
     assertFalse(
-      await discussions.revokeRole("association", member.pubkey, callBy(owner)),
+      await discussions.revokeRole("flowers", member.pubkey, callBy(owner)),
     );
     const [revoked, granted] = await discussions.log({ limit: 2 });
     assertEquals(
       [revoked.action, revoked.target, revoked.role],
-      ["revoke-role", member.pubkey, "association"],
+      ["revoke-role", member.pubkey, "flowers"],
     );
     assertEquals(
       [granted.action, granted.moderator],

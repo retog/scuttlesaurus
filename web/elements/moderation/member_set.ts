@@ -1,7 +1,7 @@
 /**
  * Accepting a join request: a new version of the viewer's member set with
- * one more `p` tag. The same for a request for a public additional role
- * (2.10.1): the set is then the viewer's role set, whose `d` is
+ * one more `p` tag. The same for a request for a public configured role
+ * (2.10): the set is then the viewer's role set, whose `d` is
  * `<community id>-role-<role id>` and whose `title` is the role's name, passed
  * as the {@link CommunityRef}. Contract: `docs/SITES.md`, 2.16 (`admit` of a request
  * item: "Before publishing a member set the element MUST read the viewer's

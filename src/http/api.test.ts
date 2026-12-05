@@ -302,8 +302,8 @@ Deno.test("GET and PUT /api/config carry discussions and community", async () =>
           id: "gardeners",
           joinRequests: "moderated",
           roles: [{
-            id: "association",
-            name: "Association member",
+            id: "flowers",
+            name: "Flower growers",
           }],
         },
       })),
@@ -319,8 +319,8 @@ Deno.test("GET and PUT /api/config carry discussions and community", async () =>
       joinRequests: "moderated",
       visitorPosts: "off",
       roles: [{
-        id: "association",
-        name: "Association member",
+        id: "flowers",
+        name: "Flower growers",
         requests: "off",
         visibility: "private",
       }],

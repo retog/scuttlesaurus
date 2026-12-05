@@ -58,8 +58,8 @@ Deno.test("ss-join: state from viewer, role and setting", () => {
 Deno.test("ss-join role: state from viewer, answer and the role", () => {
   const role = (requests: "off" | "moderated") => ({
     roles: [{
-      id: "association",
-      name: "Association",
+      id: "flowers",
+      name: "Flowers",
       requests,
       visibility: "private" as const,
       holders: 0,
@@ -70,63 +70,28 @@ Deno.test("ss-join role: state from viewer, answer and the role", () => {
     roles: string[] = [],
     pendingRoles: string[] = [],
   ) => ({ role: r, roles, pendingRoles });
+  const flowers = (
+    pubkey: string | null,
+    a: ReturnType<typeof answer> | null,
+    requests: "off" | "moderated" = "moderated",
+    roleId = "flowers",
+  ) => ({ pubkey, answer: a, community: role(requests), roleId });
   const cases: [Parameters<typeof roleJoinState>[0], string][] = [
+    // Shown only to a signed-in member who may ask.
+    [flowers(A, answer("member")), "ready"],
+    [flowers(A, answer("moderator"), "off"), "closed"],
+    [flowers(A, answer("member", [], ["flowers"]), "off"), "pending"],
+    // Nothing for anybody else.
     [
-      { pubkey: A, answer: null, community: null, roleId: "association" },
+      { pubkey: A, answer: null, community: null, roleId: "flowers" },
       "inactive",
     ],
-    [
-      { pubkey: A, answer: null, community: role("moderated"), roleId: "x" },
-      "inactive",
-    ],
-    [{
-      pubkey: null,
-      answer: null,
-      community: role("moderated"),
-      roleId: "association",
-    }, "anonymous"],
-    [{
-      pubkey: null,
-      answer: null,
-      community: role("off"),
-      roleId: "association",
-    }, "closed"],
-    [{
-      pubkey: A,
-      answer: answer("visitor"),
-      community: role("moderated"),
-      roleId: "association",
-    }, "not-member"],
-    [{
-      pubkey: A,
-      answer: answer("pending"),
-      community: role("moderated"),
-      roleId: "association",
-    }, "not-member"],
-    [{
-      pubkey: A,
-      answer: answer("member"),
-      community: role("moderated"),
-      roleId: "association",
-    }, "ready"],
-    [{
-      pubkey: A,
-      answer: answer("moderator"),
-      community: role("off"),
-      roleId: "association",
-    }, "closed"],
-    [{
-      pubkey: A,
-      answer: answer("member", [], ["association"]),
-      community: role("off"),
-      roleId: "association",
-    }, "pending"],
-    [{
-      pubkey: A,
-      answer: answer("member", ["association"]),
-      community: role("off"),
-      roleId: "association",
-    }, "member"],
+    [flowers(A, answer("member"), "moderated", "x"), "inactive"],
+    [flowers(null, null), "inactive"],
+    [flowers(null, null, "off"), "inactive"],
+    [flowers(A, answer("visitor")), "inactive"],
+    [flowers(A, answer("pending")), "inactive"],
+    [flowers(A, answer("member", ["flowers"]), "off"), "inactive"],
   ];
   for (const [input, expected] of cases) {
     assertEquals(roleJoinState(input), expected, JSON.stringify(input));
