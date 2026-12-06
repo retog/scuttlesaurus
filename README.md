@@ -211,8 +211,9 @@ settings of discussions and the community are in
 - A deletion request stops an event being served, and deleted blob files are
   removed. The event itself stays in the append-only log.
 - There are no zaps and no legacy direct messages (NIP-04). The node does not
-  fetch private messages from other relays; see
-  [docs/MESSAGES.md](docs/MESSAGES.md#8-limits).
+  fetch private messages from other relays itself; the web client does, when
+  asked, and keeps them at the node (see
+  [docs/MESSAGES.md](docs/MESSAGES.md#other-relays)).
 - Signing in with a signer app (NIP-46) has been tested against the stand-in
   signer in `scripts/fake_signer.ts`. Pasting a `bunker://` address worked with
   Amber on a phone; the "Open signer app" link is under test. Each signature may

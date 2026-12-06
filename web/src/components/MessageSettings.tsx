@@ -11,6 +11,11 @@ import { Mail } from "lucide-preact";
 import { useState } from "preact/hooks";
 import { explainRefusal } from "../lib/actions.ts";
 import { getMailbox } from "../lib/api.ts";
+import {
+  loadPrefs,
+  type MessagePrefs,
+  setMessagePrefs,
+} from "../lib/messages.ts";
 import { formatCount } from "../lib/format.ts";
 import { useAsync } from "../lib/hooks.ts";
 import { status } from "../lib/node.ts";
@@ -138,6 +143,9 @@ export function MessageSettings({ pubkey }: MessageSettingsProps) {
             <p class="form-error" role="alert">{list.error.message}</p>
           )}
         </div>
+        {relays.length > (listed ? 1 : 0) && (
+          <OtherRelayChoices pubkey={pubkey} />
+        )}
       </>
     );
   }
@@ -149,5 +157,58 @@ export function MessageSettings({ pubkey }: MessageSettingsProps) {
       </h2>
       {body}
     </section>
+  );
+}
+
+/**
+ * What to do about the other relays of the list: check them each time
+ * Messages opens (off by default; Messages also has a button to check them
+ * now), and keep what is found there in this node's mailbox (on by default).
+ */
+function OtherRelayChoices({ pubkey }: { pubkey: string }) {
+  const [prefs, setPrefs] = useState<MessagePrefs>(() => loadPrefs(pubkey));
+  const change = (patch: Partial<MessagePrefs>) => {
+    setMessagePrefs(patch);
+    setPrefs({ ...prefs, ...patch });
+  };
+  return (
+    <fieldset class="message-choices">
+      <legend class="settings-section__title">Your other relays</legend>
+      <p class="muted">
+        Other people's apps may deliver messages to the other relays in your
+        list. Messages can check them for you; these choices are kept in this
+        browser.
+      </p>
+      <label class="settings-toggle">
+        <input
+          type="checkbox"
+          checked={prefs.checkOnOpen}
+          onChange={(e) =>
+            change({ checkOnOpen: (e.target as HTMLInputElement).checked })}
+        />
+        <span>
+          <strong>Check them whenever I open Messages</strong>
+          <small class="muted">
+            Off: check only when you choose "Check my other relays" in Messages.
+            Each relay may ask you to sign in to it.
+          </small>
+        </span>
+      </label>
+      <label class="settings-toggle">
+        <input
+          type="checkbox"
+          checked={prefs.keepAtNode}
+          onChange={(e) =>
+            change({ keepAtNode: (e.target as HTMLInputElement).checked })}
+        />
+        <span>
+          <strong>Keep the messages found there at this node</strong>
+          <small class="muted">
+            They are put into your mailbox here, still encrypted, so that this
+            node has all your messages and your other devices see them.
+          </small>
+        </span>
+      </label>
+    </fieldset>
   );
 }

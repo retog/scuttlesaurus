@@ -687,7 +687,10 @@ the signer app's `nip44_encrypt` and `nip44_decrypt`, or the local key. The
 relay connection (`lib/relay.ts`) answers NIP-42: a subscription with `auth`
 authenticates once per socket when it is closed with `auth-required:` and asks
 again, and `publishAuthenticated` does the same for an event. Opened messages
-stay in memory. See [MESSAGES.md](MESSAGES.md#5-in-the-web-client).
+stay in memory. The other relays of the person's kind 10050 list are read with
+short connections of their own (`lib/relay_session.ts`,
+`lib/message_relays.ts`), when asked, and what they hold is put into the node's
+mailbox. See [MESSAGES.md](MESSAGES.md#5-in-the-web-client).
 
 **Installable app (PWA).** `web/static/manifest.webmanifest` and the service
 worker `web/static/sw.js` (registered by `lib/pwa.ts`, only in a secure context)

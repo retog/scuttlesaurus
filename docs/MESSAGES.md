@@ -1,6 +1,6 @@
 # Private messages
 
-**Status: version 0.1, implemented.** This document is the specification of
+**Status: version 0.2, implemented.** This document is the specification of
 private messages in Scuttlesaurus: what the node keeps and serves, what the web
 client and the element library do, and the limits. The words MUST, SHOULD and
 MAY are used as in RFC 2119.
@@ -162,6 +162,42 @@ one titles the conversation. People outside the node's social graph are marked
   relay first in it ("Receive messages at this node"), keeping the others.
 - **Profiles** have a "Message" button for signed-in viewers.
 
+### Other relays
+
+Other people's apps deliver to every relay of the recipient's kind 10050 list,
+not only to the node. The node cannot read those relays (it holds no key to
+authenticate with), but the browser can, as the person. So the client checks
+them now and then, and the node ends up with everything:
+
+- **Which relays.** The relays of the person's kind 10050 list as the node has
+  it, other than the node's own, at most eight.
+- **When.** When the person chooses "Check my other relays" in Messages (shown
+  while the list names other relays), and, if they chose "Check them whenever I
+  open Messages" in Settings, once each time the inbox opens. That choice is off
+  by default: the check is needed only now and then, and every relay may ask the
+  signer for an authentication.
+- **How.** One short connection per relay: `REQ` for
+  `{"kinds":[1059], "#p":[me]}`, an authentication (NIP-42) when the relay
+  closes it with `auth-required:`, then once more, until `EOSE`. A later check
+  asks with `since` three days before the last complete one, since gift wraps
+  are dated up to two days back. Gift wraps that are not validly signed or not
+  addressed to the person are dropped. New ones are opened like those of the
+  mailbox.
+- **Keeping them at the node.** With "Keep the messages found there at this
+  node" (Settings, on by default), every gift wrap found that the mailbox lacks
+  is published to the node's relay on the connection the inbox authenticated, so
+  the node keeps it like any other (no proof of work or rate for a member). It
+  is the same signed event; nothing is decrypted for this. Afterwards the node
+  has all the person's messages, for this browser and their other devices.
+- **What it says.** How many new messages were found, how many are now kept at
+  the node, and the relays that could not be read, with the reason.
+- **Erasing.** Gift wraps of an erased conversation are remembered in this
+  browser (the last 5000), so that a check does not bring them back. The other
+  relays keep their copies: a gift wrap is signed by a throwaway key, so its
+  recipient cannot ask for its deletion (NIP-09).
+- The choices and the time of the last check of each relay are kept in this
+  browser's `localStorage`, per identity.
+
 ## 6. The element: `<ss-message>`
 
 A form on a served website, sent as a private message. It is part of the element
@@ -236,6 +272,10 @@ on to that person's relays. After success the element dispatches a bubbling
   e-mail. Proof of work and the rate per address make it costly; a full mailbox
   refuses rather than dropping older messages. The node cannot filter by sender,
   since it does not know the sender.
+- **Checking other relays** connects the browser to the relays of the person's
+  own list and authenticates there as them: those relays learn the browser's
+  address and that this person reads their messages, which they could know from
+  the list already. Nothing is checked without the person asking or choosing so.
 - **The sender is proven.** The client shows a message only when the seal is
   validly signed and the message claims the seal's author.
 - **Anonymous keys.** The one-time keys of `<ss-message anonymous>` are made in
@@ -246,9 +286,9 @@ on to that person's relays. After success the element dispatches a bubbling
 
 ## 8. Limits
 
-- The node does not fetch gift wraps from other relays: it holds no key to
-  authenticate with. Messages sent to a member's other relays are read with
-  another client.
+- The node does not fetch gift wraps from other relays itself: it holds no key
+  to authenticate with. The web client does, when asked or when Messages opens
+  (see "Other relays"), and only for people with a mailbox at the node.
 - Only kind 14 is shown; kind 15 (files) is listed as not supported.
 - No read receipts, typing notices or reactions to messages.
 - The web client does not publish a kind 10050 list for people without a mailbox

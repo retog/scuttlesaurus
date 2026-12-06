@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { ArrowLeft, Lock, Mail, Send } from "lucide-preact";
+import { ArrowLeft, Lock, Mail, RefreshCw, Send } from "lucide-preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AuthorName } from "../components/AuthorName.tsx";
 import { Avatar } from "../components/Avatar.tsx";
@@ -20,9 +20,10 @@ import { Spinner } from "../components/Spinner.tsx";
 import { Timestamp } from "../components/Timestamp.tsx";
 import { toast } from "../components/Toast.tsx";
 import { eraseMessages } from "../lib/api.ts";
-import { useDocumentTitle } from "../lib/hooks.ts";
+import { useAsync, useDocumentTitle } from "../lib/hooks.ts";
 import {
   type ChatMessage,
+  checkOtherRelays,
   type Conversation,
   conversationPath,
   conversations,
@@ -30,8 +31,10 @@ import {
   forgetConversation,
   inboxError,
   inboxState,
+  loadOtherRelays,
   markRead,
   openInbox,
+  otherRelaysCheck,
   roomKey,
   sendMessage,
   unopened,
@@ -191,7 +194,81 @@ function List() {
           in your mailbox could not be opened.
         </p>
       )}
+      {state === "ready" && <OtherRelays />}
     </>
+  );
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** What the last check of the other relays found, in words. */
+function checkSummary(): string | undefined {
+  const check = otherRelaysCheck.value;
+  if (check.status !== "done") return undefined;
+  if (check.relays.length === 0 && check.failed.length === 0) {
+    return "Your list of relays for private messages names no other relay.";
+  }
+  const parts = [
+    check.found === 0
+      ? `No new messages on ${plural(check.relays.length, "relay", "relays")}.`
+      : `${
+        plural(check.found, "new message", "new messages")
+      } on your other relays.`,
+  ];
+  if (check.kept > 0) {
+    parts.push(
+      check.kept === check.found
+        ? "They are now kept in your mailbox here."
+        : `${check.kept} of them are now kept in your mailbox here.`,
+    );
+  }
+  if (check.notKept.length > 0) {
+    parts.push(`Not all could be kept here: ${check.notKept.join("; ")}.`);
+  }
+  for (const { relay, error } of check.failed) {
+    parts.push(relay ? `${relay}: ${error}.` : `${error}.`);
+  }
+  return parts.join(" ");
+}
+
+/**
+ * Checking the other relays of the viewer's kind 10050 list, now and then
+ * (`docs/MESSAGES.md`, "Other relays"). Shown when the list names some.
+ */
+function OtherRelays() {
+  const me = session.value?.pubkey;
+  const relays = useAsync(
+    () => (me ? loadOtherRelays(me) : Promise.resolve([])),
+    [me],
+  );
+  const check = otherRelaysCheck.value;
+  const count = relays.data?.length ?? 0;
+  if (count === 0 && check.status === "idle") return null;
+  const summary = checkSummary();
+  return (
+    <div class="other-relays">
+      <Button
+        variant="secondary"
+        size="sm"
+        icon={<RefreshCw size={16} />}
+        loading={check.status === "checking"}
+        onClick={() => void checkOtherRelays()}
+      >
+        Check my other relays
+      </Button>
+      <p class="messages-note other-relays__result" role="status">
+        {check.status === "checking"
+          ? `Checking ${
+            plural(check.relays.length || count, "relay", "relays")
+          }…`
+          : summary ??
+            `Messages may also wait on ${
+              plural(count, "other relay", "other relays")
+            } of your list.`}
+      </p>
+    </div>
   );
 }
 

@@ -194,3 +194,28 @@
   right: 6px;
   pointer-events: none;
 }
+
+/* Choices about the other relays of the list (Settings). */
+.message-choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin: var(--s-5) 0 0;
+  padding: 0;
+  border: 0;
+}
+.message-choices legend {
+  padding: 0;
+}
+
+/* Checking the other relays (Messages). */
+.other-relays {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+  margin-top: var(--s-4);
+}
+.other-relays__result {
+  margin: 0;
+}
