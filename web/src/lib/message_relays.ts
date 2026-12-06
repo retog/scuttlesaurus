@@ -70,6 +70,27 @@ export interface RelayCheck {
 }
 
 /**
+ * Whether `event`, as another relay sent it, is a validly signed gift wrap
+ * for `me` alone. Anything malformed is not.
+ */
+export function isGiftWrapFor(event: unknown, me: string): boolean {
+  try {
+    const candidate = event as Event;
+    if (candidate?.kind !== GIFT_WRAP_KIND) return false;
+    if (!Array.isArray(candidate.tags)) return false;
+    // Exactly one recipient, as the node requires: a gift wrap with more
+    // p tags would make a conversation with people who cannot read it.
+    const recipients = candidate.tags.filter((t) =>
+      Array.isArray(t) && t[0] === "p"
+    );
+    return recipients.length === 1 && recipients[0][1] === me &&
+      verifyEvent(candidate);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The gift wraps for `me` stored at `relay`, authenticating as `me` when the
  * relay asks (NIP-42). Never rejects.
  */
@@ -107,15 +128,14 @@ export async function fetchGiftWraps(
         error = auth.message || "The relay refused the authentication";
       }
     }
-    const wraps = result.events.filter((event) =>
-      event.kind === GIFT_WRAP_KIND &&
-      // Exactly one recipient, as the node requires: a gift wrap with more
-      // p tags would make a conversation with people who cannot read it.
-      event.tags.filter((t) => t[0] === "p").length === 1 &&
-      event.tags.some((t) => t[0] === "p" && t[1] === me) &&
-      verifyEvent(event)
-    );
+    const wraps = result.events.filter((event) => isGiftWrapFor(event, me));
     return error === undefined ? { relay, wraps } : { relay, wraps, error };
+  } catch (error) {
+    return {
+      relay,
+      wraps: [],
+      error: error instanceof Error ? error.message : String(error),
+    };
   } finally {
     session.close();
   }

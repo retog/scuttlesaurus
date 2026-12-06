@@ -8,6 +8,7 @@ import {
   oneTimeSigner,
   openGiftWrap,
   randomPast,
+  reachedAny,
   roomOf,
   sealAndWrap,
   subjectOf,
@@ -107,4 +108,16 @@ Deno.test("times are spread over the last two days, and a note to oneself is its
   }
   const me = oneTimeSigner().pubkey;
   assertEquals(roomOf(createRumor(me, [me], "memo"), me), [me]);
+});
+
+Deno.test("a message counts as sent when a gift wrap reached somebody", () => {
+  const me = "a".repeat(64);
+  const you = "b".repeat(64);
+  const toYou = [{ recipient: you }];
+  const toMe = [{ recipient: me }];
+  assertEquals(reachedAny(toYou, []), true);
+  assertEquals(reachedAny(toYou, [{ recipient: you }]), false);
+  // A note to oneself: its copy is all there is, and it can fail too.
+  assertEquals(reachedAny(toMe, []), true);
+  assertEquals(reachedAny(toMe, [{ recipient: me }]), false);
 });

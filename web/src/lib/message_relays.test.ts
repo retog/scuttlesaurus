@@ -10,6 +10,7 @@ import type { Event, EventTemplate } from "@nostr/tools/core";
 import { withRelay } from "../../../src/relay/test_helpers.ts";
 import {
   fetchGiftWraps,
+  isGiftWrapFor,
   MAX_OTHER_RELAYS,
   otherMessageRelays,
   RECHECK_OVERLAP_SECONDS,
@@ -137,4 +138,33 @@ Deno.test("a session publishes, and authenticates once for several asks", async 
       session.close();
     }
   }, { messages: true });
+});
+
+Deno.test("what another relay sends is a gift wrap only when well formed", async () => {
+  const sender = oneTimeSigner();
+  const me = "e".repeat(64);
+  const [{ wrap }] = await wrapMessage(
+    sender,
+    createRumor(sender.pubkey, [me], "hi"),
+  );
+  // As a relay sends it: verifyEvent marks the object it checked, and a
+  // spread copy would carry that mark.
+  const copy = () => JSON.parse(JSON.stringify(wrap));
+  assert(isGiftWrapFor(copy(), me));
+  assert(!isGiftWrapFor(copy(), "f".repeat(64)));
+  assert(!isGiftWrapFor({ ...copy(), content: "changed" }, me));
+  assert(!isGiftWrapFor({ ...copy(), tags: [...wrap.tags, ["p", me]] }, me));
+  // Malformed: answered false, never thrown.
+  for (
+    const odd of [
+      null,
+      "x",
+      { id: "x", kind: 1059 },
+      { id: "x", kind: 1059, tags: "p" },
+      { id: "x", kind: 1059, tags: [null, ["p", me]] },
+      { ...copy(), sig: 5 },
+    ]
+  ) {
+    assertEquals(isGiftWrapFor(odd, me), false);
+  }
 });

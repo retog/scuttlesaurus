@@ -26,6 +26,8 @@ export const MESSAGE_RELAYS_KIND = 10050;
 export const MAX_DELIVERY_RELAYS = 8;
 /** Gift wraps a member may have sent on at once… */
 export const DELIVERY_BURST = 60;
+/** Relays of a list whose names are looked up, at most. */
+export const MAX_CHECKED_RELAYS = 32;
 /** …and then one every this many seconds. */
 export const DELIVERY_INTERVAL_SECONDS = 10;
 /** Members whose rate is remembered at most (the least recent go first). */
@@ -70,12 +72,19 @@ export async function messageRelaysOf(
     );
   }
   if (!list) return [];
-  const listed = messageRelaysIn(list).slice(0, MAX_DELIVERY_RELAYS);
-  if (config.replication.allowPrivateRelays) return listed;
+  const relays = messageRelaysIn(list);
+  if (config.replication.allowPrivateRelays) {
+    return relays.slice(0, MAX_DELIVERY_RELAYS);
+  }
+  // Filtered before the cap, so that unusable relays at the top of a list
+  // do not keep out a usable one further down; the names looked up are
+  // bounded all the same.
+  const candidates = relays.slice(0, MAX_CHECKED_RELAYS);
   const allowed = await Promise.all(
-    listed.map((url) => resolvesToPublic(url, resolve)),
+    candidates.map((url) => resolvesToPublic(url, resolve)),
   );
-  return listed.filter((_url, i) => allowed[i]);
+  return candidates.filter((_url, i) => allowed[i])
+    .slice(0, MAX_DELIVERY_RELAYS);
 }
 
 /** Options of {@link createDelivery}, for tests. */

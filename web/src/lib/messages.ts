@@ -36,6 +36,7 @@ import {
   MESSAGE_RELAYS_KIND,
   type MessageSigner,
   openGiftWrap,
+  reachedAny,
   roomOf,
   type Rumor,
   subjectOf,
@@ -471,9 +472,10 @@ export async function sendMessage(
         });
       }
     }));
+    // Reached when a gift wrap for somebody else arrived, or, for a note to
+    // oneself, the copy did.
     const others = wraps.filter((w) => w.recipient !== me);
-    const reached = others.length === 0 ||
-      others.some((w) => !failed.some((f) => f.recipient === w.recipient));
+    const reached = reachedAny(others.length > 0 ? others : wraps, failed);
     const sent: ChatMessage = {
       ...pending,
       wrapIds: wraps.map((w) => w.wrap.id),

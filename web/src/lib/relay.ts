@@ -117,6 +117,18 @@ let authentication:
   | undefined;
 /** `OK` answers to `AUTH`, by event id. */
 const authAnswers = new Map<string, (ok: boolean, message: string) => void>();
+/** Counts the changes of identity: work started before one is not resumed. */
+let identityEpoch = 0;
+/** Events being published by {@link publishAuthenticated}, by id. */
+const authenticatedPublishes = new Set<string>();
+
+/** The identity changed while the work was under way. */
+export class IdentityChangedError extends Error {
+  constructor() {
+    super("The signed-in identity changed; nothing more was sent");
+    this.name = "IdentityChangedError";
+  }
+}
 
 function send(message: unknown[]): boolean {
   if (socket?.readyState !== WebSocket.OPEN) return false;
@@ -228,11 +240,11 @@ function handle(data: unknown[]): void {
   }
 }
 
-/** Waits for the relay's challenge on the current socket. */
-function waitForChallenge(timeoutMs: number): Promise<string> {
+/** Waits for the relay's challenge on the socket `on`. */
+function waitForChallenge(on: WebSocket, timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const check = () => {
-      if (challenge && challenge.socket === socket) {
+      if (challenge && challenge.socket === on) {
         clearTimeout(timer);
         resolve(challenge.value);
         return true;
@@ -263,7 +275,9 @@ export function authenticate(sign: AuthSigner): Promise<void> {
   }
   if (authentication?.socket === current) return authentication.done;
   const done = (async () => {
-    const value = await waitForChallenge(10_000);
+    // Bound to this socket: if it is replaced meanwhile (another identity),
+    // the authentication is given up, never sent on the new one.
+    const value = await waitForChallenge(current, 10_000);
     const event = await sign({
       kind: 22242,
       created_at: Math.floor(Date.now() / 1000),
@@ -283,6 +297,7 @@ export function authenticate(sign: AuthSigner): Promise<void> {
           );}
       });
     });
+    if (socket !== current) throw new IdentityChangedError();
     if (!send(["AUTH", event])) throw new Error("Not connected to the node");
     await answer;
     if (authentication?.socket === current) {
@@ -301,13 +316,32 @@ export function authenticate(sign: AuthSigner): Promise<void> {
  * pubkey a connection authenticated as, so once the identity changes a
  * connection that authenticated as somebody else is replaced by a fresh
  * one: the new person must not act with the rights of the previous one.
- * Subscriptions are sent again on the new connection.
+ * Public subscriptions are sent again on the new connection; those that
+ * authenticate, and events published with authentication, belonged to the
+ * previous identity and are ended ({@link IdentityChangedError}).
  */
 export function useIdentity(pubkey: string | null): void {
   const current = socket;
   const auth = authentication;
   if (!current || !auth || auth.socket !== current) return;
   if (auth.pubkey !== undefined && auth.pubkey === pubkey) return;
+  identityEpoch++;
+  const reason = new IdentityChangedError().message;
+  for (const [id, sub] of subscriptions) {
+    if (!sub.auth) continue;
+    subscriptions.delete(id);
+    sub.onClosed?.(reason);
+  }
+  for (const id of authenticatedPublishes) {
+    const pending = pendingOk.get(id);
+    if (!pending) continue;
+    pendingOk.delete(id);
+    clearTimeout(pending.timer);
+    for (const waiter of pending.waiters) {
+      waiter.reject(new IdentityChangedError());
+    }
+  }
+  authenticatedPublishes.clear();
   authentication = undefined;
   challenge = undefined;
   socket = undefined;
@@ -328,13 +362,22 @@ export async function publishAuthenticated(
   sign: AuthSigner,
   timeoutMs = 30_000,
 ): Promise<void> {
+  const epoch = identityEpoch;
+  const changed = () => epoch !== identityEpoch;
+  authenticatedPublishes.add(event.id);
   try {
-    await publish(event, timeoutMs);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (!message.startsWith("auth-required:")) throw error;
-    await authenticate(sign);
-    await publish(event, timeoutMs);
+    try {
+      await publish(event, timeoutMs);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.startsWith("auth-required:")) throw error;
+      if (changed()) throw new IdentityChangedError();
+      await authenticate(sign);
+      if (changed()) throw new IdentityChangedError();
+      await publish(event, timeoutMs);
+    }
+  } finally {
+    if (!changed()) authenticatedPublishes.delete(event.id);
   }
 }
 

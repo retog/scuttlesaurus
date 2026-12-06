@@ -334,3 +334,25 @@ Deno.test("mailbox: a stranger's gift wrap dropped to make room may come again",
     await mailbox.close();
   });
 });
+
+Deno.test("mailbox: ids erased when the file is rewritten are kept after a restart", async () => {
+  await withDir(async (dir) => {
+    const alice = pubkey();
+    const mailbox = await openMailbox(dir);
+    // Enough erased bytes (over 1 MiB, and more than what is left) that the
+    // erasure rewrites the file instead of appending a line.
+    const big = Array.from(
+      { length: 20 },
+      () => wrap(alice, { content: "x".repeat(60_000) }),
+    );
+    for (const gift of big) await mailbox.deposit(gift);
+    const ids = big.map((gift) => gift.id);
+    assertEquals(await mailbox.erase(alice, ids), 20);
+    await mailbox.close();
+    const reopened = await openMailbox(dir);
+    for (const gift of big) {
+      assertEquals(await reopened.deposit(gift), { status: "duplicate" });
+    }
+    await reopened.close();
+  });
+});

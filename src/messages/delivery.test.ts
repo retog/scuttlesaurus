@@ -182,3 +182,22 @@ Deno.test("delivery keeps a rate per sending member", async () => {
   clock.now += DELIVERY_INTERVAL_SECONDS;
   assertEquals((await deliver(wrap, recipient, sender)).ok, true);
 });
+
+Deno.test("private relays at the top of a list do not keep out a public one further down", async () => {
+  const config = testConfig();
+  const inside = Array.from(
+    { length: 8 },
+    (_, i) => `wss://10.0.0.${i + 1}/`,
+  );
+  const stored = fakes([relayList([...inside, "wss://good.example/"])], []);
+  assertEquals(
+    await messageRelaysOf(
+      recipient,
+      stored.events,
+      stored.replicator,
+      config,
+      resolve,
+    ),
+    ["wss://good.example/"],
+  );
+});

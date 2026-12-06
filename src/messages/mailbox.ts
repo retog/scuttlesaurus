@@ -467,15 +467,20 @@ export class FileMailbox implements Mailbox {
         at: this.#now(),
       }) + "\n";
       this.#deadBytes += byteLength(line);
+      // Remembered before writing, so that a rewrite of the file (instead of
+      // the appended line) keeps them too.
+      for (const entry of erased) this.#rememberErased(entry.wrap.id);
       try {
         await this.#persist(line);
       } catch (error) {
         // Not erased on disk: keep them in memory too, as after a restart.
-        for (const entry of erased) this.#insert(entry);
+        for (const entry of erased) {
+          this.#erased.delete(entry.wrap.id);
+          this.#insert(entry);
+        }
         this.#deadBytes = deadBefore;
         throw error;
       }
-      for (const entry of erased) this.#rememberErased(entry.wrap.id);
       return erased.length;
     });
   }
