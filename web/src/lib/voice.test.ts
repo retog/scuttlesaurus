@@ -49,4 +49,11 @@ Deno.test("the player's English notes do not decide the language", () => {
     "(link to c.d) (link to e.f) für die Leute.";
   assertEquals(guessLanguage(spoken), undefined);
   assertEquals(guessLanguage(withoutAnnotations(spoken)), "de");
+  assertEquals(
+    withoutAnnotations("Ein Tag hashtag the_and_is mit Freunden").replace(
+      /\s+/g,
+      " ",
+    ),
+    "Ein Tag mit Freunden",
+  );
 });

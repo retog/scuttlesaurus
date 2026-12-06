@@ -69,9 +69,23 @@ function writtenText(content: string): string {
  * like English. Exported for tests.
  */
 export function withoutAnnotations(text: string): string {
-  return text.replace(
-    /\((?:link(?: to [^)]*)?|image(?:: [^)]*)?|video|quoted note|linked article|code example|no text)\)/g,
-    " ",
+  return text
+    .replace(
+      /\((?:link(?: to [^)]*)?|image(?:: [^)]*)?|video|quoted note|linked article|code example|no text)\)/g,
+      " ",
+    )
+    .replace(/\bhashtag \S+/g, " ");
+}
+
+/**
+ * The words of an article for telling its language: title, standfirst and
+ * body without links, mentions (no names), hashtags, the byline and the
+ * player's own notes.
+ */
+function articleWords(head: string[], body: string): string {
+  const text = markdownSpeechText(body, () => " ");
+  return withoutAnnotations(
+    [...head.map(writtenText), ...text].join("\n"),
   );
 }
 
@@ -121,7 +135,7 @@ export async function articleItem(
     label: article.title,
     paragraphs: [...head, `By ${nameOf(article.pubkey)}.`, ...text],
     path: articlePath(article.naddr),
-  }, withoutAnnotations([...head, ...text].join("\n")));
+  }, articleWords(head, body));
 }
 
 /** How a source pages through a list. */
