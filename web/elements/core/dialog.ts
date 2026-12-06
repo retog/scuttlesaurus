@@ -14,6 +14,7 @@
  *
  * - Without a key kept in this browser: "Already using Nostr?" with a button
  *   that reveals them, then the sign-up form (`signup.ts`): an optional name,
+ *   picture, about and website,
  *   an optional message to the moderators (only when the node's community
  *   takes join requests), a note that the key is kept in this browser with a
  *   link to the page's explanation (`<meta name="ss-key-help">` or the
@@ -57,7 +58,14 @@ import {
 } from "../../src/lib/remote_signer.ts";
 import { h } from "./bind.ts";
 import { nodeCommunity, nodeStatus, pageNode, relayOf } from "./node.ts";
-import { MAX_MESSAGE, MAX_NAME, signUp, takesRequests } from "./signup.ts";
+import {
+  downscalePicture,
+  MAX_ABOUT,
+  MAX_MESSAGE,
+  MAX_NAME,
+  signUp,
+  takesRequests,
+} from "./signup.ts";
 import { ON_SITE } from "./policy.ts";
 import { displayName } from "./fields.ts";
 import { parseProfile, readViewerProfile } from "./viewer.ts";
@@ -481,6 +489,47 @@ function signupSection(
     maxlength: String(MAX_NAME),
     autocomplete: "nickname",
   }) as HTMLInputElement;
+  const aboutInput = h(doc, "textarea", {
+    class: "ss-input",
+    name: "about",
+    maxlength: String(MAX_ABOUT),
+    rows: "2",
+  }) as HTMLTextAreaElement;
+  const websiteInput = h(doc, "input", {
+    type: "url",
+    class: "ss-input",
+    name: "website",
+    inputmode: "url",
+    autocomplete: "url",
+    placeholder: "https://",
+  }) as HTMLInputElement;
+  const pictureInput = h(doc, "input", {
+    type: "file",
+    class: "ss-input",
+    name: "picture",
+    accept: "image/*",
+  }) as HTMLInputElement;
+  const preview = h(doc, "img", {
+    class: "ss-avatar ss-picture-preview",
+    alt: "",
+  });
+  preview.hidden = true;
+  let picture = "";
+  pictureInput.addEventListener("change", async () => {
+    picture = "";
+    preview.hidden = true;
+    const file = pictureInput.files?.[0];
+    if (!file) return;
+    try {
+      picture = await downscalePicture(file);
+      preview.setAttribute("src", picture);
+      preview.hidden = false;
+      say("");
+    } catch (error) {
+      pictureInput.value = "";
+      say(message(error));
+    }
+  });
   const messageInput = h(doc, "textarea", {
     class: "ss-input",
     name: "message",
@@ -521,6 +570,10 @@ function signupSection(
     "form",
     { class: "ss-dialog-section ss-signup" },
     field("Your name (optional)", nameInput),
+    field("Your picture (optional)", pictureInput),
+    preview,
+    field("About you (optional)", aboutInput),
+    field("Your website (optional)", websiteInput),
     messageField,
     note,
     submit,
@@ -535,6 +588,9 @@ function signupSection(
       await signUp(node, {
         name: nameInput.value,
         message: messageInput.value,
+        about: aboutInput.value,
+        website: websiteInput.value,
+        picture,
       }, retryKey);
       done();
     } catch (error) {

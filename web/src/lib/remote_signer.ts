@@ -697,3 +697,29 @@ export function disconnectRemote(): void {
     current.channel?.close();
   })();
 }
+
+/**
+ * NIP-44 encrypt `plaintext` for `peer` with the user's key in the signer app
+ * (NIP-46 `nip44_encrypt`). Throws a {@link RemoteSignerError}.
+ */
+export async function nip44EncryptRemote(
+  peer: string,
+  plaintext: string,
+): Promise<string> {
+  const current = active;
+  if (!current) {
+    throw new RemoteSignerError(
+      "The connection to your signer app is not set up. Sign in again.",
+      "unreachable",
+    );
+  }
+  try {
+    return await ensureChannel(current).request(
+      "nip44_encrypt",
+      [peer, plaintext],
+      REQUEST_TIMEOUT_MS,
+    );
+  } catch (error) {
+    throw explain(error, current.data.relays, "sign");
+  }
+}

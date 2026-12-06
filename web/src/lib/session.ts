@@ -33,12 +33,14 @@ import {
   getPublicKey,
 } from "@nostr/tools/pure";
 import * as nip19 from "@nostr/tools/nip19";
+import * as nip44 from "@nostr/tools/nip44";
 import { bytesToHex, hexToBytes } from "@nostr/tools/utils";
 import { parsePubkey } from "./nostr.ts";
 import { publish as publishToRelay, UnconfirmedError } from "./relay.ts";
 import { UnconfirmedEvents } from "./unconfirmed.ts";
 import {
   disconnectRemote,
+  nip44EncryptRemote,
   type RemoteConnectionData,
   restoreRemote,
   signRemote,
@@ -60,6 +62,9 @@ export interface Session {
 export interface Nip07 {
   getPublicKey(): Promise<string>;
   signEvent(event: EventTemplate): Promise<Event>;
+  nip44?: {
+    encrypt(peer: string, plaintext: string): Promise<string>;
+  };
 }
 
 declare global {
@@ -79,6 +84,17 @@ const REMOTE_KEY = `${sessionPolicy.prefix}remote`;
  * have it yet, such as for a person who has asked to join a community.
  */
 const PROFILE_KEY = `${sessionPolicy.prefix}localProfile`;
+/**
+ * Whether the local key was created by the simple sign-up, which sends the
+ * join request itself: `"1"`, kept with the key.
+ */
+const SIGNED_UP_KEY = `${sessionPolicy.prefix}signedUp`;
+/**
+ * The profile picture of the local key while it waits for admission: a small
+ * `data:image/...` URL (`{ pubkey, dataUrl }`), moved to the node once the
+ * person is a member (the relay and Blossom take nothing of theirs before).
+ */
+const PICTURE_KEY = `${sessionPolicy.prefix}localPicture`;
 
 function read(key: string): string | null {
   try {
@@ -221,7 +237,11 @@ export function loginWithSecretKey(nsecOrHex: string): Session {
 function useSecretKey(secret: Uint8Array, profile?: Event): Session {
   const next: Session = { pubkey: getPublicKey(secret), mode: "local" };
   forgetRemote();
-  if (storedKeyPubkey() !== next.pubkey) write(PROFILE_KEY, null);
+  if (storedKeyPubkey() !== next.pubkey) {
+    write(PROFILE_KEY, null);
+    write(SIGNED_UP_KEY, null);
+    write(PICTURE_KEY, null);
+  }
   write(SECRET_KEY, bytesToHex(secret));
   if (profile) write(PROFILE_KEY, JSON.stringify(profile));
   setSession(next);
@@ -262,6 +282,8 @@ export function resumeStoredKey(): Session {
 export function forgetStoredKey(): void {
   write(SECRET_KEY, null);
   write(PROFILE_KEY, null);
+  write(SIGNED_UP_KEY, null);
+  write(PICTURE_KEY, null);
   if (session.value?.mode === "local") setSession(null);
 }
 
@@ -272,6 +294,48 @@ export function forgetStoredKey(): void {
 export function keepLocalProfile(event: Event): void {
   if (event.kind !== 0 || event.pubkey !== storedKeyPubkey()) return;
   write(PROFILE_KEY, JSON.stringify(event));
+}
+
+/** Mark the local key as created by the simple sign-up (see SIGNED_UP_KEY). */
+export function markSignedUp(): void {
+  if (storedKeyPubkey()) write(SIGNED_UP_KEY, "1");
+}
+
+/**
+ * Whether the current identity is the local key created by the simple
+ * sign-up, whose join request was sent with it.
+ */
+export function isSignedUpIdentity(): boolean {
+  const current = session.value;
+  return current?.mode === "local" && read(SIGNED_UP_KEY) === "1" &&
+    storedKeyPubkey() === current.pubkey;
+}
+
+/** Keep a picture (a `data:image/` URL) for the local key until admission. */
+export function keepLocalPicture(dataUrl: string): void {
+  const pubkey = storedKeyPubkey();
+  if (!pubkey || !/^data:image\/(jpeg|webp|png);base64,/.test(dataUrl)) {
+    return;
+  }
+  write(PICTURE_KEY, JSON.stringify({ pubkey, dataUrl }));
+}
+
+/** The picture kept by {@link keepLocalPicture}, if it is the local key's. */
+export function localPicture(): string | undefined {
+  try {
+    const kept = JSON.parse(read(PICTURE_KEY) ?? "null") as
+      | { pubkey?: string; dataUrl?: string }
+      | null;
+    if (!kept || kept.pubkey !== storedKeyPubkey()) return undefined;
+    return typeof kept.dataUrl === "string" ? kept.dataUrl : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Drop the kept picture (it has been moved to the node). */
+export function dropLocalPicture(): void {
+  write(PICTURE_KEY, null);
 }
 
 /** The profile kept by {@link keepLocalProfile}, if it is the local key's. */
@@ -377,6 +441,36 @@ export async function signEvent(template: EventTemplate): Promise<Event> {
   const secret = sessionPolicy.allowLocal ? read(SECRET_KEY) : null;
   if (!secret) throw new Error("The stored secret key is missing");
   return finalizeEvent(template, hexToBytes(secret));
+}
+
+/**
+ * NIP-44 encrypt `plaintext` for `peer` with the current identity's key: the
+ * local key, the extension's `nip44`, or the signer app.
+ */
+export async function nip44Encrypt(
+  peer: string,
+  plaintext: string,
+): Promise<string> {
+  const current = session.value;
+  if (!current || current.mode === "readonly") {
+    throw new Error("Sign in with a key to do this");
+  }
+  if (current.mode === "extension") {
+    const nip44 = globalThis.window?.nostr?.nip44;
+    if (!nip44) {
+      throw new Error("Your Nostr extension cannot encrypt messages (NIP-44)");
+    }
+    return await nip44.encrypt(peer, plaintext);
+  }
+  if (current.mode === "remote") {
+    return await nip44EncryptRemote(peer, plaintext);
+  }
+  const secret = sessionPolicy.allowLocal ? read(SECRET_KEY) : null;
+  if (!secret) throw new Error("The stored secret key is missing");
+  return nip44.encrypt(
+    plaintext,
+    nip44.getConversationKey(hexToBytes(secret), peer),
+  );
 }
 
 const unconfirmed = new UnconfirmedEvents();
