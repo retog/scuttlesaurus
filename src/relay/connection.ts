@@ -13,6 +13,7 @@ import { bytesToHex } from "@nostr/tools/utils";
 import type { Filter } from "@nostr/tools/filter";
 import type {
   AddResult,
+  Config,
   NostrEvent,
   Submission,
   SubmissionSource,
@@ -341,13 +342,14 @@ export class ClientConnection {
     if ("error" in parsed) {
       return this.#send(["OK", id, false, withMachinePrefix(parsed.error)]);
     }
-    let host: string | undefined;
-    try {
-      host = this.#source.origin
-        ? new URL(this.#source.origin).hostname
-        : undefined;
-    } catch {
-      host = undefined;
+    const host = authHost(this.#options.config, this.#source.origin);
+    if (host === undefined) {
+      return this.#send([
+        "OK",
+        id,
+        false,
+        "restricted: this relay does not know its own address (PUBLIC_URL is not set), so it cannot check the relay tag",
+      ]);
     }
     const problem = authProblem(
       parsed.event,
@@ -710,4 +712,28 @@ function mergeNewest(a: NostrEvent[], b: NostrEvent[]): NostrEvent[] {
   return [...a, ...b].sort((x, y) =>
     y.created_at - x.created_at || (x.id < y.id ? -1 : 1)
   );
+}
+
+/** Host names of the loopback interface, accepted without a public URL. */
+const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
+
+/**
+ * The host name an authentication's `relay` tag must name (NIP-42): that of
+ * the configured public URL. Without one, the host the client connected to is
+ * trusted only on the loopback interface (development): elsewhere it comes
+ * from the client's `Host` header, so a relay that passes a challenge on to
+ * its own users could name itself and have their answers accepted here.
+ * `undefined` when no host can be trusted; authentication is then refused.
+ */
+export function authHost(
+  config: Config,
+  origin: string | undefined,
+): string | undefined {
+  try {
+    if (config.publicUrl) return new URL(config.publicUrl).hostname;
+    const host = origin ? new URL(origin).hostname : undefined;
+    return host && LOOPBACK.test(host) ? host : undefined;
+  } catch {
+    return undefined;
+  }
 }

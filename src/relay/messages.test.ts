@@ -7,6 +7,7 @@ import {
 import { minePow } from "@nostr/tools/nip13";
 import type { NostrEvent } from "../types.ts";
 import { relayInformation } from "./nip11.ts";
+import { authHost } from "./connection.ts";
 import { testConfig } from "../testing/mod.ts";
 import { MESSAGE_BURST } from "./protocol.ts";
 import {
@@ -268,4 +269,18 @@ Deno.test("NIP-11 lists private messages and authentication while they are on", 
     testConfig({ messages: { enabled: false, powBits: 0 } }),
   ).json();
   assertEquals(off.supported_nips.includes(17), false);
+});
+
+Deno.test("AUTH: the relay tag is checked against the public URL, else only on loopback", () => {
+  const plain = testConfig();
+  const pub = testConfig({ publicUrl: "https://node.example" });
+  // The public URL wins over whatever host the client connected with.
+  assertEquals(authHost(pub, "https://evil.example"), "node.example");
+  // Without one, a client-chosen host is not trusted…
+  assertEquals(authHost(plain, "https://evil.example"), undefined);
+  assertEquals(authHost(plain, undefined), undefined);
+  // …except on the loopback interface (development).
+  assertEquals(authHost(plain, "http://localhost:8080"), "localhost");
+  assertEquals(authHost(plain, "http://127.0.0.1:8080"), "127.0.0.1");
+  assertEquals(authHost(plain, "http://[::1]:8080"), "[::1]");
 });

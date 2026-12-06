@@ -213,14 +213,14 @@ export function nostrConnectProblem(event: NostrEvent): string | undefined {
 /**
  * Why `event` does not authenticate this connection (NIP-42), or `undefined`
  * when it does: kind 22242, a `challenge` tag equal to `challenge`, a
- * `created_at` within {@link AUTH_WINDOW_SECONDS} of `nowSeconds`, and, when
- * `host` is known, a `relay` tag whose URL has that host name. The signature
+ * `created_at` within {@link AUTH_WINDOW_SECONDS} of `nowSeconds`, and a
+ * `relay` tag whose URL has the host name `host`. The signature
  * is checked elsewhere ({@link parseSignedEvent}).
  */
 export function authProblem(
   event: NostrEvent,
   challenge: string | undefined,
-  host: string | undefined,
+  host: string,
   nowSeconds: number,
 ): string | undefined {
   if (event.kind !== AUTH_KIND) return "not an authentication event";
@@ -231,16 +231,14 @@ export function authProblem(
   if (Math.abs(event.created_at - nowSeconds) > AUTH_WINDOW_SECONDS) {
     return "created_at is too far from the relay's clock";
   }
-  if (host !== undefined) {
-    let relayHost: string | undefined;
-    try {
-      relayHost = new URL(tag("relay") ?? "").hostname;
-    } catch {
-      relayHost = undefined;
-    }
-    if (relayHost?.toLowerCase() !== host.toLowerCase()) {
-      return "the relay tag does not name this relay";
-    }
+  let relayHost: string | undefined;
+  try {
+    relayHost = new URL(tag("relay") ?? "").hostname;
+  } catch {
+    relayHost = undefined;
+  }
+  if (relayHost?.toLowerCase() !== host.toLowerCase()) {
+    return "the relay tag does not name this relay";
   }
   return undefined;
 }
