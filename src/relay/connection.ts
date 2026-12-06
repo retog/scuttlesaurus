@@ -404,6 +404,9 @@ export class ClientConnection {
       if (!member) {
         const bits = config.messages.powBits;
         if (!meetsPow(wrap, bits)) {
+          // A member may authenticate instead (members need no proof of
+          // work), so the challenge goes with the refusal.
+          this.#challengeClient();
           return this.#send([
             "OK",
             id,
@@ -412,6 +415,7 @@ export class ClientConnection {
           ]);
         }
         if (!this.#limits.takeMessageToken()) {
+          this.#challengeClient();
           return this.#send([
             "OK",
             id,

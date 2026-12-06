@@ -149,9 +149,17 @@ export function formFields(form: Element): FormField[] {
       const input = control as HTMLInputElement;
       const type = (input.getAttribute("type") ?? "text").toLowerCase();
       if (
-        ["submit", "button", "reset", "image", "file", "password"].includes(
-          type,
-        )
+        [
+          "submit",
+          "button",
+          "reset",
+          "image",
+          "file",
+          "password",
+          // Hidden inputs are the site's (such as CSRF tokens), not what the
+          // visitor wrote.
+          "hidden",
+        ].includes(type)
       ) continue;
       // `checked ??`: DOMs without the live property (tests) read the markup.
       const checked = input.checked ?? input.hasAttribute("checked");
@@ -323,7 +331,13 @@ export class SsMessage extends SsElement {
   async #signer(): Promise<{ signer: MessageSigner; anonymous: boolean }> {
     const viewer = getViewer();
     const anonymousAllowed = this.hasAttribute("anonymous");
-    if (viewer.canSign && viewer.pubkey && canEncrypt()) {
+    if (viewer.canSign && viewer.pubkey) {
+      // A signed-in viewer is never sent as a one-time key behind their back.
+      if (!canEncrypt()) {
+        throw new Error(
+          "Your signer cannot encrypt messages (NIP-44). Use another signer.",
+        );
+      }
       return { signer: viewerSigner(viewer.pubkey), anonymous: false };
     }
     if (anonymousAllowed) {
@@ -357,7 +371,12 @@ export class SsMessage extends SsElement {
     try {
       const { signer, anonymous } = await this.#signer();
       this.#show("sending");
-      const page = globalThis.location?.href?.split("#")[0];
+      // The page, without query or fragment, which may carry what is not
+      // meant for the recipient.
+      const location = globalThis.location;
+      const page = location?.origin && location.origin !== "null"
+        ? location.origin + location.pathname
+        : undefined;
       const subject = this.getAttribute("subject") ?? undefined;
       const rumor = createRumor(signer.pubkey, this.#recipients, content, {
         subject,

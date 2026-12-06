@@ -300,7 +300,9 @@ export function canEncrypt(): boolean {
   const current = session.value;
   if (!current || current.mode === "readonly") return false;
   if (current.mode === "extension") {
-    return typeof globalThis.window?.nostr?.nip44?.encrypt === "function";
+    const nip44 = globalThis.window?.nostr?.nip44;
+    return typeof nip44?.encrypt === "function" &&
+      typeof nip44?.decrypt === "function";
   }
   return true;
 }

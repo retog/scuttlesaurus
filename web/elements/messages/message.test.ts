@@ -37,6 +37,7 @@ Deno.test("the named fields of a form become labelled lines", () => {
     <label for="n">Your name *</label><input id="n" name="name" value="Ada">
     <label>E-mail: <input name="email" type="email" value="ada@example.org"></label>
     <input name="secret" type="password" value="x">
+    <input name="csrf" type="hidden" value="t0ken">
     <input name="empty" value="  ">
     <input type="checkbox" name="news" value="yes" aria-label="Newsletter" checked>
     <input type="checkbox" name="spam" value="yes">
