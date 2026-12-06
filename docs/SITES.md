@@ -293,8 +293,12 @@ Without `to`, the message goes to the node's owner; `to="npub1… npub1…"` nam
 other people, such as the members who answer. With `anonymous`, visitors who are
 not signed in can send too, with a key made for this message alone, so you
 cannot answer them: ask for an e-mail address in the form if you want to. You
-read the messages under Messages in the web client. If strangers flood you, set
-a proof of work for messages in the node's settings.
+read the messages with a Nostr app that supports private messages (NIP-17): add
+the node's relay to your relays for private messages (kind 10050), and the app
+reads them there once it has authenticated as you. Visitors' browsers do a proof
+of work for every message (16 bits by default, about a second); you can change
+it in the node's settings, and strangers can fill only a share of your mailbox,
+never push out your members' messages.
 
 ## Part 2: Specification
 
@@ -1319,8 +1323,8 @@ page are found through the tag index:
 more people; [MESSAGES.md](MESSAGES.md#6-the-element-ss-message) specifies its
 attributes, parts, states and what it sends. It needs a node whose status has
 `messages.enabled`; otherwise it is `inactive` and `hidden`. It sends only to
-the node's relay, so on-site and off-site alike the node decides what it keeps
-(the mailboxes of its members) and what it sends on.
+the node's relay, so on-site and off-site alike the node decides what it keeps:
+the mailboxes of its members ([MESSAGES.md](MESSAGES.md#2-the-mailbox)).
 
 The form stays the author's: the element reads its named fields when it is
 submitted and never renders into it. It is the one element that reads form
