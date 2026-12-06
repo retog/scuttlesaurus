@@ -1,11 +1,15 @@
 /**
  * One client WebSocket. Reads frames and answers `EVENT` (NIP-01 publishing,
  * with the policy of graph authors and members and the admission of comments
- * of `docs/SITES.md`, 2.11), `REQ` and `CLOSE` (NIP-01 subscriptions) and
- * `COUNT` (NIP-45). Live events reach it through {@link ClientConnection.deliver}.
+ * of `docs/SITES.md`, 2.11), `REQ` and `CLOSE` (NIP-01 subscriptions),
+ * `COUNT` (NIP-45) and `AUTH` (NIP-42). Gift wraps (NIP-59) go to the
+ * mailbox and are read by their recipients only, once authenticated
+ * (`docs/MESSAGES.md`). Live events reach it through
+ * {@link ClientConnection.deliver} and {@link ClientConnection.deliverPrivate}.
  * @module
  */
 import { matchFilters } from "@nostr/tools/filter";
+import { bytesToHex } from "@nostr/tools/utils";
 import type { Filter } from "@nostr/tools/filter";
 import type {
   AddResult,
@@ -16,7 +20,10 @@ import type {
 import type { RelayServerOptions } from "./mod.ts";
 import { ClientLimits, MAX_WATCHED_PER_CLIENT } from "./client_limits.ts";
 import type { ReplayBuffer } from "./replay_buffer.ts";
+import { GIFT_WRAP_KIND, recipientOf } from "../messages/mod.ts";
+import { meetsPow } from "../discussions/comment.ts";
 import {
+  authProblem,
   clampLimit,
   errorMessage,
   eventIdOf,
@@ -33,7 +40,13 @@ import {
 
 /** A REQ subscription on one connection. */
 interface Subscription {
+  /** The filters for the event store: without the gift wrap kind. */
   readonly filters: Filter[];
+  /**
+   * The filters for the mailbox: those that asked for kind 1059, narrowed to
+   * it. Their `#p` are pubkeys this connection authenticated as.
+   */
+  readonly privateFilters: Filter[];
   /**
    * Live events that arrived while the stored query was running. Undefined
    * once the stored events have been sent and the subscription is live.
@@ -59,6 +72,10 @@ export class ClientConnection {
   readonly #limits: ClientLimits;
   /** Where the client is and which origin it reached the node at. */
   readonly #source: SubmissionSource;
+  /** The NIP-42 challenge, once one was sent. */
+  #challenge: string | undefined;
+  /** The pubkeys this connection authenticated as (NIP-42). */
+  readonly #authenticated = new Set<string>();
   #closed = false;
 
   /**
@@ -102,11 +119,29 @@ export class ClientConnection {
     if (this.#closed) return;
     for (const [id, subscription] of this.#subscriptions) {
       if (!matchFilters(subscription.filters, event)) continue;
-      if (subscription.buffer) {
-        subscription.buffer.push(event);
-      } else {
-        this.#send(["EVENT", id, event]);
-      }
+      this.#push(id, subscription, event);
+    }
+  }
+
+  /**
+   * Offers a gift wrap the mailbox just took to the subscriptions that asked
+   * for it: only those whose mailbox filters match, which name pubkeys this
+   * connection authenticated as.
+   */
+  deliverPrivate(wrap: NostrEvent): void {
+    if (this.#closed) return;
+    for (const [id, subscription] of this.#subscriptions) {
+      if (subscription.privateFilters.length === 0) continue;
+      if (!matchFilters(subscription.privateFilters, wrap)) continue;
+      this.#push(id, subscription, wrap);
+    }
+  }
+
+  #push(id: string, subscription: Subscription, event: NostrEvent): void {
+    if (subscription.buffer) {
+      subscription.buffer.push(event);
+    } else {
+      this.#send(["EVENT", id, event]);
     }
   }
 
@@ -160,6 +195,9 @@ export class ClientConnection {
       case "CLOSE":
         this.#unsubscribe(frame.parts);
         return;
+      case "AUTH":
+        this.#authenticate(args[0]);
+        return;
       default:
         this.#notice(`unknown message type ${JSON.stringify(type)}`);
     }
@@ -179,6 +217,9 @@ export class ClientConnection {
     }
     const { event } = parsed;
     const { config, events, graph, community, discussions } = this.#options;
+    if (event.kind === GIFT_WRAP_KIND && config.messages.enabled) {
+      return await this.#publishGiftWrap(event);
+    }
     const inGraph = (pubkey: string) =>
       graph.distance(pubkey) !== undefined || community.isMember(pubkey);
     // NIP-46: a signer's key and a client's throwaway key are outside the
@@ -278,6 +319,193 @@ export class ClientConnection {
     }
   }
 
+  /**
+   * Sends the NIP-42 challenge of this connection, once; the same challenge
+   * stands for the rest of the connection.
+   */
+  #challengeClient(): void {
+    if (this.#challenge !== undefined) return;
+    this.#challenge = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    this.#send(["AUTH", this.#challenge]);
+  }
+
+  /** `AUTH` from a client (NIP-42): answered with `OK`. */
+  #authenticate(candidate: unknown): void {
+    const id = eventIdOf(candidate);
+    if (id === undefined) {
+      return this.#notice(
+        "AUTH needs an event object with a 64-character lowercase hex id",
+      );
+    }
+    const parsed = parseSignedEvent(candidate);
+    if ("error" in parsed) {
+      return this.#send(["OK", id, false, withMachinePrefix(parsed.error)]);
+    }
+    let host: string | undefined;
+    try {
+      host = this.#source.origin
+        ? new URL(this.#source.origin).hostname
+        : undefined;
+    } catch {
+      host = undefined;
+    }
+    const problem = authProblem(
+      parsed.event,
+      this.#challenge,
+      host,
+      Date.now() / 1000,
+    );
+    if (problem !== undefined) {
+      return this.#send(["OK", id, false, `invalid: ${problem}`]);
+    }
+    this.#authenticated.add(parsed.event.pubkey);
+    this.#send(["OK", id, true, ""]);
+  }
+
+  /** Whether this connection authenticated as a member of the community. */
+  #authenticatedMember(): boolean {
+    return [...this.#authenticated].some((pubkey) =>
+      this.#options.community.isMember(pubkey)
+    );
+  }
+
+  /**
+   * `EVENT` of a gift wrap (NIP-59; `docs/MESSAGES.md`, "Receiving" and
+   * "Sending to other relays"). For a recipient with a mailbox here (the
+   * owner and the members) it is kept, from anybody, within the limits for
+   * connections that are not authenticated as a member. For anybody else it
+   * is sent on to the recipient's relays, when the connection authenticated
+   * as a member.
+   */
+  async #publishGiftWrap(wrap: NostrEvent): Promise<void> {
+    const { config, community, mailbox, deliver } = this.#options;
+    const { id } = wrap;
+    if (config.owner === undefined || !mailbox) {
+      return this.#send([
+        "OK",
+        id,
+        false,
+        "blocked: this relay has no owner yet",
+      ]);
+    }
+    const recipient = recipientOf(wrap);
+    if (!recipient) {
+      return this.#send([
+        "OK",
+        id,
+        false,
+        "invalid: a gift wrap needs exactly one p tag with the recipient's pubkey",
+      ]);
+    }
+    const member = this.#authenticatedMember();
+    if (community.isMember(recipient)) {
+      if (!member) {
+        const bits = config.messages.powBits;
+        if (!meetsPow(wrap, bits)) {
+          return this.#send([
+            "OK",
+            id,
+            false,
+            `pow: this node needs a proof of work of ${bits} bits on gift wraps (NIP-13)`,
+          ]);
+        }
+        if (!this.#limits.takeMessageToken()) {
+          return this.#send([
+            "OK",
+            id,
+            false,
+            "rate-limited: too many private messages from your address, slow down",
+          ]);
+        }
+      }
+      try {
+        const result = await mailbox.deposit(wrap);
+        switch (result.status) {
+          case "stored":
+            return this.#send(["OK", id, true, ""]);
+          case "duplicate":
+            return this.#send([
+              "OK",
+              id,
+              true,
+              "duplicate: already have this event",
+            ]);
+          case "refused":
+            return this.#send(["OK", id, false, result.reason]);
+        }
+      } catch (error) {
+        return this.#send(["OK", id, false, `error: ${errorMessage(error)}`]);
+      }
+    }
+    if (!member) {
+      this.#challengeClient();
+      return this.#send([
+        "OK",
+        id,
+        false,
+        "auth-required: this node keeps private messages for its members only; authenticate as a member to send them elsewhere",
+      ]);
+    }
+    if (!deliver) {
+      return this.#send([
+        "OK",
+        id,
+        false,
+        "blocked: this node does not send private messages to other relays",
+      ]);
+    }
+    try {
+      const outcome = await deliver(wrap, recipient);
+      this.#send([
+        "OK",
+        id,
+        outcome.ok,
+        outcome.ok ? "" : withMachinePrefix(outcome.message),
+      ]);
+    } catch (error) {
+      this.#send(["OK", id, false, `error: ${errorMessage(error)}`]);
+    }
+  }
+
+  /**
+   * Splits filters into those for the event store and those for the mailbox
+   * (the ones that ask for kind 1059, narrowed to it). The reason, with its
+   * machine prefix, when the mailbox filters ask for anything but the
+   * mailboxes of pubkeys this connection authenticated as.
+   */
+  #split(
+    filters: Filter[],
+  ): { filters: Filter[]; privateFilters: Filter[] } | { refusal: string } {
+    const { config, mailbox } = this.#options;
+    const open: Filter[] = [];
+    const privateFilters: Filter[] = [];
+    for (const filter of filters) {
+      const kinds = filter.kinds;
+      if (!Array.isArray(kinds) || !kinds.includes(GIFT_WRAP_KIND)) {
+        open.push(filter);
+        continue;
+      }
+      const others = kinds.filter((kind) => kind !== GIFT_WRAP_KIND);
+      if (others.length > 0) open.push({ ...filter, kinds: others });
+      if (!config.messages.enabled || !mailbox) continue;
+      const recipients = filter["#p"];
+      if (
+        !Array.isArray(recipients) || recipients.length === 0 ||
+        !recipients.every((p) =>
+          typeof p === "string" && this.#authenticated.has(p)
+        )
+      ) {
+        this.#challengeClient();
+        return {
+          refusal:
+            "auth-required: gift wraps are served to their recipient only; authenticate and ask with #p",
+        };
+      }
+      privateFilters.push({ ...filter, kinds: [GIFT_WRAP_KIND] });
+    }
+    return { filters: open, privateFilters };
+  }
+
   /** The `OK` for an event the store has settled, and what follows it. */
   #answer(event: NostrEvent, result: AddResult): void {
     const { id } = event;
@@ -346,10 +574,14 @@ export class ClientConnection {
       ]);
     }
     const maxLimit = this.#options.config.maxLimit;
-    const filters = parsed.filters.map((filter) =>
-      clampLimit(filter, maxLimit)
+    const split = this.#split(
+      parsed.filters.map((filter) => clampLimit(filter, maxLimit)),
     );
-    void this.#runSubscription(id, filters);
+    if ("refusal" in split) {
+      this.#subscriptions.delete(id);
+      return this.#send(["CLOSED", id, split.refusal]);
+    }
+    void this.#runSubscription(id, split.filters, split.privateFilters);
   }
 
   /**
@@ -357,14 +589,26 @@ export class ClientConnection {
    * fall between the two. Events that arrive meanwhile are buffered, and those
    * the stored query already returned are not sent twice.
    */
-  async #runSubscription(id: string, filters: Filter[]): Promise<void> {
-    const subscription: Subscription = { filters, buffer: [] };
+  async #runSubscription(
+    id: string,
+    filters: Filter[],
+    privateFilters: Filter[] = [],
+  ): Promise<void> {
+    const subscription: Subscription = { filters, privateFilters, buffer: [] };
     this.#subscriptions.set(id, subscription);
     if (this.#options.config.nostrConnect) this.#watchRecipients(filters);
 
     let stored: NostrEvent[];
     try {
-      stored = await this.#options.events.query(filters);
+      stored = filters.length > 0
+        ? await this.#options.events.query(filters)
+        : [];
+      if (privateFilters.length > 0 && this.#options.mailbox) {
+        stored = mergeNewest(
+          stored,
+          this.#options.mailbox.query(privateFilters),
+        );
+      }
     } catch (error) {
       if (this.#subscriptions.get(id) === subscription) {
         this.#subscriptions.delete(id);
@@ -430,8 +674,17 @@ export class ClientConnection {
     if ("error" in parsed) {
       return this.#send(["CLOSED", id, `invalid: ${parsed.error}`]);
     }
+    const split = this.#split(parsed.filters);
+    if ("refusal" in split) {
+      return this.#send(["CLOSED", id, split.refusal]);
+    }
     try {
-      const count = await this.#options.events.count(parsed.filters);
+      let count = split.filters.length > 0
+        ? await this.#options.events.count(split.filters)
+        : 0;
+      if (split.privateFilters.length > 0 && this.#options.mailbox) {
+        count += this.#options.mailbox.count(split.privateFilters);
+      }
       this.#send(["COUNT", id, { count }]);
     } catch (error) {
       this.#send(["CLOSED", id, `error: ${errorMessage(error)}`]);
@@ -448,4 +701,13 @@ export class ClientConnection {
     }
     this.#subscriptions.delete(id);
   }
+}
+
+/** Two lists of events, each newest first, as one list newest first. */
+function mergeNewest(a: NostrEvent[], b: NostrEvent[]): NostrEvent[] {
+  if (b.length === 0) return a;
+  if (a.length === 0) return b;
+  return [...a, ...b].sort((x, y) =>
+    y.created_at - x.created_at || (x.id < y.id ? -1 : 1)
+  );
 }
