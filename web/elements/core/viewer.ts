@@ -22,6 +22,7 @@ import { effect } from "@preact/signals";
 import type { Event, EventTemplate } from "@nostr/tools/core";
 import { verifyEvent } from "@nostr/tools/pure";
 import {
+  localProfile,
   session,
   type SessionMode,
   signEvent as sessionSign,
@@ -276,5 +277,17 @@ export function readViewerProfile(
     hit = (reader ?? readFromNodeRelay)(pubkey).catch(() => undefined);
     profiles.set(pubkey, hit);
   }
-  return hit;
+  return hit.then((read) => read ?? keptProfile(pubkey));
+}
+
+/**
+ * The profile kept with the browser key (`localProfile`) for `pubkey`: a
+ * person who signed up and is not admitted yet has it only in this browser,
+ * since the node's relay does not take their events.
+ */
+function keptProfile(pubkey: string): ProfileFields | undefined {
+  const kept = localProfile();
+  return kept && kept.pubkey === pubkey && verifyEvent(kept)
+    ? parseProfile(kept.content)
+    : undefined;
 }

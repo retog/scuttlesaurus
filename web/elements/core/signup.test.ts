@@ -22,6 +22,7 @@ import {
 import "../main.ts";
 import { openSignIn } from "./dialog.ts";
 import { requestProfile } from "../moderation/moderation.ts";
+import { readViewerProfile, setProfileReader } from "./viewer.ts";
 
 const NODE = "https://n.example";
 const OWNER = "a".repeat(64);
@@ -106,6 +107,31 @@ function buttonIn(root: Element, text: string): HTMLElement {
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 20));
+
+Deno.test({
+  name:
+    "viewer profile: falls back to the profile kept with the browser key until the relays have one",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    sessionPolicy.allowLocal = true;
+    let onRelays: { name: string } | undefined;
+    setProfileReader(() => Promise.resolve(onRelays));
+    try {
+      const { pubkey } = createIdentity({ profile: { name: "Beta" } });
+      assertEquals((await readViewerProfile(pubkey))?.name, "Beta");
+      onRelays = { name: "Beta on relays" };
+      setProfileReader(() => Promise.resolve(onRelays));
+      assertEquals((await readViewerProfile(pubkey))?.name, "Beta on relays");
+      assertEquals(await readViewerProfile("b".repeat(64)), onRelays);
+    } finally {
+      setProfileReader(undefined);
+      logout();
+      forgetStoredKey();
+      sessionPolicy.allowLocal = false;
+    }
+  },
+});
 
 Deno.test({
   name: "dialog off-site: the ways of Nostr only, no sign-up, no key",
