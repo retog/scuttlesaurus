@@ -10,6 +10,7 @@ import { openEventStore, openTripleStore } from "./store/mod.ts";
 import { createSocialGraph } from "./social/mod.ts";
 import { createCommunityRoles } from "./community/mod.ts";
 import { openDiscussions } from "./discussions/mod.ts";
+import { createDelivery, openMailbox } from "./messages/mod.ts";
 import { createReplicator } from "./replication/mod.ts";
 import { createRelayServer } from "./relay/mod.ts";
 import { createBlossomServer } from "./blossom/mod.ts";
@@ -20,6 +21,7 @@ import type {
   ConfigManager,
   Discussions,
   EventStore,
+  Mailbox,
   Node,
   NostrEvent,
   Replicator,
@@ -62,6 +64,7 @@ export async function startNode(
   let graph: SocialGraph | undefined;
   let community: CommunityRoles | undefined;
   let discussions: Discussions | undefined;
+  let mailbox: Mailbox | undefined;
   let replicator: Replicator | undefined;
   let relay: Node["relay"] | undefined;
   let server: Deno.HttpServer | undefined;
@@ -73,6 +76,7 @@ export async function startNode(
     await community.recompute();
 
     discussions = await openDiscussions({ events, graph, community, config });
+    mailbox = await openMailbox(config.dataDir);
 
     replicator = createReplicator(events, graph, config, undefined, {
       community,
@@ -86,6 +90,8 @@ export async function startNode(
       community,
       discussions,
       onAccepted: (event) => forward(replicating, config, event),
+      mailbox,
+      deliver: createDelivery(events, replicating, config),
     });
     const blossom = createBlossomServer({ triples, graph, config, community });
     const node: Node = {
@@ -94,6 +100,7 @@ export async function startNode(
       graph,
       community,
       discussions,
+      mailbox,
       replicator,
       relay,
       blossom,
@@ -113,6 +120,7 @@ export async function startNode(
       relay,
       community,
       discussions,
+      mailbox,
       graph,
       events,
     };
@@ -136,6 +144,7 @@ export async function startNode(
       relay,
       community,
       discussions,
+      mailbox,
       graph,
       events,
     });
@@ -151,6 +160,7 @@ interface Parts {
   relay?: Node["relay"];
   community?: CommunityRoles;
   discussions?: Discussions;
+  mailbox?: Mailbox;
   graph?: SocialGraph;
   events?: EventStore;
 }
@@ -168,6 +178,7 @@ async function shutdown(parts: Parts): Promise<void> {
     ["relay", () => parts.relay?.close()],
     ["community roles", () => parts.community?.close()],
     ["moderation store", () => parts.discussions?.close()],
+    ["mailbox", () => parts.mailbox?.close()],
     ["social graph", () => parts.graph?.close()],
     ["event store", () => parts.events?.close()],
   ];

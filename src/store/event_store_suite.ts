@@ -123,6 +123,17 @@ export function defineEventStoreTests(label: string, open: OpenStore): void {
     });
   });
 
+  test("add: private messages are never stored in the graph", async () => {
+    await withStore(async (store) => {
+      for (const kind of [13, 14, 15, 1059]) {
+        const event = sign(alice, kind, { content: "secret" });
+        const result = await store.add(event);
+        assertEquals(result.status, "rejected");
+        assertEquals(store.has(event.id), false);
+      }
+    });
+  });
+
   test("subscribe: stored notifications, seenOn, unsubscribe, throwing listeners", async () => {
     await withStore(async (store) => {
       const seen: [string, string | undefined, boolean][] = [];

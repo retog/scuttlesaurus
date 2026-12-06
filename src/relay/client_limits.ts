@@ -11,34 +11,37 @@
  * @module
  */
 import { UNKNOWN_CLIENT } from "../client_address.ts";
-import { NOSTR_CONNECT_BURST, NOSTR_CONNECT_PER_SECOND } from "./protocol.ts";
+import {
+  MESSAGE_BURST,
+  MESSAGE_PER_SECOND,
+  NOSTR_CONNECT_BURST,
+  NOSTR_CONNECT_PER_SECOND,
+} from "./protocol.ts";
 
 /** Most simultaneous connections from one address. */
 export const MAX_CONNECTIONS_PER_CLIENT = 20;
 /** Most Nostr Connect recipients one address can ask the buffer to keep. */
 export const MAX_WATCHED_PER_CLIENT = 32;
 
-/** The shared allowance of one client address. */
-export class ClientLimits {
-  /** Open connections. */
-  connections = 0;
-  /** Recipients its connections currently watch. */
-  watched = 0;
-  #tokens = NOSTR_CONNECT_BURST;
+/** A token bucket: `burst` at once, then `perSecond`. */
+class TokenBucket {
+  #tokens: number;
   #refilled: number;
-  readonly #now: () => number;
 
-  constructor(now: () => number = Date.now) {
-    this.#now = now;
+  constructor(
+    readonly burst: number,
+    readonly perSecond: number,
+    readonly now: () => number,
+  ) {
+    this.#tokens = burst;
     this.#refilled = now();
   }
 
-  /** Whether one more Nostr Connect event may be sent now (token bucket). */
-  takeConnectToken(): boolean {
-    const now = this.#now();
+  take(): boolean {
+    const now = this.now();
     this.#tokens = Math.min(
-      NOSTR_CONNECT_BURST,
-      this.#tokens + (now - this.#refilled) / 1000 * NOSTR_CONNECT_PER_SECOND,
+      this.burst,
+      this.#tokens + (now - this.#refilled) / 1000 * this.perSecond,
     );
     this.#refilled = now;
     if (this.#tokens < 1) return false;
@@ -46,11 +49,47 @@ export class ClientLimits {
     return true;
   }
 
-  /** Whether the bucket is full again, so the entry can be forgotten. */
+  /** Whether the bucket is surely full again. */
+  get full(): boolean {
+    return this.now() - this.#refilled > this.burst / this.perSecond * 1000;
+  }
+}
+
+/** The shared allowance of one client address. */
+export class ClientLimits {
+  /** Open connections. */
+  connections = 0;
+  /** Recipients its connections currently watch. */
+  watched = 0;
+  readonly #connect: TokenBucket;
+  readonly #messages: TokenBucket;
+
+  constructor(now: () => number = Date.now) {
+    this.#connect = new TokenBucket(
+      NOSTR_CONNECT_BURST,
+      NOSTR_CONNECT_PER_SECOND,
+      now,
+    );
+    this.#messages = new TokenBucket(MESSAGE_BURST, MESSAGE_PER_SECOND, now);
+  }
+
+  /** Whether one more Nostr Connect event may be sent now (token bucket). */
+  takeConnectToken(): boolean {
+    return this.#connect.take();
+  }
+
+  /**
+   * Whether one more gift wrap may be sent now by a connection that is not
+   * authenticated as a member (token bucket).
+   */
+  takeMessageToken(): boolean {
+    return this.#messages.take();
+  }
+
+  /** Whether the buckets are full again, so the entry can be forgotten. */
   get idle(): boolean {
     return this.connections === 0 && this.watched === 0 &&
-      this.#now() - this.#refilled >
-        NOSTR_CONNECT_BURST / NOSTR_CONNECT_PER_SECOND * 1000;
+      this.#connect.full && this.#messages.full;
   }
 }
 

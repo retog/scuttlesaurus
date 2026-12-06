@@ -2,7 +2,8 @@
  * The NIP-01 relay served to clients. Contract: `docs/ARCHITECTURE.md`.
  *
  * Implements NIP-01 (EVENT, REQ, CLOSE and the OK, EOSE, CLOSED, NOTICE
- * replies), NIP-11 (relay information) and NIP-45 (COUNT). Clients may publish events
+ * replies), NIP-11 (relay information), NIP-45 (COUNT) and NIP-42 (AUTH),
+ * which guards the mailboxes of private messages (`docs/MESSAGES.md`). Clients may publish events
  * from authors within the social graph of the owner and from members of the
  * community; comments of discussions the node hosts are decided by the
  * admission of `docs/SITES.md`, 2.11 (contract: `docs/SITES.md`, 2.10, 2.11).
@@ -13,6 +14,8 @@ import type {
   Config,
   Discussions,
   EventStore,
+  Mailbox,
+  MessageDelivery,
   NostrEvent,
   RelayServer,
   SocialGraph,
@@ -40,6 +43,16 @@ export interface RelayServerOptions {
    * comments held for moderation).
    */
   onAccepted?: (event: NostrEvent) => void;
+  /**
+   * The mailboxes of private messages (`docs/MESSAGES.md`). Without it gift
+   * wraps are refused and never served.
+   */
+  mailbox?: Mailbox;
+  /**
+   * Sends gift wraps that an authenticated member addressed to somebody
+   * without a mailbox here. Without it such gift wraps are refused.
+   */
+  deliver?: MessageDelivery;
 }
 
 /**
@@ -56,9 +69,18 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
   const replay = new ReplayBuffer();
   const limits = new ClientLimitsTable();
 
-  const unsubscribe = options.events.subscribe((event) => {
+  const unsubscribeStore = options.events.subscribe((event) => {
     for (const connection of [...connections]) connection.deliver(event);
   });
+  const unsubscribeMailbox = options.mailbox?.subscribe((wrap) => {
+    for (const connection of [...connections]) {
+      connection.deliverPrivate(wrap);
+    }
+  });
+  const unsubscribe = () => {
+    unsubscribeStore();
+    unsubscribeMailbox?.();
+  };
 
   return {
     handleUpgrade(request: Request): Response {

@@ -108,6 +108,13 @@ function byNewest(a: NostrEvent, b: NostrEvent): number {
 }
 
 /**
+ * The kinds of private messages (NIP-17, NIP-59): seals, chat and file
+ * messages, and gift wraps. The graph is public, so they are never stored in
+ * it; gift wraps go to the mailbox (`docs/MESSAGES.md`).
+ */
+export const PRIVATE_KINDS: ReadonlySet<number> = new Set([13, 14, 15, 1059]);
+
+/**
  * Why an event cannot be accepted, or undefined if it is valid. Strings must
  * be well-formed Unicode, otherwise the stored UTF-8 would differ from what
  * was signed and the event could not be reconstructed bit-exactly.
@@ -134,6 +141,9 @@ function invalidReason(
     event.tags.some((tag) => tag.some((s) => !s.isWellFormed()))
   ) {
     return "invalid: content and tags must be well-formed Unicode";
+  }
+  if (PRIVATE_KINDS.has(event.kind)) {
+    return "blocked: private messages are never kept in the public graph";
   }
   if (getEventHash(event) !== event.id) return "invalid: id does not match";
   if (event.created_at > nowSeconds + MAX_FUTURE_SECONDS) {

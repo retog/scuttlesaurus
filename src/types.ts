@@ -121,6 +121,20 @@ export interface CommunityConfig {
   visitorPosts: Lane;
 }
 
+/** Private messages (`docs/MESSAGES.md`). */
+export interface MessagesConfig {
+  /**
+   * Whether the node keeps mailboxes and relays gift wraps (NIP-59) at all.
+   * Off: kind 1059 is refused like any other kind outside the policy.
+   */
+  enabled: boolean;
+  /**
+   * NIP-13 difficulty required of gift wraps from connections not
+   * authenticated as a member; 0 for none (0 to 32).
+   */
+  powBits: number;
+}
+
 /**
  * The effective configuration: defaults, overlaid by `<dataDir>/config.json`,
  * overlaid by environment variables. The object is long-lived and mutated in
@@ -169,6 +183,7 @@ export interface Config {
   site: SiteConfig;
   discussions: DiscussionsConfig;
   community: CommunityConfig;
+  messages: MessagesConfig;
 }
 
 /** The settings that can be changed at runtime through the API. */
@@ -181,6 +196,7 @@ export type ConfigPatch = {
   discussions?: Partial<DiscussionsConfig>;
   /** `id: ""` removes the community. */
   community?: Partial<CommunityConfig>;
+  messages?: Partial<MessagesConfig>;
 };
 
 export interface ConfigManager {
@@ -638,6 +654,64 @@ export interface Discussions {
 }
 
 // ---------------------------------------------------------------------------
+// Private messages
+// ---------------------------------------------------------------------------
+
+/** The outcome of {@link Mailbox.deposit}. */
+export type DepositResult =
+  | { status: "stored" }
+  | { status: "duplicate" }
+  /** `reason` carries a NIP-01 machine prefix. */
+  | { status: "refused"; reason: string };
+
+/** How much of a mailbox is used, for `GET /api/messages/mailbox`. */
+export interface MailboxUsage {
+  messages: number;
+  bytes: number;
+  maxMessages: number;
+  maxBytes: number;
+}
+
+/**
+ * The mailboxes of the people the node keeps private messages for
+ * (`docs/MESSAGES.md`): gift wraps (NIP-59, kind 1059) addressed to them.
+ * They are kept outside the graph, which is public and only grows, and are
+ * served only to their recipient, authenticated with NIP-42. The mailbox does
+ * not decide who has one; the relay does.
+ */
+export interface Mailbox {
+  /**
+   * Keep a gift wrap for its recipient (its one `p` tag). The caller has
+   * verified the signature and the shape.
+   */
+  deposit(wrap: NostrEvent): Promise<DepositResult>;
+  /**
+   * The kept gift wraps matching any of the filters, newest first. Every
+   * filter must name its recipients with `#p`; one without matches nothing.
+   */
+  query(filters: Filter[]): NostrEvent[];
+  /** Number of gift wraps {@link query} would return without `limit`. */
+  count(filters: Filter[]): number;
+  /** Erase gift wraps of `recipient` by id; returns how many were erased. */
+  erase(recipient: string, ids: readonly string[]): Promise<number>;
+  usage(recipient: string): MailboxUsage;
+  /** Be told about every gift wrap deposited from now on. */
+  subscribe(listener: (wrap: NostrEvent) => void): () => void;
+  /** Wait for pending writes. */
+  close(): Promise<void>;
+}
+
+/**
+ * Sends a gift wrap to the relays its recipient reads private messages on
+ * (kind 10050). `ok` when at least one of them accepted it; `message` says
+ * why not otherwise, with a NIP-01 machine prefix.
+ */
+export type MessageDelivery = (
+  wrap: NostrEvent,
+  recipient: string,
+) => Promise<{ ok: boolean; message: string }>;
+
+// ---------------------------------------------------------------------------
 // Replication
 // ---------------------------------------------------------------------------
 
@@ -693,6 +767,17 @@ export interface Replicator {
   status(): ReplicationStatus;
   /** Send an event to its author's write relays (or the bootstrap relays). */
   publish(event: NostrEvent): Promise<PublishResult[]>;
+  /**
+   * Send an event to the given relays (at most eight are used). Empty when
+   * replication is off.
+   */
+  publishTo(event: NostrEvent, relays: string[]): Promise<PublishResult[]>;
+  /**
+   * The events matching `filters` on the bootstrap relays, verified, for a
+   * one-off lookup (such as the message relays of somebody outside the
+   * graph). Empty when replication is off; never throws.
+   */
+  lookup(filters: Filter[]): Promise<NostrEvent[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -726,6 +811,7 @@ export interface Node {
   graph: SocialGraph;
   community: CommunityRoles;
   discussions: Discussions;
+  mailbox: Mailbox;
   replicator: Replicator;
   relay: RelayServer;
   blossom: BlossomServer;

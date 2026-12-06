@@ -1,5 +1,7 @@
 /**
  * The NIP-11 relay information document, served as `application/nostr+json`.
+ * Lists NIP-17, 42 and 59 while the node keeps private messages
+ * (`docs/MESSAGES.md`).
  * Lists NIP-13 and `limitation.min_pow_difficulty` when comments held for
  * moderation need proof of work, and NIP-73 (external content ids, the page
  * roots of discussions). Contract: `docs/SITES.md`, 2.11.
@@ -33,13 +35,16 @@ export function relayInformation(config: Config): Response {
       10,
       11,
       ...(powBits > 0 ? [13] : []),
+      ...(config.messages.enabled ? [17] : []),
       18,
       22,
       23,
       25,
+      ...(config.messages.enabled ? [42] : []),
       45,
       ...(config.nostrConnect ? [46] : []),
       50,
+      ...(config.messages.enabled ? [59] : []),
       65,
       73,
     ],

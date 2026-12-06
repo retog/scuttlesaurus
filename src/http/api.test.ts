@@ -130,6 +130,7 @@ Deno.test("GET /api/config lists the settings and the locked ones", async () => 
       "community",
       "description",
       "discussions",
+      "messages",
       "name",
       "owner",
       "publicUrl",
