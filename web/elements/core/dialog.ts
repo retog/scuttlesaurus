@@ -495,8 +495,10 @@ function signupSection(
     maxlength: String(MAX_ABOUT),
     rows: "2",
   }) as HTMLTextAreaElement;
+  // Text, not `url`: "example.org" is taken too (`normalizeWebsite`), and
+  // the browser's validation would silently block the form.
   const websiteInput = h(doc, "input", {
-    type: "url",
+    type: "text",
     class: "ss-input",
     name: "website",
     inputmode: "url",
