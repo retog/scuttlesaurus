@@ -628,6 +628,31 @@ Deno.test("site, discussion and community defaults", () =>
     assertEquals(config.community.id, undefined);
   }));
 
+Deno.test("message settings come from the environment and are locked", () =>
+  withDataDir(async (dir) => {
+    const { config, locked } = await loadConfig({
+      DATA_DIR: dir,
+      MESSAGES: "off",
+      MESSAGE_POW_BITS: "12",
+    });
+    assertEquals(config.messages, { enabled: false, powBits: 12 });
+    assert(locked.has("messages.enabled"));
+    assert(locked.has("messages.powBits"));
+    await assertRejects(() =>
+      loadConfig({ DATA_DIR: dir, MESSAGE_POW_BITS: "33" })
+    );
+  }));
+
+Deno.test("message settings can be changed at runtime", () =>
+  withDataDir(async (dir) => {
+    const manager = await loadConfig({ DATA_DIR: dir });
+    assertEquals(manager.config.messages, { enabled: true, powBits: 16 });
+    await manager.update({ messages: { powBits: 8 } });
+    assertEquals(manager.config.messages, { enabled: true, powBits: 8 });
+    const again = await loadConfig({ DATA_DIR: dir });
+    assertEquals(again.config.messages.powBits, 8);
+  }));
+
 Deno.test("invalid community and discussion values are refused", async () => {
   for (
     const env of [

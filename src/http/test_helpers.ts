@@ -25,6 +25,7 @@ import type {
   NostrEvent,
   Replicator,
 } from "../types.ts";
+import { openMailbox } from "../messages/mod.ts";
 import { openDiscussions } from "../discussions/mod.ts";
 import { createHttpHandler } from "./mod.ts";
 
@@ -101,12 +102,14 @@ export async function makeFixture(
     community,
     config,
   });
+  const mailbox = await openMailbox(dataDir);
   const relay = createRelayServer({
     events,
     graph,
     config,
     community,
     discussions,
+    mailbox,
   });
   const node: Node = {
     configManager,
@@ -114,6 +117,7 @@ export async function makeFixture(
     graph,
     community,
     discussions,
+    mailbox,
     replicator,
     relay,
     blossom: createBlossomServer({ triples, graph, config }),
@@ -126,6 +130,7 @@ export async function makeFixture(
     async close() {
       relay.close();
       await discussions.close();
+      await mailbox.close();
       await events.close();
       await Deno.remove(root, { recursive: true });
     },

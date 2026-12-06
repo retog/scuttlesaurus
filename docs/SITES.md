@@ -272,6 +272,34 @@ add the page's origin to the node's discussion origins in the settings. If you
 also want feeds and profiles from your node on that page, name the node:
 `<meta name="ss-node" content="https://your.host">`.
 
+### 11. A contact form that arrives as a private message
+
+Wrap a form in `<ss-message>`, and what a visitor writes reaches you as a
+private message, encrypted so that only you can read it. Nobody else sees it:
+not the graph, not `/sparql`, not other visitors.
+
+```html
+<ss-message subject="Contact form" anonymous>
+  <form>
+    <label>Name <input name="name"></label>
+    <label>Message <textarea name="message" required></textarea></label>
+    <button>Send</button>
+  </form>
+  <p data-ss-part="status"></p>
+</ss-message>
+```
+
+Without `to`, the message goes to the node's owner; `to="npub1… npub1…"` names
+other people, such as the members who answer. With `anonymous`, visitors who are
+not signed in can send too, with a key made for this message alone, so you
+cannot answer them: ask for an e-mail address in the form if you want to. You
+read the messages with a Nostr app that supports private messages (NIP-17): add
+the node's relay to your relays for private messages (kind 10050), and the app
+reads them there once it has authenticated as you. Visitors' browsers do a proof
+of work for every message (16 bits by default, about a second); you can change
+it in the node's settings, and strangers can fill only a share of your mailbox,
+never push out your members' messages.
+
 ## Part 2: Specification
 
 ### 2.1 Terms
@@ -389,6 +417,7 @@ it was loaded from as the node of an off-site page.
 | Site content | `ss-feed`, `ss-event`, `ss-profile`, `ss-members`, `ss-query` | SPARQL (`/sparql`) of the node                         | State `error`  |
 | Discussion   | `ss-comments`, `ss-compose`, `ss-login`, `ss-relays`          | The relay protocol ([2.13](#213-reading-a-discussion)) | Works          |
 | Moderation   | `ss-moderation`, `ss-join`                                    | The node's API                                         | Render nothing |
+| Messages     | `ss-message`                                                  | The node's status; sends to the node's relay           | Render nothing |
 
 An implementation MUST NOT read the same result by both paths. A discussion
 element reads the node's relay as it reads any other relay. If `publicSparql` is
@@ -1210,7 +1239,10 @@ elsewhere. Therefore:
   block and is not affected.
 - Off-site, the library MUST NOT offer the `local` identity mode and MUST NOT
   create or store a secret key. It offers a browser extension (NIP-07), a signer
-  app (NIP-46) and read-only.
+  app (NIP-46) and read-only. The one exception, on-site and off-site, are the
+  one-time keys of `<ss-message anonymous>`
+  ([2.19](#219-private-message-forms)): made for one message, held in memory and
+  never stored. They are not an identity of the viewer.
 - The sign-in dialog SHOULD present the extension and the signer app before the
   local key, and say of the local key that the site's scripts can read it.
 - A site author SHOULD NOT include scripts from other origins on pages that load
@@ -1285,7 +1317,21 @@ filter of [2.11](#211-admission-and-removal) to include those. The comments on a
 page are found through the tag index:
 `?comment tag:I "https://your.host/beans/"`.
 
-### 2.19 Not specified here
+### 2.19 Private message forms
+
+`<ss-message>` sends a form of the page as a private message (NIP-17) to one or
+more people; [MESSAGES.md](MESSAGES.md#6-the-element-ss-message) specifies its
+attributes, parts, states and what it sends. It needs a node whose status has
+`messages.enabled`; otherwise it is `inactive` and `hidden`. It sends only to
+the node's relay, so on-site and off-site alike the node decides what it keeps:
+the mailboxes of its members ([MESSAGES.md](MESSAGES.md#2-the-mailbox)).
+
+The form stays the author's: the element reads its named fields when it is
+submitted and never renders into it. It is the one element that reads form
+controls; the sanitizer of [2.17](#217-security) still removes forms from
+fields.
+
+### 2.20 Not specified here
 
 - Rendering the elements on the server, for readers without JavaScript and for
   link previews. The tags are designed so that a later version can expand them

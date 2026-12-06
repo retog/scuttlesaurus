@@ -31,12 +31,24 @@ export const NOSTR_CONNECT_BURST = 30;
 /** How many more such events the connection may send per second after that. */
 export const NOSTR_CONNECT_PER_SECOND = 2;
 
+/** Kind of the NIP-42 authentication event. */
+export const AUTH_KIND = 22242;
+/** How far an authentication event's `created_at` may be from the clock. */
+export const AUTH_WINDOW_SECONDS = 10 * 60;
+/** Gift wraps a client address may send unauthenticated at once (NIP-59). */
+export const MESSAGE_BURST = 20;
+/** How many more it may send per second after that: one every six seconds. */
+export const MESSAGE_PER_SECOND = 1 / 6;
+
 const MACHINE_PREFIXES = [
   "duplicate:",
   "blocked:",
   "invalid:",
   "error:",
   "rate-limited:",
+  "auth-required:",
+  "restricted:",
+  "pow:",
 ];
 
 /** Result of reading one client frame. */
@@ -194,6 +206,39 @@ export function nostrConnectProblem(event: NostrEvent): string | undefined {
       MAX_NOSTR_CONNECT_BYTES
   ) {
     return "a Nostr Connect event must be at most 64 KiB";
+  }
+  return undefined;
+}
+
+/**
+ * Why `event` does not authenticate this connection (NIP-42), or `undefined`
+ * when it does: kind 22242, a `challenge` tag equal to `challenge`, a
+ * `created_at` within {@link AUTH_WINDOW_SECONDS} of `nowSeconds`, and a
+ * `relay` tag whose URL has the host name `host`. The signature
+ * is checked elsewhere ({@link parseSignedEvent}).
+ */
+export function authProblem(
+  event: NostrEvent,
+  challenge: string | undefined,
+  host: string,
+  nowSeconds: number,
+): string | undefined {
+  if (event.kind !== AUTH_KIND) return "not an authentication event";
+  if (challenge === undefined) return "no challenge was sent";
+  const tag = (name: string) =>
+    event.tags.find((t) => t[0] === name && typeof t[1] === "string")?.[1];
+  if (tag("challenge") !== challenge) return "the challenge does not match";
+  if (Math.abs(event.created_at - nowSeconds) > AUTH_WINDOW_SECONDS) {
+    return "created_at is too far from the relay's clock";
+  }
+  let relayHost: string | undefined;
+  try {
+    relayHost = new URL(tag("relay") ?? "").hostname;
+  } catch {
+    relayHost = undefined;
+  }
+  if (relayHost?.toLowerCase() !== host.toLowerCase()) {
+    return "the relay tag does not name this relay";
   }
   return undefined;
 }

@@ -28,8 +28,11 @@ import type {
 } from "../types.ts";
 import { staticGraph, testConfig } from "../testing/mod.ts";
 import { createRelayServer } from "./mod.ts";
+import { rememberClient } from "../client_address.ts";
 import { ownerOnlyRoles } from "../community/mod.ts";
 import { openDiscussions } from "../discussions/mod.ts";
+import { type FileMailbox, openMailbox } from "../messages/mod.ts";
+import type { MessageDelivery } from "../types.ts";
 
 const byNewest = (a: NostrEvent, b: NostrEvent) =>
   b.created_at - a.created_at || (a.id < b.id ? 1 : -1);
@@ -338,7 +341,11 @@ export class RelayClient {
    */
   send(message: unknown[] | string | Uint8Array): void {
     this.#socket.send(
-      Array.isArray(message) ? JSON.stringify(message) : message,
+      Array.isArray(message)
+        ? JSON.stringify(message)
+        // The DOM typing of `send` (when imported by web tests) wants an
+        // ArrayBuffer-backed view; the frames sent here always are.
+        : message as string | Uint8Array<ArrayBuffer>,
     );
   }
 
@@ -397,6 +404,8 @@ export interface RelayHarness extends RelayKeys {
   readonly community: CommunityRoles;
   /** Present with the `discussions` option. */
   readonly discussions: Discussions | undefined;
+  /** Present with the `messages` option. */
+  readonly mailbox: FileMailbox | undefined;
   /** The HTTP origin of the relay, the own origin of page discussions. */
   readonly origin: string;
   /** Events handed to `onAccepted`, in order. */
@@ -426,6 +435,10 @@ export async function withRelay(
      * store in a temporary data directory.
      */
     discussions?: boolean;
+    /** Keep private messages, with the mailbox in a temporary data directory. */
+    messages?: boolean;
+    /** How gift wraps for recipients without a mailbox are sent on. */
+    deliver?: MessageDelivery;
   } = {},
 ): Promise<void> {
   const owner = keyPair();
@@ -433,7 +446,8 @@ export async function withRelay(
   const outsider = keyPair();
   const store = new FakeEventStore();
   const graph = staticGraph({ [owner.pubkey]: 0, [friend.pubkey]: 1 });
-  const dataDir = options.discussions
+  const temporary = options.discussions || options.messages;
+  const dataDir = temporary
     ? await Deno.makeTempDir({ prefix: "scuttle-relay-" })
     : "./data";
   const config = testConfig({
@@ -447,6 +461,7 @@ export async function withRelay(
   const discussions = options.discussions
     ? await openDiscussions({ events: store, graph, community, config })
     : undefined;
+  const mailbox = options.messages ? await openMailbox(dataDir) : undefined;
   const accepted: NostrEvent[] = [];
   const relay = createRelayServer({
     events: store,
@@ -454,11 +469,19 @@ export async function withRelay(
     config,
     community,
     discussions,
+    mailbox,
+    deliver: options.deliver,
     onAccepted: options.onAccepted ?? ((event) => accepted.push(event)),
   });
   const server = Deno.serve(
     { port: 0, hostname: "127.0.0.1", onListen: () => {} },
-    (request) => relay.handleUpgrade(request),
+    (request, info) => {
+      // As the node's HTTP handler does, so that the relay knows the peer
+      // (which NIP-42 on loopback needs). Only with messages: otherwise the
+      // connections of a test keep the per-address limits apart.
+      if (options.messages) rememberClient(request, info.remoteAddr);
+      return relay.handleUpgrade(request);
+    },
   );
   const clients: RelayClient[] = [];
   const harness: RelayHarness = {
@@ -470,6 +493,7 @@ export async function withRelay(
     graph,
     community,
     discussions,
+    mailbox,
     accepted,
     relay,
     url: `ws://127.0.0.1:${server.addr.port}/`,
@@ -487,6 +511,7 @@ export async function withRelay(
     relay.close();
     await server.shutdown();
     await discussions?.close();
-    if (options.discussions) await Deno.remove(dataDir, { recursive: true });
+    await mailbox?.close();
+    if (temporary) await Deno.remove(dataDir, { recursive: true });
   }
 }

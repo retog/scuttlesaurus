@@ -421,6 +421,11 @@ document also carries `limitation.min_pow_difficulty`. Its `software` is
 `https://github.com/retog/scuttlesaurus`, by which the element library
 recognises a node.
 
+**Private messages** (NIP-17, `src/messages/`) are specified in
+[MESSAGES.md](MESSAGES.md): the node keeps gift wraps for its members in
+`<dataDir>/mailbox.jsonl`, outside the graph, and serves them to their
+recipients only, authenticated with NIP-42.
+
 ## Blossom (`src/blossom/`)
 
 | Endpoint               | BUD | Behaviour                                                        |
@@ -590,18 +595,20 @@ the environment is locked: the settings page shows it but cannot change it.
 | `DISCUSSION_POW_BITS`         | `discussions.powBits` (0 to 32)                 | `0`                                                                                         |
 | `DISCUSSION_PENDING_DAYS`     | `discussions.pendingDays` (1 to 90)             | `14`                                                                                        |
 | `DISCUSSION_LOG_DAYS`         | `discussions.logDays` (0 to 3650; 0 keeps none) | `365`                                                                                       |
+| `MESSAGES`                    | `messages.enabled` (`off` disables)             | on                                                                                          |
+| `MESSAGE_POW_BITS`            | `messages.powBits` (0 to 32; strangers only)    | `16`                                                                                        |
 | `COMMUNITY`                   | `community.id`                                  | none: no community                                                                          |
 | `COMMUNITY_JOIN_REQUESTS`     | `community.joinRequests` (`off`, `moderated`)   | `off`                                                                                       |
 | `COMMUNITY_VISITOR_POSTS`     | `community.visitorPosts` (`off`, `moderated`)   | `off`                                                                                       |
 
-The `site.*` settings come from the environment only. The `discussions.*` and
-`community.*` settings can also be changed through `PUT /api/config` and the
-settings page. A community identifier matches `^[a-z0-9-]{1,32}$` and does not
-end in `-moderators`.
+The `site.*` settings come from the environment only. The `discussions.*`,
+`community.*` and `messages.*` settings can also be changed through
+`PUT /api/config` and the settings page. A community identifier matches
+`^[a-z0-9-]{1,32}$` and does not end in `-moderators`.
 
 Files in `dataDir`: `graph.nt` (the graph of the embedded store), `blobs/`,
-`config.json`, `sync-state.json`, `qlever-dir-state.json`, `moderation.json`
-(held comments, join requests and the moderation log; see
+`config.json`, `sync-state.json`, `qlever-dir-state.json`, `moderation.json`,
+`mailbox.jsonl` (held comments, join requests and the moderation log; see
 [Discussions](#discussions-srcdiscussions)). The QLever store keeps the graph
 under `QLEVER_DIR_GRAPH_DIR` instead, as `YYYY/MM/DD/*.nt` batch files and
 merged `YYYY/MM/DD.nt` files, and does not write `graph.nt`.

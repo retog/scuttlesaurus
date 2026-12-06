@@ -82,6 +82,8 @@ export interface NodeStatus {
   /** The community address, or `null`. */
   community?: string | null;
   discussions?: { origins: string[]; visitors: "off" | "moderated" };
+  /** Private messages (`docs/MESSAGES.md`); absent on older nodes. */
+  messages?: { enabled: boolean; powBits: number };
 }
 
 /** `GET /api/community` (`docs/SITES.md`, 2.15). */

@@ -10,12 +10,14 @@ import type {
   CommunityConfig,
   ConfigPatch,
   DiscussionsConfig,
+  MessagesConfig,
   Node,
   ReplicationConfig,
   StoreStats,
 } from "../types.ts";
 import { authorizeOwner } from "./nip98.ts";
 import { handleDiscussionsApi } from "./discussions_api.ts";
+import { handleMessagesApi } from "./messages_api.ts";
 import {
   isRecord,
   MAX_JSON_BODY,
@@ -79,6 +81,7 @@ export function handleApi(
   if (methods === undefined) {
     // Discussions and the community (docs/SITES.md, 2.15).
     return handleDiscussionsApi(context.node, request, path) ??
+      handleMessagesApi(context.node, request, path) ??
       Promise.resolve(errorResponse(404, "no such API endpoint"));
   }
   const endpoint = methods[request.method];
@@ -185,6 +188,7 @@ function configDocument(context: ApiContext): unknown {
         joinRequests: config.community.joinRequests,
         visitorPosts: config.community.visitorPosts,
       },
+      messages: config.messages,
     },
     locked: [...configManager.locked].sort(),
   };
@@ -233,6 +237,13 @@ function toPatch(source: Record<string, unknown>): ConfigPatch {
     patch.community = rest as Partial<CommunityConfig>;
     // null and "" both remove the community.
     if (id !== undefined) patch.community.id = id ?? "";
+  }
+  const messages = source.messages;
+  if (messages !== undefined) {
+    if (!isRecord(messages)) {
+      throw new HttpError(400, "messages must be an object");
+    }
+    patch.messages = messages as Partial<MessagesConfig>;
   }
   return patch;
 }

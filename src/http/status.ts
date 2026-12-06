@@ -47,6 +47,13 @@ export interface StatusDocument {
     origins: string[];
     visitors: Lane;
   };
+  /** Private messages (`docs/MESSAGES.md`). */
+  messages: {
+    /** Whether the node keeps mailboxes and relays gift wraps. */
+    enabled: boolean;
+    /** Proof of work asked of gift wraps from unauthenticated senders. */
+    powBits: number;
+  };
 }
 
 /** How long store statistics are reused, in milliseconds. */
@@ -104,6 +111,10 @@ export async function statusDocument(
     discussions: {
       origins: discussionOrigins(config, base),
       visitors: config.discussions.visitors,
+    },
+    messages: {
+      enabled: config.messages.enabled,
+      powBits: config.messages.powBits,
     },
   };
 }

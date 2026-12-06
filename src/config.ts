@@ -79,6 +79,7 @@ const DEFAULTS: Raw = {
     logDays: 365,
   },
   community: { joinRequests: "off", visitorPosts: "off" },
+  messages: { enabled: true, powBits: 16 },
 };
 
 /** The settings that `config.json` holds and `update` may change. */
@@ -103,6 +104,8 @@ const CHANGEABLE = [
   "community.id",
   "community.joinRequests",
   "community.visitorPosts",
+  "messages.enabled",
+  "messages.powBits",
 ] as const;
 
 /** Converts a raw environment string into a value for a setting. */
@@ -231,6 +234,12 @@ const ENV_SETTINGS: readonly EnvSetting[] = [
     key: "community.visitorPosts",
     parse: parseText,
   },
+  { variable: "MESSAGES", key: "messages.enabled", parse: parseToggle },
+  {
+    variable: "MESSAGE_POW_BITS",
+    key: "messages.powBits",
+    parse: parseInteger,
+  },
 ];
 
 /** The validator for each setting, by dotted path. */
@@ -273,6 +282,8 @@ const CHECKS: Record<string, Check> = {
   "community.id": checkCommunityId,
   "community.joinRequests": checkOneOf(["off", "moderated"]),
   "community.visitorPosts": checkOneOf(["off", "moderated"]),
+  "messages.enabled": checkBoolean,
+  "messages.powBits": checkRange(0, 32),
 };
 
 /**
@@ -330,6 +341,7 @@ export async function loadConfig(
     config.community.id = next.community.id;
     config.community.joinRequests = next.community.joinRequests;
     config.community.visitorPosts = next.community.visitorPosts;
+    Object.assign(config.messages, next.messages);
 
     for (const listener of [...listeners]) {
       try {
@@ -464,7 +476,9 @@ function readEnvironment(
  * values by dotted path; a value may be `undefined` to mean "cleared".
  */
 function checkSettings(source: Raw, fail: Fail): Map<string, unknown> {
-  for (const group of ["replication", "discussions", "community"]) {
+  for (
+    const group of ["replication", "discussions", "community", "messages"]
+  ) {
     if (source[group] !== undefined && !isRecord(source[group])) {
       throw fail(group, source[group], "must be an object");
     }
@@ -539,6 +553,10 @@ function assemble(dataDir: string, file: Raw, env: Raw): Config {
       id: at<string | undefined>("community.id"),
       joinRequests: at("community.joinRequests"),
       visitorPosts: at("community.visitorPosts"),
+    },
+    messages: {
+      enabled: at("messages.enabled"),
+      powBits: at("messages.powBits"),
     },
   };
 }
