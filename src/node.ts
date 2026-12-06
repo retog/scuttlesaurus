@@ -10,7 +10,7 @@ import { openEventStore, openTripleStore } from "./store/mod.ts";
 import { createSocialGraph } from "./social/mod.ts";
 import { createCommunityRoles } from "./community/mod.ts";
 import { openDiscussions } from "./discussions/mod.ts";
-import { openMailbox } from "./messages/mod.ts";
+import { createDelivery, openMailbox } from "./messages/mod.ts";
 import { createReplicator } from "./replication/mod.ts";
 import { createRelayServer } from "./relay/mod.ts";
 import { createBlossomServer } from "./blossom/mod.ts";
@@ -91,6 +91,7 @@ export async function startNode(
       discussions,
       onAccepted: (event) => forward(replicating, config, event),
       mailbox,
+      deliver: createDelivery(events, replicating, config),
     });
     const blossom = createBlossomServer({ triples, graph, config, community });
     const node: Node = {

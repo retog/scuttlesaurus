@@ -118,10 +118,13 @@ Deno.test("mailbox: erasing is limited to the recipient and is kept", async () =
     assertEquals(reopened.query([{ "#p": [alice] }]), []);
     assertEquals(reopened.query([{ "#p": [bob] }]).length, 1);
     await reopened.close();
-    // The rewrite at start dropped the erasure and the erased gift wrap.
+    // The rewrite at start dropped the erased gift wrap and kept only its id,
+    // so that it is not taken in again.
     const lines = (await Deno.readTextFile(join(dir, MAILBOX_FILE)))
-      .trim().split("\n");
-    assertEquals(lines.length, 1);
+      .trim().split("\n").map((line) => JSON.parse(line));
+    assertEquals(lines.length, 2);
+    assertEquals(lines[0].erase, [mine.id]);
+    assertEquals(lines[1].wrap.id, theirs.id);
   });
 });
 
@@ -297,5 +300,59 @@ Deno.test("mailbox: strangers' turnover does not grow the file without bound", a
     // 80 deposits of 40 kB would be 3.2 MB appended; compaction keeps the
     // file near the 1 MiB threshold.
     assertEquals(size < 1_500_000, true, `${size} bytes`);
+  });
+});
+
+Deno.test("mailbox: an erased gift wrap left again is not kept again, also after a restart", async () => {
+  await withDir(async (dir) => {
+    const alice = pubkey();
+    const mailbox = await openMailbox(dir);
+    const gone = wrap(alice);
+    await mailbox.deposit(gone);
+    assertEquals(await mailbox.erase(alice, [gone.id]), 1);
+    assertEquals(await mailbox.deposit(gone), { status: "duplicate" });
+    assertEquals(mailbox.query([{ "#p": [alice] }]), []);
+    await mailbox.close();
+    const again = await openMailbox(dir);
+    assertEquals(await again.deposit(gone), { status: "duplicate" });
+    assertEquals(again.query([{ "#p": [alice] }]), []);
+    await again.close();
+  });
+});
+
+Deno.test("mailbox: a stranger's gift wrap dropped to make room may come again", async () => {
+  await withDir(async (dir) => {
+    const alice = pubkey();
+    const mailbox = await openMailbox(dir, { maxStrangerMessages: 1 });
+    const first = wrap(alice, { createdAt: 1 });
+    await mailbox.deposit(first, { stranger: true });
+    await mailbox.deposit(wrap(alice, { createdAt: 2 }), { stranger: true });
+    assertEquals(mailbox.query([{ ids: [first.id], "#p": [alice] }]), []);
+    assertEquals(await mailbox.deposit(first, { stranger: true }), {
+      status: "stored",
+    });
+    await mailbox.close();
+  });
+});
+
+Deno.test("mailbox: ids erased when the file is rewritten are kept after a restart", async () => {
+  await withDir(async (dir) => {
+    const alice = pubkey();
+    const mailbox = await openMailbox(dir);
+    // Enough erased bytes (over 1 MiB, and more than what is left) that the
+    // erasure rewrites the file instead of appending a line.
+    const big = Array.from(
+      { length: 20 },
+      () => wrap(alice, { content: "x".repeat(60_000) }),
+    );
+    for (const gift of big) await mailbox.deposit(gift);
+    const ids = big.map((gift) => gift.id);
+    assertEquals(await mailbox.erase(alice, ids), 20);
+    await mailbox.close();
+    const reopened = await openMailbox(dir);
+    for (const gift of big) {
+      assertEquals(await reopened.deposit(gift), { status: "duplicate" });
+    }
+    await reopened.close();
   });
 });

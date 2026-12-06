@@ -19,6 +19,7 @@ export type RouteName =
   | "write"
   | "profile"
   | "notifications"
+  | "messages"
   | "search"
   | "network"
   | "settings"
@@ -38,6 +39,7 @@ export const ROUTES: readonly { name: RouteName; pattern: string }[] = [
   { name: "write", pattern: "/write/:naddr?" },
   { name: "profile", pattern: "/p/:id" },
   { name: "notifications", pattern: "/notifications" },
+  { name: "messages", pattern: "/messages/:room?" },
   { name: "search", pattern: "/search" },
   { name: "network", pattern: "/network" },
   { name: "settings", pattern: "/settings" },

@@ -35,6 +35,7 @@ const SHELL_FILES = [
   "assets/views-reads.css",
   "assets/views-node.css",
   "assets/views-profile.css",
+  "assets/views-messages.css",
   "favicon.svg",
   "manifest.webmanifest",
   "icons/icon-192.png",

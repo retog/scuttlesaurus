@@ -295,10 +295,12 @@ not signed in can send too, with a key made for this message alone, so you
 cannot answer them: ask for an e-mail address in the form if you want to. You
 read the messages with a Nostr app that supports private messages (NIP-17): add
 the node's relay to your relays for private messages (kind 10050), and the app
-reads them there once it has authenticated as you. Visitors' browsers do a proof
-of work for every message (16 bits by default, about a second); you can change
-it in the node's settings, and strangers can fill only a share of your mailbox,
-never push out your members' messages.
+reads them there once it has authenticated as you. Or read and answer them in
+the node's own web client, under **Messages**: **Settings** puts the node's
+relay first in your list for you ("Receive messages at this node"). Visitors'
+browsers do a proof of work for every message (16 bits by default, about a
+second); you can change it in the node's settings, and strangers can fill only a
+share of your mailbox, never push out your members' messages.
 
 ## Part 2: Specification
 

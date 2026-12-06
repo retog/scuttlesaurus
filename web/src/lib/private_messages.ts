@@ -285,3 +285,14 @@ export function messageRelaysOf(list: Event | undefined): string[] {
     ),
   ];
 }
+
+/**
+ * Whether a message reached somebody: one of `wraps` (the gift wraps for the
+ * others, or for a note to oneself its copy) was not among the `failed`.
+ */
+export function reachedAny(
+  wraps: readonly { recipient: string }[],
+  failed: readonly { recipient: string }[],
+): boolean {
+  return wraps.some((w) => !failed.some((f) => f.recipient === w.recipient));
+}

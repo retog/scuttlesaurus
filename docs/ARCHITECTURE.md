@@ -424,7 +424,13 @@ recognises a node.
 **Private messages** (NIP-17, `src/messages/`) are specified in
 [MESSAGES.md](MESSAGES.md): the node keeps gift wraps for its members in
 `<dataDir>/mailbox.jsonl`, outside the graph, and serves them to their
-recipients only, authenticated with NIP-42.
+recipients only, authenticated with NIP-42. A gift wrap that an authenticated
+member leaves for somebody without a mailbox here is sent on by `createDelivery`
+(`src/messages/delivery.ts`): it looks up the recipient's kind 10050 list (store
+first, then the bootstrap relays, through the replicator's `lookup`) and
+publishes to up to eight of its relays (`publishTo`), at a rate per member, and
+only to relays whose names resolve to public addresses unless
+`replication.allowPrivateRelays`.
 
 ## Blossom (`src/blossom/`)
 
@@ -626,19 +632,20 @@ below are in-app paths: under `/app/` each is prefixed with `/app`
 (`/app/reads`, `/app/p/<npub>`, and `/app/` for Home). The API, `/sparql`,
 Blossom and the relay keep their paths at the root of the origin.
 
-| Route                      | View                                                               |
-| -------------------------- | ------------------------------------------------------------------ |
-| `/`                        | Home: notes, scoped to "Following" or the whole replicated network |
-| `/n/<note or nevent>`      | A note with its thread                                             |
-| `/reads`                   | Articles                                                           |
-| `/a/<naddr>`               | An article, with comments                                          |
-| `/write`, `/write/<naddr>` | Article editor                                                     |
-| `/p/<npub>`                | Profile: notes, articles, following                                |
-| `/notifications`           | Replies, mentions and reactions                                    |
-| `/search`                  | People, notes and articles                                         |
-| `/network`                 | The node: social graph, relays, replication, SPARQL console        |
-| `/settings`                | Owner settings: the node, discussions, the community, relay list   |
-| `/share`                   | Share target: what another app shared, as the draft of a new note  |
+| Route                             | View                                                                               |
+| --------------------------------- | ---------------------------------------------------------------------------------- |
+| `/`                               | Home: notes, scoped to "Following" or the whole replicated network                 |
+| `/n/<note or nevent>`             | A note with its thread                                                             |
+| `/reads`                          | Articles                                                                           |
+| `/a/<naddr>`                      | An article, with comments                                                          |
+| `/write`, `/write/<naddr>`        | Article editor                                                                     |
+| `/p/<npub>`                       | Profile: notes, articles, following                                                |
+| `/notifications`                  | Replies, mentions and reactions                                                    |
+| `/search`                         | People, notes and articles                                                         |
+| `/network`                        | The node: social graph, relays, replication, SPARQL console                        |
+| `/messages`, `/messages/<npub>,…` | Private messages: conversations, and one conversation                              |
+| `/settings`                       | Owner settings: the node, discussions, the community, relay list; private messages |
+| `/share`                          | Share target: what another app shared, as the draft of a new note                  |
 
 **Settings and profiles for sites.** For the owner, the settings page has a
 section for discussions (`components/DiscussionSettings.tsx`: origins, visitor

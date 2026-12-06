@@ -15,9 +15,9 @@ const DISCOVERY = [0, 3, 10002];
 /** The owner's own lists are discovered too: mute list and Blossom servers. */
 const OWNER_DISCOVERY = [0, 3, 10000, 10002, 10063];
 
-const NEAR_REPLACEABLE = [0, 3, 10000, 10002, 10063, 30023];
+const NEAR_REPLACEABLE = [0, 3, 10000, 10002, 10050, 10063, 30023];
 const NEAR_REGULAR = [1, 5, 6, 7, 16, 1111];
-const FAR_REPLACEABLE = [0, 3, 10002, 10063, 30023];
+const FAR_REPLACEABLE = [0, 3, 10002, 10050, 10063, 30023];
 const FAR_REGULAR = [1, 5, 6, 16, 1111];
 
 /** A recipe for the filters of one class of authors. */

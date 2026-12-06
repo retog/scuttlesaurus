@@ -1,0 +1,221 @@
+/* --- Messages: conversations and a conversation (views/Messages.tsx) ------------------------ */
+.message-start {
+  display: flex;
+  gap: var(--s-2);
+  margin-bottom: var(--s-4);
+}
+.message-start .field__input {
+  flex: 1;
+  min-width: 0;
+}
+
+.conversations {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.conversation {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-3);
+  padding: var(--s-3) var(--s-4);
+  color: inherit;
+  text-decoration: none;
+}
+.conversation:hover {
+  border-color: var(--primary);
+}
+.conversation__avatar {
+  position: relative;
+  flex: none;
+}
+.conversation__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.conversation__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-2);
+}
+.conversation__names {
+  font-weight: 600;
+}
+.conversation--unread .conversation__excerpt {
+  color: var(--text);
+  font-weight: 600;
+}
+.conversation__subject {
+  font-size: 0.875rem;
+}
+.conversation__excerpt {
+  color: var(--text-muted);
+  font-size: 0.9375rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conversation__time {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+.conversation__outside {
+  padding: 1px var(--s-2);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+.messages-note {
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+
+.thread-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.thread-view__header {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding-bottom: var(--s-3);
+  border-bottom: 1px solid var(--border);
+}
+.thread-view__who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.thread-view__names {
+  font-weight: 600;
+}
+.thread-view__hint {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+.thread-view__footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.bubbles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bubble {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-self: flex-start;
+  max-width: min(85%, 520px);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius) var(--radius) var(--radius) var(--s-1);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.bubble--out {
+  align-self: flex-end;
+  border-color: transparent;
+  border-radius: var(--radius) var(--radius) var(--s-1) var(--radius);
+  background: var(--primary-soft);
+}
+.bubble--failed {
+  border-color: var(--danger);
+}
+.bubble__sender {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.bubble__meta {
+  align-self: flex-end;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+.bubble__error {
+  color: var(--danger);
+  font-size: 0.8125rem;
+}
+.bubbles__end {
+  height: 1px;
+}
+
+.message-composer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: var(--s-3) 0;
+  background: var(--bg);
+}
+.message-composer__row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s-2);
+}
+.message-composer textarea {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+}
+
+.message-relays {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.message-relays ul {
+  margin: 0;
+  padding-left: var(--s-5);
+}
+
+/* The Messages button in the small-screen top bar, with its unread dot. */
+.topbar-messages {
+  position: relative;
+  display: inline-flex;
+}
+.topbar-messages .unread-dot {
+  top: 6px;
+  right: 6px;
+  pointer-events: none;
+}
+
+/* Choices about the other relays of the list (Settings). */
+.message-choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin: var(--s-5) 0 0;
+  padding: 0;
+  border: 0;
+}
+.message-choices legend {
+  padding: 0;
+}
+
+/* Checking the other relays (Messages). */
+.other-relays {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+  margin-top: var(--s-4);
+}
+.other-relays__result {
+  margin: 0;
+}

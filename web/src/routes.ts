@@ -13,6 +13,7 @@ import type { RouteName } from "./lib/router.tsx";
 import Article from "./views/Article.tsx";
 import Gallery from "./views/Gallery.tsx";
 import Home from "./views/Home.tsx";
+import Messages from "./views/Messages.tsx";
 import Network from "./views/Network.tsx";
 import Note from "./views/Note.tsx";
 import NotFound from "./views/NotFound.tsx";
@@ -33,6 +34,7 @@ export const VIEWS = {
   write: Write,
   profile: Profile,
   notifications: Notifications,
+  messages: Messages,
   search: Search,
   network: Network,
   settings: Settings,

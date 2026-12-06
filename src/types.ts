@@ -713,12 +713,14 @@ export interface Mailbox {
 
 /**
  * Sends a gift wrap to the relays its recipient reads private messages on
- * (kind 10050). `ok` when at least one of them accepted it; `message` says
- * why not otherwise, with a NIP-01 machine prefix.
+ * (kind 10050), for `sender`, the authenticated member who published it
+ * (for the rate per member). `ok` when at least one of them accepted it;
+ * `message` says why not otherwise, with a NIP-01 machine prefix.
  */
 export type MessageDelivery = (
   wrap: NostrEvent,
   recipient: string,
+  sender: string,
 ) => Promise<{ ok: boolean; message: string }>;
 
 // ---------------------------------------------------------------------------
@@ -777,6 +779,17 @@ export interface Replicator {
   status(): ReplicationStatus;
   /** Send an event to its author's write relays (or the bootstrap relays). */
   publish(event: NostrEvent): Promise<PublishResult[]>;
+  /**
+   * Send an event to the given relays (at most eight are used). Empty when
+   * replication is off.
+   */
+  publishTo(event: NostrEvent, relays: string[]): Promise<PublishResult[]>;
+  /**
+   * The events matching `filters` on the bootstrap relays, verified, for a
+   * one-off lookup (such as the message relays of somebody outside the
+   * graph). Empty when replication is off; never throws.
+   */
+  lookup(filters: Filter[]): Promise<NostrEvent[]>;
 }
 
 // ---------------------------------------------------------------------------
