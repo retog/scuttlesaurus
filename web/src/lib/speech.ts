@@ -12,6 +12,7 @@
  * @module
  */
 import { computed, signal } from "@preact/signals";
+import { browserLanguage } from "./language.ts";
 import { chunkText, MAX_CHUNK } from "./speech_text.ts";
 
 /** One thing to read: a note or an article. */
@@ -22,7 +23,10 @@ export interface SpeechItem {
   label: string;
   /** The text, in paragraphs; chunked by the player. */
   paragraphs: string[];
-  /** BCP 47 language of the text, when known. */
+  /**
+   * BCP 47 language of the text, when known (tagged or detected); without
+   * it the browser's language is used.
+   */
   lang?: string;
   /** In-app path of the item, for the player's link. */
   path?: string;
@@ -151,11 +155,29 @@ function pickVoice(lang: string | undefined): SpeechSynthesisVoice | undefined {
   const chosen = voiceUri.value
     ? all.find((v) => v.voiceURI === voiceUri.value)
     : undefined;
-  if (chosen) return chosen;
-  if (!lang) return undefined;
-  const base = lang.toLowerCase().split("-")[0];
-  return all.find((v) => v.lang.toLowerCase() === lang.toLowerCase()) ??
-    all.find((v) => v.lang.toLowerCase().split(/[-_]/)[0] === base);
+  return chosen ?? (lang ? voiceFor(all, lang) : undefined);
+}
+
+/**
+ * The voice to read `lang` with: the system's default voice where it speaks
+ * the language (the first in the list may be a novelty voice; macOS lists
+ * "Albert" first), else one of the exact region, else one of the language.
+ * Pure; exported for tests.
+ */
+export function voiceFor<
+  V extends Pick<SpeechSynthesisVoice, "lang" | "default">,
+>(
+  all: readonly V[],
+  lang: string,
+): V | undefined {
+  // Some platforms (Android) write "de_DE".
+  const norm = (tag: string) => tag.toLowerCase().replace(/_/g, "-");
+  const wanted = norm(lang);
+  const base = wanted.split("-")[0];
+  const exact = all.filter((v) => norm(v.lang) === wanted);
+  const same = all.filter((v) => norm(v.lang).split("-")[0] === base);
+  return exact.find((v) => v.default) ?? same.find((v) => v.default) ??
+    exact[0] ?? same[0];
 }
 
 /** Says the current chunk of the current item, then moves on. */
@@ -171,11 +193,14 @@ function speak(): void {
   const mine = ++generation;
   speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(r.chunks[r.chunk]);
-  const voice = pickVoice(item.lang);
+  // Not the page's `lang` (always "en"): the reader's own language is the
+  // better guess for text whose language is unknown.
+  const lang = item.lang ?? browserLanguage();
+  const voice = pickVoice(lang);
   if (voice) {
     utterance.voice = voice;
     utterance.lang = voice.lang;
-  } else if (item.lang) utterance.lang = item.lang;
+  } else if (lang) utterance.lang = lang;
   utterance.rate = rate.value;
   utterance.onend = () => {
     if (mine !== generation || run !== r) return;

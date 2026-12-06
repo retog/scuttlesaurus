@@ -6,6 +6,7 @@
  */
 import { type ArticleRow, bodyWithoutTitle, fetchArticle } from "./articles.ts";
 import type { NoteRow } from "./feed.ts";
+import { detectLanguage } from "./language.ts";
 import { articlePath, notePath, tokenize } from "./nostr.ts";
 import { displayNameOf, loadProfile, prefetchProfile } from "./profiles.ts";
 import type { SpeechItem, SpeechSource } from "./speech.ts";
@@ -38,6 +39,54 @@ function languageOf(tags: string[][] | undefined): string | undefined {
     t[0] === "l" && t[2] === "ISO-639-1" && /^[a-z]{2}$/i.test(t[1] ?? "")
   );
   return label?.[1].toLowerCase();
+}
+
+/**
+ * Fills in the language of `item` from `text` when no tag gave it; left
+ * unset when it cannot be told (the player then uses the browser's).
+ */
+async function withLanguage(
+  item: SpeechItem,
+  text: string,
+): Promise<SpeechItem> {
+  if (!item.lang) item.lang = await detectLanguage(text);
+  return item;
+}
+
+/**
+ * Only the words of a note, without links, mentions and hashtags, which
+ * would make every language look a little like English.
+ */
+function writtenText(content: string): string {
+  return tokenize(content).map((t) =>
+    t.type === "text" ? t.text : t.type === "newline" ? "\n" : " "
+  ).join("");
+}
+
+/**
+ * Spoken text without the player's own English notes ("(link to …)",
+ * "(image)", "(code example)" …), which would make every text look a little
+ * like English. Exported for tests.
+ */
+export function withoutAnnotations(text: string): string {
+  return text
+    .replace(
+      /\((?:link(?: to [^)]*)?|image(?:: [^)]*)?|video|quoted note|linked article|code example|no text)\)/g,
+      " ",
+    )
+    .replace(/\bhashtag \S+/g, " ");
+}
+
+/**
+ * The words of an article for telling its language: title, standfirst and
+ * body without links, mentions (no names), hashtags, the byline and the
+ * player's own notes.
+ */
+function articleWords(head: string[], body: string): string {
+  const text = markdownSpeechText(body, () => " ");
+  return withoutAnnotations(
+    [...head.map(writtenText), ...text].join("\n"),
+  );
 }
 
 /** The pubkeys {@link noteItem} needs names for. */
@@ -78,17 +127,15 @@ export async function articleItem(
 ): Promise<SpeechItem> {
   const body = bodyWithoutTitle(article.content, article.title);
   const nameOf = await namesFor([article.pubkey, ...mentioned(body)]);
-  return {
+  const head = [article.title, ...(article.summary ? [article.summary] : [])];
+  const text = markdownSpeechText(body, nameOf);
+  // The language is told from what the author wrote, not the byline.
+  return withLanguage({
     key: article.naddr,
     label: article.title,
-    paragraphs: [
-      article.title,
-      ...(article.summary ? [article.summary] : []),
-      `By ${nameOf(article.pubkey)}.`,
-      ...markdownSpeechText(body, nameOf),
-    ],
+    paragraphs: [...head, `By ${nameOf(article.pubkey)}.`, ...text],
     path: articlePath(article.naddr),
-  };
+  }, articleWords(head, body));
 }
 
 /** How a source pages through a list. */
@@ -219,7 +266,7 @@ export function noteFeedSource(
     toItem: async (note) => {
       // Rows read before any page (new posts) need their names too.
       if (options.prepend?.includes(note)) await resolve([note]);
-      return noteItem(note, nameOf);
+      return withLanguage(noteItem(note, nameOf), writtenText(note.content));
     },
   });
 }

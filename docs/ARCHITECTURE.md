@@ -732,9 +732,20 @@ buttons are not shown.
   `pause()` and `resume()` are unreliable across browsers.
 - The player is docked at the bottom of the main column and keeps reading across
   navigation: previous, pause, next, speed (0.75× to 2×) and voice. The speed
-  and voice are kept in `localStorage`. Without a chosen voice, a note with a
-  NIP-32 `l` label (`ISO-639-1`) is read with a voice of its language. The note
-  being read is outlined and scrolled into view.
+  and voice are kept in `localStorage`. The note being read is outlined and
+  scrolled into view.
+- Without a chosen voice, each item (a note, or a whole article) is read with a
+  voice of its language (`lib/language.ts`). The language is a NIP-32 `l` label
+  (`ISO-639-1`) on a note when there is one; otherwise it is detected from the
+  text the author wrote (not links, mentions, the byline or the player's own
+  notes such as "(link to …)"): by the browser's on-device `LanguageDetector`
+  where it is ready without a download (Chrome), else by counting common words
+  of English, German, French, Spanish, Italian, Dutch, Portuguese, Swedish,
+  Danish and Norwegian. Text too short or too mixed to tell (Danish and
+  Norwegian often are) is read in the browser's language
+  (`navigator.languages[0]`), not the page's `lang="en"`. Of the voices for a
+  language, the system's default voice is preferred, then one of the exact
+  region.
 
 ## Element library (`web/elements/`)
 
