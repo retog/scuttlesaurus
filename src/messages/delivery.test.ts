@@ -13,6 +13,7 @@ import type {
 } from "../types.ts";
 import { testConfig } from "../testing/mod.ts";
 import { createDelivery, messageRelaysOf } from "./mod.ts";
+import { DELIVERY_BURST, DELIVERY_INTERVAL_SECONDS } from "./delivery.ts";
 
 const recipientKey = generateSecretKey();
 const recipient = getPublicKey(recipientKey);
@@ -52,6 +53,15 @@ function fakes(stored: NostrEvent[], lookedUp: NostrEvent[]) {
   return { events, replicator, published };
 }
 
+/** Every `*.example` name resolves to a public address, `inside.example` not. */
+const resolve = (host: string) =>
+  Promise.resolve(
+    host === "inside.example"
+      ? ["10.0.0.5"]
+      : ["93.184.215.14", "2606:2800::1"],
+  );
+const sender = "c".repeat(64);
+
 Deno.test("message relays come from the store, else from the bootstrap relays", async () => {
   const config = testConfig();
   const stored = fakes(
@@ -59,7 +69,13 @@ Deno.test("message relays come from the store, else from the bootstrap relays", 
     [],
   );
   assertEquals(
-    await messageRelaysOf(recipient, stored.events, stored.replicator, config),
+    await messageRelaysOf(
+      recipient,
+      stored.events,
+      stored.replicator,
+      config,
+      resolve,
+    ),
     ["wss://good.example/"],
   );
   const looked = fakes([], [
@@ -67,8 +83,50 @@ Deno.test("message relays come from the store, else from the bootstrap relays", 
     relayList(["wss://new.example/"], 2),
   ]);
   assertEquals(
-    await messageRelaysOf(recipient, looked.events, looked.replicator, config),
+    await messageRelaysOf(
+      recipient,
+      looked.events,
+      looked.replicator,
+      config,
+      resolve,
+    ),
     ["wss://new.example/"],
+  );
+});
+
+Deno.test("a relay whose name resolves to a private address, or to nothing, is left out", async () => {
+  const config = testConfig();
+  const stored = fakes(
+    [relayList([
+      "wss://inside.example/",
+      "wss://127.0.0.1.nip.io/",
+      "wss://good.example/",
+    ])],
+    [],
+  );
+  const named = (host: string) =>
+    host === "127.0.0.1.nip.io"
+      ? Promise.resolve(["127.0.0.1"])
+      : resolve(host);
+  assertEquals(
+    await messageRelaysOf(
+      recipient,
+      stored.events,
+      stored.replicator,
+      config,
+      named,
+    ),
+    ["wss://good.example/"],
+  );
+  assertEquals(
+    await messageRelaysOf(
+      recipient,
+      stored.events,
+      stored.replicator,
+      config,
+      () => Promise.resolve([]),
+    ),
+    [],
   );
 });
 
@@ -79,32 +137,48 @@ Deno.test("delivery reports whether a relay of the recipient took the gift wrap"
     [relayList(["wss://good.example/", "wss://bad.example/"])],
     [],
   );
-  const ok = await createDelivery(good.events, good.replicator, config)(
-    wrap,
-    recipient,
-  );
+  const ok = await createDelivery(good.events, good.replicator, config, {
+    resolve,
+  })(wrap, recipient, sender);
   assertEquals(ok.ok, true);
   assertEquals(good.published.length, 1);
 
   const bad = fakes([relayList(["wss://bad.example/"])], []);
-  const refused = await createDelivery(bad.events, bad.replicator, config)(
-    wrap,
-    recipient,
-  );
+  const refused = await createDelivery(bad.events, bad.replicator, config, {
+    resolve,
+  })(wrap, recipient, sender);
   assertEquals(refused.ok, false);
   assertStringIncludes(refused.message, "error:");
 
   const none = fakes([], []);
-  const missing = await createDelivery(none.events, none.replicator, config)(
-    wrap,
-    recipient,
-  );
+  const missing = await createDelivery(none.events, none.replicator, config, {
+    resolve,
+  })(wrap, recipient, sender);
   assertStringIncludes(missing.message, "kind 10050");
 
   config.replication.enabled = false;
-  const off = await createDelivery(good.events, good.replicator, config)(
-    wrap,
-    recipient,
-  );
+  const off = await createDelivery(good.events, good.replicator, config, {
+    resolve,
+  })(wrap, recipient, sender);
   assertStringIncludes(off.message, "blocked:");
+});
+
+Deno.test("delivery keeps a rate per sending member", async () => {
+  const config = testConfig();
+  config.replication.enabled = true;
+  const good = fakes([relayList(["wss://good.example/"])], []);
+  const clock = { now: 1_000 };
+  const deliver = createDelivery(good.events, good.replicator, config, {
+    resolve,
+    now: () => clock.now,
+  });
+  for (let i = 0; i < DELIVERY_BURST; i++) {
+    assertEquals((await deliver(wrap, recipient, sender)).ok, true);
+  }
+  const limited = await deliver(wrap, recipient, sender);
+  assertStringIncludes(limited.message, "rate-limited:");
+  // Another member is not held back.
+  assertEquals((await deliver(wrap, recipient, "d".repeat(64))).ok, true);
+  clock.now += DELIVERY_INTERVAL_SECONDS;
+  assertEquals((await deliver(wrap, recipient, sender)).ok, true);
 });

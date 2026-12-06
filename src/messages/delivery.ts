@@ -13,13 +13,23 @@ import type {
   NostrEvent,
   Replicator,
 } from "../types.ts";
-import { isPublicRelayUrl } from "../replication/public_relay.ts";
+import {
+  resolveHost,
+  type Resolver,
+  resolvesToPublic,
+} from "../replication/public_relay.ts";
 import { relayUrls } from "../replication/urls.ts";
 
 /** The kind of the list of relays a person reads private messages on. */
 export const MESSAGE_RELAYS_KIND = 10050;
 /** A gift wrap is sent to at most this many of the recipient's relays. */
 export const MAX_DELIVERY_RELAYS = 8;
+/** Gift wraps a member may have sent on at once… */
+export const DELIVERY_BURST = 60;
+/** …and then one every this many seconds. */
+export const DELIVERY_INTERVAL_SECONDS = 10;
+/** Members whose rate is remembered at most (the least recent go first). */
+const MAX_SENDERS = 10_000;
 
 /** The `relay` tags of a kind 10050 list, normalized, without duplicates. */
 export function messageRelaysIn(list: NostrEvent): string[] {
@@ -40,14 +50,15 @@ function newest(events: NostrEvent[]): NostrEvent | undefined {
 /**
  * The relays `pubkey` reads private messages on: their current kind 10050
  * list in the store, else one found on the bootstrap relays. Relays of
- * strangers must be public `wss://` relays unless
- * `replication.allowPrivateRelays` is on.
+ * strangers must be public `wss://` relays whose names resolve to public
+ * addresses only, unless `replication.allowPrivateRelays` is on.
  */
 export async function messageRelaysOf(
   pubkey: string,
   events: EventStore,
   replicator: Replicator,
   config: Config,
+  resolve: Resolver = resolveHost,
 ): Promise<string[]> {
   const filter = { kinds: [MESSAGE_RELAYS_KIND], authors: [pubkey] };
   let list = newest(await events.query([{ ...filter, limit: 1 }]));
@@ -59,11 +70,48 @@ export async function messageRelaysOf(
     );
   }
   if (!list) return [];
-  return messageRelaysIn(list)
-    .filter((url) =>
-      config.replication.allowPrivateRelays || isPublicRelayUrl(url)
-    )
-    .slice(0, MAX_DELIVERY_RELAYS);
+  const listed = messageRelaysIn(list).slice(0, MAX_DELIVERY_RELAYS);
+  if (config.replication.allowPrivateRelays) return listed;
+  const allowed = await Promise.all(
+    listed.map((url) => resolvesToPublic(url, resolve)),
+  );
+  return listed.filter((_url, i) => allowed[i]);
+}
+
+/** Options of {@link createDelivery}, for tests. */
+export interface DeliveryOptions {
+  resolve?: Resolver;
+  /** Unix seconds. */
+  now?: () => number;
+}
+
+/**
+ * A token bucket per sending member: {@link DELIVERY_BURST} at once, then
+ * one every {@link DELIVERY_INTERVAL_SECONDS}. A compromised member session
+ * cannot make the node an open relay at full speed.
+ */
+class SenderRates {
+  readonly #buckets = new Map<string, { tokens: number; at: number }>();
+  constructor(readonly now: () => number) {}
+
+  take(sender: string): boolean {
+    const now = this.now();
+    const bucket = this.#buckets.get(sender) ??
+      { tokens: DELIVERY_BURST, at: now };
+    this.#buckets.delete(sender);
+    bucket.tokens = Math.min(
+      DELIVERY_BURST,
+      bucket.tokens + (now - bucket.at) / DELIVERY_INTERVAL_SECONDS,
+    );
+    bucket.at = now;
+    const ok = bucket.tokens >= 1;
+    if (ok) bucket.tokens -= 1;
+    this.#buckets.set(sender, bucket);
+    if (this.#buckets.size > MAX_SENDERS) {
+      this.#buckets.delete(this.#buckets.keys().next().value!);
+    }
+    return ok;
+  }
 }
 
 /** The delivery of gift wraps through the replicator's connections. */
@@ -71,8 +119,12 @@ export function createDelivery(
   events: EventStore,
   replicator: Replicator,
   config: Config,
+  options: DeliveryOptions = {},
 ): MessageDelivery {
-  return async (wrap, recipient) => {
+  const rates = new SenderRates(
+    options.now ?? (() => Math.floor(Date.now() / 1000)),
+  );
+  return async (wrap, recipient, sender) => {
     if (!config.replication.enabled) {
       return {
         ok: false,
@@ -80,7 +132,20 @@ export function createDelivery(
           "blocked: this node does not send private messages to other relays",
       };
     }
-    const relays = await messageRelaysOf(recipient, events, replicator, config);
+    if (!rates.take(sender)) {
+      return {
+        ok: false,
+        message:
+          `rate-limited: at most ${DELIVERY_BURST} private messages to other relays at once, then one every ${DELIVERY_INTERVAL_SECONDS} seconds`,
+      };
+    }
+    const relays = await messageRelaysOf(
+      recipient,
+      events,
+      replicator,
+      config,
+      options.resolve,
+    );
     if (relays.length === 0) {
       return {
         ok: false,

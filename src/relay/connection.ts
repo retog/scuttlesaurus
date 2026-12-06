@@ -370,7 +370,12 @@ export class ClientConnection {
 
   /** Whether this connection authenticated as a member of the community. */
   #authenticatedMember(): boolean {
-    return [...this.#authenticated].some((pubkey) =>
+    return this.#memberPubkey() !== undefined;
+  }
+
+  /** The first pubkey this connection authenticated as that is a member. */
+  #memberPubkey(): string | undefined {
+    return [...this.#authenticated].find((pubkey) =>
       this.#options.community.isMember(pubkey)
     );
   }
@@ -465,7 +470,7 @@ export class ClientConnection {
       ]);
     }
     try {
-      const outcome = await deliver(wrap, recipient);
+      const outcome = await deliver(wrap, recipient, this.#memberPubkey()!);
       this.#send([
         "OK",
         id,

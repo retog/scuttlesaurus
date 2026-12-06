@@ -103,3 +103,41 @@ export function isPublicRelayUrl(url: string): boolean {
   if (!host.includes(".") || host === "localhost") return false;
   return !PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix));
 }
+
+/** Whether an IP address (as `Deno.resolveDns` gives it) is public. */
+export function isPublicAddress(ip: string): boolean {
+  const v4 = parseIPv4(ip);
+  if (v4) return !isPrivateIPv4(v4);
+  const v6 = parseIPv6(ip);
+  return v6 !== undefined && !isPrivateIPv6(v6);
+}
+
+/** Resolves a host name to its addresses (A and AAAA). */
+export type Resolver = (host: string) => Promise<string[]>;
+
+/** {@link Resolver} with `Deno.resolveDns`; empty where the name has none. */
+export const resolveHost: Resolver = async (host) => {
+  const found = await Promise.all(
+    (["A", "AAAA"] as const).map((type) =>
+      Deno.resolveDns(host, type).catch(() => [] as string[])
+    ),
+  );
+  return found.flat();
+};
+
+/**
+ * {@link isPublicRelayUrl}, and for a DNS name also that it resolves, and
+ * only to public addresses. This narrows what a URL written by somebody else
+ * can reach, but a name that resolves differently when the connection is
+ * made (DNS rebinding) still needs a network level control.
+ */
+export async function resolvesToPublic(
+  url: string,
+  resolve: Resolver = resolveHost,
+): Promise<boolean> {
+  if (!isPublicRelayUrl(url)) return false;
+  const host = new URL(url).hostname.toLowerCase().replace(/\.$/, "");
+  if (host.startsWith("[") || parseIPv4(host)) return true;
+  const addresses = await resolve(host);
+  return addresses.length > 0 && addresses.every(isPublicAddress);
+}
