@@ -24,6 +24,7 @@ import { openSignIn } from "./dialog.ts";
 import { requestProfile } from "../moderation/moderation.ts";
 import { joinState } from "../moderation/join.ts";
 import {
+  hasRequestedToJoin,
   isSignedUpIdentity,
   keepLocalPicture,
   localPicture,
@@ -58,6 +59,8 @@ document.head.append(meta);
 const stand = {
   roles: new Map<string, string>(),
   posts: [] as { auth: Event; body: Record<string, unknown> }[],
+  /** If set, the next join request is answered with this status. */
+  failNext: undefined as number | undefined,
 };
 
 const json = (body: unknown, status = 200) =>
@@ -94,6 +97,11 @@ globalThis.fetch =
     if (path === "/api/community/requests" && request.method === "POST") {
       const auth = decodeAuth(request.headers.get("authorization"));
       if (!auth) return json({ error: "unsigned" }, 401);
+      if (stand.failNext !== undefined) {
+        const status = stand.failNext;
+        stand.failNext = undefined;
+        return json({ error: "try later" }, status);
+      }
       stand.posts.push({ auth, body: JSON.parse(await request.text()) });
       stand.roles.set(auth.pubkey, "pending");
       return json({ status: "pending" }, 202);
@@ -419,7 +427,7 @@ Deno.test({
           pubkey,
           role: "visitor",
           community: { joinRequests: "moderated" },
-          signedUp: true,
+          requested: true,
         }),
         "inactive",
       );
@@ -428,7 +436,7 @@ Deno.test({
           pubkey,
           role: "pending",
           community: { joinRequests: "moderated" },
-          signedUp: true,
+          requested: true,
         }),
         "pending",
       );
@@ -481,6 +489,114 @@ Deno.test({
         })
       );
       assertEquals(localPicture(), PNG);
+    } finally {
+      logout();
+      forgetStoredKey();
+      sessionPolicy.allowLocal = false;
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "sign-up: a failed request does not lock out; a retry sends the form as it is now",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    sessionPolicy.allowLocal = true;
+    try {
+      stand.failNext = 503;
+      await assertRejects(() => signUp(NODE, { name: "First", message: "hi" }));
+      const pubkey = storedKeyPubkey()!;
+      assert(isSignedUpIdentity());
+      assertFalse(hasRequestedToJoin());
+      // <ss-join> offers its form again, so the person can still ask.
+      assertEquals(
+        joinState({
+          pubkey,
+          role: "visitor",
+          community: { joinRequests: "moderated" },
+          requested: hasRequestedToJoin(),
+        }),
+        "ready",
+      );
+      // Trying again reuses the key, with the name changed meanwhile.
+      const posts = stand.posts.length;
+      const again = await signUp(
+        NODE,
+        { name: "Second", message: "hi", picture: PNG },
+        pubkey,
+      );
+      assertEquals(again, { pubkey, request: "pending" });
+      assertEquals(stand.posts.length, posts + 1);
+      const sent = stand.posts.at(-1)!.body.profile as Event;
+      assert(verifyEvent(sent));
+      assertEquals(JSON.parse(sent.content).name, "Second");
+      assertEquals(localProfile()?.id, sent.id);
+      assertEquals(localPicture(), PNG);
+      assert(hasRequestedToJoin());
+    } finally {
+      logout();
+      forgetStoredKey();
+      sessionPolicy.allowLocal = false;
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "sign-up: moving the picture builds on a newer profile on the relay, and keeps its picture",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    sessionPolicy.allowLocal = true;
+    try {
+      await signUp(NODE, { name: "Kept", message: "", picture: PNG });
+      const kept = localProfile()!;
+      const pubkey = storedKeyPubkey()!;
+      const { signEvent } = await import("../../src/lib/session.ts");
+      const edited = await signEvent({
+        kind: 0,
+        created_at: kept.created_at + 60,
+        tags: [],
+        content: JSON.stringify({ name: "Edited", about: "elsewhere" }),
+      });
+      const published: Event[] = [];
+      const io = {
+        upload: () => Promise.resolve("https://n.example/p.png"),
+        publish: (_node: string, event: Event) => {
+          published.push(event);
+          return Promise.resolve();
+        },
+        current: (_node: string, who: string) =>
+          Promise.resolve(who === pubkey ? edited : undefined),
+      };
+      assert(await migrateProfile(NODE, io));
+      assertEquals(JSON.parse(published[0].content), {
+        name: "Edited",
+        about: "elsewhere",
+        picture: "https://n.example/p.png",
+      });
+      assert(published[0].created_at > edited.created_at);
+
+      // A newer profile that has a picture already: nothing is uploaded,
+      // and the kept picture is dropped.
+      keepLocalPicture(PNG);
+      const withPicture = await signEvent({
+        kind: 0,
+        created_at: published[0].created_at + 60,
+        tags: [],
+        content: JSON.stringify({ name: "Edited", picture: "https://x/y.png" }),
+      });
+      assertFalse(
+        await migrateProfile(NODE, {
+          ...io,
+          upload: () => Promise.reject(new Error("must not upload")),
+          current: () => Promise.resolve(withPicture),
+        }),
+      );
+      assertEquals(published.length, 1);
+      assertEquals(localPicture(), undefined);
     } finally {
       logout();
       forgetStoredKey();
