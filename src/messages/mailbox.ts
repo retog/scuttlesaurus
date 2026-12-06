@@ -6,14 +6,23 @@
  * Gift wraps are kept outside the graph: the graph is public (`/sparql`) and
  * only grows, while a mailbox is read by its recipient alone and must be
  * erasable. The file is a log of JSON lines, one per deposit
- * (`{"wrap": <event>, "at": <unix seconds>}`) or erasure
+ * (`{"wrap": <event>, "at": <unix seconds>}`, with `"stranger": true` for a
+ * gift wrap from a connection not authenticated as a member) or erasure
  * (`{"erase": [<id>, …], "at": …}`). It is read back on start; it is
  * rewritten without the erased and expired gift wraps (atomically, a
  * temporary file renamed over it) at start when there is anything to drop,
  * and at runtime when erased lines make up more than half of it. A last line
  * cut short by a crash is dropped.
  *
- * Writes are serialized; a deposit resolves once its line is on disk.
+ * Gift wraps from strangers have a share of each mailbox of their own
+ * ({@link MAX_STRANGER_MESSAGES}, {@link MAX_STRANGER_BYTES}): when it is
+ * full, the oldest of them make room. A deposit from a member makes room the
+ * same way when the mailbox is full, so that strangers can never keep the
+ * members' messages out.
+ *
+ * Writes are serialized; a deposit resolves once its line is on disk. After a
+ * write failed (the line may be cut short), the next write rewrites the file
+ * rather than append to it.
  * @module
  */
 import { join } from "@std/path";
@@ -36,6 +45,10 @@ export const MAX_WRAP_BYTES = 64 * 1024;
 export const MAX_MAILBOX_MESSAGES = 10_000;
 /** Most bytes of gift wraps one mailbox holds. */
 export const MAX_MAILBOX_BYTES = 32 * 1024 * 1024;
+/** Most gift wraps from strangers one mailbox holds. */
+export const MAX_STRANGER_MESSAGES = 1_000;
+/** Most bytes of gift wraps from strangers one mailbox holds. */
+export const MAX_STRANGER_BYTES = 4 * 1024 * 1024;
 /** Below this many bytes of erased lines the file is not rewritten at runtime. */
 const COMPACT_MIN_DEAD_BYTES = 1024 * 1024;
 
@@ -51,6 +64,16 @@ interface Entry {
   bytes: number;
   /** NIP-40 expiration, unix seconds. */
   expires?: number;
+  /** Deposited by a connection not authenticated as a member. */
+  stranger?: boolean;
+}
+
+/** Totals of one mailbox. */
+interface Totals {
+  messages: number;
+  bytes: number;
+  strangerMessages: number;
+  strangerBytes: number;
 }
 
 /** Options for tests. */
@@ -59,6 +82,8 @@ export interface MailboxOptions {
   now?: () => number;
   maxMessages?: number;
   maxBytes?: number;
+  maxStrangerMessages?: number;
+  maxStrangerBytes?: number;
 }
 
 /**
@@ -81,7 +106,11 @@ export function expirationOf(event: NostrEvent): number | undefined {
 
 /** Serialized size of an event in bytes. */
 export function sizeOf(event: NostrEvent): number {
-  return new TextEncoder().encode(JSON.stringify(event)).byteLength;
+  return byteLength(JSON.stringify(event));
+}
+
+function byteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
 }
 
 /** The mailboxes, in memory and on disk. */
@@ -90,10 +119,15 @@ export class FileMailbox implements Mailbox {
   readonly #byId = new Map<string, Entry>();
   /** Entries by recipient, in the order they were received. */
   readonly #byRecipient = new Map<string, Entry[]>();
+  readonly #totals = new Map<string, Totals>();
   readonly #listeners = new Set<(wrap: NostrEvent) => void>();
   readonly #now: () => number;
   readonly #maxMessages: number;
   readonly #maxBytes: number;
+  readonly #maxStrangerMessages: number;
+  readonly #maxStrangerBytes: number;
+  /** A write failed: the file may end in a cut line. */
+  #damaged = false;
   #writing: Promise<void> = Promise.resolve();
   /** Bytes of the file that hold erased gift wraps and erasures. */
   #deadBytes = 0;
@@ -105,6 +139,14 @@ export class FileMailbox implements Mailbox {
     this.#now = options.now ?? (() => Math.floor(Date.now() / 1000));
     this.#maxMessages = options.maxMessages ?? MAX_MAILBOX_MESSAGES;
     this.#maxBytes = options.maxBytes ?? MAX_MAILBOX_BYTES;
+    this.#maxStrangerMessages = Math.min(
+      options.maxStrangerMessages ?? MAX_STRANGER_MESSAGES,
+      this.#maxMessages,
+    );
+    this.#maxStrangerBytes = Math.min(
+      options.maxStrangerBytes ?? MAX_STRANGER_BYTES,
+      this.#maxBytes,
+    );
   }
 
   /**
@@ -168,7 +210,14 @@ export class FileMailbox implements Mailbox {
         dropped = true;
         continue;
       }
-      this.#insert({ wrap, recipient, at, bytes: sizeOf(wrap), expires });
+      this.#insert({
+        wrap,
+        recipient,
+        at,
+        bytes: sizeOf(wrap),
+        expires,
+        ...(record.stranger === true ? { stranger: true } : {}),
+      });
     }
     return dropped;
   }
@@ -179,6 +228,23 @@ export class FileMailbox implements Mailbox {
     if (!list) this.#byRecipient.set(entry.recipient, list = []);
     list.push(entry);
     this.#liveBytes += entry.bytes;
+    this.#count(entry, 1);
+  }
+
+  /** Adds (`sign` 1) or takes away (-1) an entry from its mailbox's totals. */
+  #count(entry: Entry, sign: 1 | -1): void {
+    let totals = this.#totals.get(entry.recipient);
+    if (!totals) {
+      totals = { messages: 0, bytes: 0, strangerMessages: 0, strangerBytes: 0 };
+      this.#totals.set(entry.recipient, totals);
+    }
+    totals.messages += sign;
+    totals.bytes += sign * entry.bytes;
+    if (entry.stranger) {
+      totals.strangerMessages += sign;
+      totals.strangerBytes += sign * entry.bytes;
+    }
+    if (totals.messages === 0) this.#totals.delete(entry.recipient);
   }
 
   #remove(id: string): Entry | undefined {
@@ -190,6 +256,7 @@ export class FileMailbox implements Mailbox {
     if (at >= 0) list.splice(at, 1);
     if (list.length === 0) this.#byRecipient.delete(entry.recipient);
     this.#liveBytes -= entry.bytes;
+    this.#count(entry, -1);
     return entry;
   }
 
@@ -204,7 +271,44 @@ export class FileMailbox implements Mailbox {
     }
   }
 
-  async deposit(wrap: NostrEvent): Promise<DepositResult> {
+  /**
+   * The oldest gift wraps from strangers in `recipient`'s mailbox to drop so
+   * that a gift wrap of `bytes` fits: within the strangers' share when
+   * `stranger`, and within the whole mailbox. `undefined` when dropping all
+   * of them would not be enough.
+   */
+  #toEvict(
+    recipient: string,
+    bytes: number,
+    stranger: boolean,
+  ): Entry[] | undefined {
+    const totals = this.#totals.get(recipient);
+    let messages = totals?.messages ?? 0;
+    let used = totals?.bytes ?? 0;
+    let strangerMessages = totals?.strangerMessages ?? 0;
+    let strangerBytes = totals?.strangerBytes ?? 0;
+    const fits = () =>
+      messages < this.#maxMessages && used + bytes <= this.#maxBytes &&
+      (!stranger || (strangerMessages < this.#maxStrangerMessages &&
+        strangerBytes + bytes <= this.#maxStrangerBytes));
+    const out: Entry[] = [];
+    for (const entry of this.#byRecipient.get(recipient) ?? []) {
+      if (fits()) break;
+      if (!entry.stranger) continue;
+      out.push(entry);
+      messages--;
+      used -= entry.bytes;
+      strangerMessages--;
+      strangerBytes -= entry.bytes;
+    }
+    return fits() ? out : undefined;
+  }
+
+  async deposit(
+    wrap: NostrEvent,
+    options: { stranger?: boolean } = {},
+  ): Promise<DepositResult> {
+    const stranger = options.stranger === true;
     if (this.#closed) throw new Error("the mailbox is closed");
     if (wrap.kind !== GIFT_WRAP_KIND) {
       return { status: "refused", reason: "invalid: not a gift wrap" };
@@ -235,22 +339,30 @@ export class FileMailbox implements Mailbox {
       };
     }
     this.#expire(recipient);
-    const usage = this.usage(recipient);
-    if (
-      usage.messages >= this.#maxMessages ||
-      usage.bytes + bytes > this.#maxBytes
-    ) {
+    const evicted = this.#toEvict(recipient, bytes, stranger);
+    if (!evicted) {
       return {
         status: "refused",
         reason: "blocked: the recipient's mailbox on this node is full",
       };
     }
-    const entry: Entry = { wrap, recipient, at: now, bytes, expires };
+    for (const old of evicted) this.#remove(old.wrap.id);
+    const mark = stranger ? { stranger: true } : {};
+    const entry: Entry = { wrap, recipient, at: now, bytes, expires, ...mark };
     this.#insert(entry);
+    let lines = JSON.stringify({ wrap, at: now, ...mark }) + "\n";
+    if (evicted.length > 0) {
+      const ids = evicted.map((old) => old.wrap.id);
+      const erasure = JSON.stringify({ erase: ids, at: now }) + "\n";
+      this.#deadBytes += byteLength(erasure) +
+        evicted.reduce((sum, old) => sum + old.bytes, 0);
+      lines = erasure + lines;
+    }
     try {
-      await this.#append(JSON.stringify({ wrap, at: now }) + "\n");
+      await this.#append(lines);
     } catch (error) {
       this.#remove(wrap.id);
+      for (const old of evicted) this.#insert(old);
       throw error;
     }
     for (const listener of [...this.#listeners]) {
@@ -299,35 +411,49 @@ export class FileMailbox implements Mailbox {
 
   async erase(recipient: string, ids: readonly string[]): Promise<number> {
     if (this.#closed) throw new Error("the mailbox is closed");
-    const erased: string[] = [];
+    const erased: Entry[] = [];
     for (const id of new Set(ids)) {
       const entry = this.#byId.get(id);
       if (!entry || entry.recipient !== recipient) continue;
       this.#remove(id);
       this.#deadBytes += entry.bytes;
-      erased.push(id);
+      erased.push(entry);
     }
     if (erased.length === 0) return 0;
-    const line = JSON.stringify({ erase: erased, at: this.#now() }) + "\n";
-    this.#deadBytes += line.length;
-    if (
-      this.#deadBytes > COMPACT_MIN_DEAD_BYTES &&
-      this.#deadBytes > this.#liveBytes
-    ) {
-      await this.#rewrite();
-    } else {
-      await this.#append(line);
+    const line = JSON.stringify({
+      erase: erased.map((entry) => entry.wrap.id),
+      at: this.#now(),
+    }) + "\n";
+    this.#deadBytes += byteLength(line);
+    try {
+      if (
+        this.#deadBytes > COMPACT_MIN_DEAD_BYTES &&
+        this.#deadBytes > this.#liveBytes
+      ) {
+        await this.#rewrite();
+      } else {
+        await this.#append(line);
+      }
+    } catch (error) {
+      // Not erased on disk: keep them in memory too, as after a restart.
+      for (const entry of erased) this.#insert(entry);
+      throw error;
     }
     return erased.length;
   }
 
   usage(recipient: string): MailboxUsage {
-    const list = this.#byRecipient.get(recipient) ?? [];
+    this.#expire(recipient);
+    const totals = this.#totals.get(recipient);
     return {
-      messages: list.length,
-      bytes: list.reduce((sum, entry) => sum + entry.bytes, 0),
+      messages: totals?.messages ?? 0,
+      bytes: totals?.bytes ?? 0,
       maxMessages: this.#maxMessages,
       maxBytes: this.#maxBytes,
+      strangerMessages: totals?.strangerMessages ?? 0,
+      strangerBytes: totals?.strangerBytes ?? 0,
+      maxStrangerMessages: this.#maxStrangerMessages,
+      maxStrangerBytes: this.#maxStrangerBytes,
     };
   }
 
@@ -342,12 +468,19 @@ export class FileMailbox implements Mailbox {
     await this.#writing.catch(() => {});
   }
 
-  /** Appends a line, after the writes before it. */
-  #append(line: string): Promise<void> {
+  /**
+   * Appends lines, after the writes before it. After a failed write the file
+   * is rewritten instead: it may end in a cut line, which the appended one
+   * would be joined to.
+   */
+  #append(lines: string): Promise<void> {
+    if (this.#damaged) return this.#rewrite();
     const run = this.#writing.then(() =>
-      Deno.writeTextFile(this.path, line, { append: true, mode: 0o600 })
+      Deno.writeTextFile(this.path, lines, { append: true, mode: 0o600 })
     );
-    this.#writing = run.catch(() => {});
+    this.#writing = run.catch(() => {
+      this.#damaged = true;
+    });
     return run;
   }
 
@@ -356,7 +489,13 @@ export class FileMailbox implements Mailbox {
     const run = this.#writing.then(async () => {
       const lines = [...this.#byId.values()]
         .sort((a, b) => a.at - b.at)
-        .map((entry) => JSON.stringify({ wrap: entry.wrap, at: entry.at }))
+        .map((entry) =>
+          JSON.stringify({
+            wrap: entry.wrap,
+            at: entry.at,
+            ...(entry.stranger ? { stranger: true } : {}),
+          })
+        )
         .join("\n");
       const temporary = `${this.path}.tmp`;
       await Deno.writeTextFile(temporary, lines ? lines + "\n" : "", {
@@ -364,8 +503,11 @@ export class FileMailbox implements Mailbox {
       });
       await Deno.rename(temporary, this.path);
       this.#deadBytes = 0;
+      this.#damaged = false;
     });
-    this.#writing = run.catch(() => {});
+    this.#writing = run.catch(() => {
+      this.#damaged = true;
+    });
     return run;
   }
 }
@@ -391,5 +533,8 @@ function isWrap(value: unknown): value is NostrEvent {
     typeof value.id === "string" && HEX64.test(value.id) &&
     typeof value.pubkey === "string" && typeof value.sig === "string" &&
     typeof value.content === "string" &&
-    typeof value.created_at === "number" && Array.isArray(value.tags);
+    typeof value.created_at === "number" && Array.isArray(value.tags) &&
+    value.tags.every((tag) =>
+      Array.isArray(tag) && tag.every((item) => typeof item === "string")
+    );
 }

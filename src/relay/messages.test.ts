@@ -98,6 +98,12 @@ Deno.test("anybody may leave a gift wrap for the owner; only the owner reads it"
     );
     // Never in the graph store.
     assertEquals(harness.store.has(wrap.id), false);
+    // From an unauthenticated connection: counted against the strangers'
+    // share of the mailbox.
+    assertEquals(
+      harness.mailbox!.usage(harness.owner.pubkey).strangerMessages,
+      1,
+    );
 
     const reader = await harness.connect();
     // A filter without kinds does not reach the mailbox.

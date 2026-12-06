@@ -670,6 +670,11 @@ export interface MailboxUsage {
   bytes: number;
   maxMessages: number;
   maxBytes: number;
+  /** Of these, the gift wraps from strangers, and their share's limits. */
+  strangerMessages: number;
+  strangerBytes: number;
+  maxStrangerMessages: number;
+  maxStrangerBytes: number;
 }
 
 /**
@@ -682,9 +687,14 @@ export interface MailboxUsage {
 export interface Mailbox {
   /**
    * Keep a gift wrap for its recipient (its one `p` tag). The caller has
-   * verified the signature and the shape.
+   * verified the signature and the shape. `stranger`: it comes from a
+   * connection not authenticated as a member, and counts against the
+   * strangers' share of the mailbox, whose oldest gift wraps make room.
    */
-  deposit(wrap: NostrEvent): Promise<DepositResult>;
+  deposit(
+    wrap: NostrEvent,
+    options?: { stranger?: boolean },
+  ): Promise<DepositResult>;
   /**
    * The kept gift wraps matching any of the filters, newest first. Every
    * filter must name its recipients with `#p`; one without matches nothing.

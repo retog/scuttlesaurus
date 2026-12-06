@@ -106,7 +106,7 @@ Deno.test("messages api: the mailbox of the caller, and erasing from it", async 
       await call(fixture, undefined, "GET", "/api/status"),
       200,
     ) as Record<string, unknown>;
-    assertEquals(status.messages, { enabled: true, powBits: 0 });
+    assertEquals(status.messages, { enabled: true, powBits: 16 });
   } finally {
     await fixture.close();
   }

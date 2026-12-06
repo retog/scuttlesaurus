@@ -150,3 +150,78 @@ Deno.test("mailbox: expired gift wraps are not served and a cut line is dropped"
     await reopened.close();
   });
 });
+
+Deno.test("mailbox: strangers have a share of their own; its oldest make room, and members always get in", async () => {
+  await withDir(async (dir) => {
+    const alice = pubkey();
+    const options = { maxMessages: 4, maxStrangerMessages: 2 };
+    const mailbox = await openMailbox(dir, options);
+    const s1 = wrap(alice, { createdAt: 1 });
+    const s2 = wrap(alice, { createdAt: 2 });
+    const s3 = wrap(alice, { createdAt: 3 });
+    assertEquals(await mailbox.deposit(s1, { stranger: true }), {
+      status: "stored",
+    });
+    await mailbox.deposit(s2, { stranger: true });
+    // The strangers' share is full: the oldest of theirs makes room.
+    assertEquals(await mailbox.deposit(s3, { stranger: true }), {
+      status: "stored",
+    });
+    const ids = () =>
+      mailbox.query([{ "#p": [alice] }]).map((e) => e.id).sort();
+    assertEquals(ids(), [s2.id, s3.id].sort());
+    assertEquals(mailbox.usage(alice).strangerMessages, 2);
+
+    // Members fill the rest; once the mailbox is full, a member's message
+    // still gets in, in place of the oldest stranger's.
+    const m1 = wrap(alice, { createdAt: 10 });
+    const m2 = wrap(alice, { createdAt: 11 });
+    const m3 = wrap(alice, { createdAt: 12 });
+    await mailbox.deposit(m1);
+    await mailbox.deposit(m2);
+    assertEquals(await mailbox.deposit(m3), { status: "stored" });
+    assertEquals(ids(), [s3.id, m1.id, m2.id, m3.id].sort());
+    // A stranger's now pushes out only a stranger's.
+    const s4 = wrap(alice, { createdAt: 4 });
+    assertEquals(await mailbox.deposit(s4, { stranger: true }), {
+      status: "stored",
+    });
+    assertEquals(ids(), [s4.id, m1.id, m2.id, m3.id].sort());
+    // Members only, and full: refused.
+    await mailbox.deposit(wrap(alice, { createdAt: 13 }));
+    assertEquals(
+      (await mailbox.deposit(wrap(alice, { createdAt: 14 }))).status,
+      "refused",
+    );
+    const before = ids();
+    await mailbox.close();
+
+    // The evictions and the strangers' marks survive a restart.
+    const again = await openMailbox(dir, options);
+    assertEquals(
+      again.query([{ "#p": [alice] }]).map((e) => e.id).sort(),
+      before,
+    );
+    assertEquals(again.usage(alice).strangerMessages, 0);
+    await again.close();
+  });
+});
+
+Deno.test("mailbox: a record with malformed tags is dropped, not fatal", async () => {
+  await withDir(async (dir) => {
+    const alice = pubkey();
+    const good = wrap(alice);
+    const bad = { ...wrap(alice), tags: [null] };
+    await Deno.writeTextFile(
+      join(dir, MAILBOX_FILE),
+      JSON.stringify({ wrap: bad, at: 1 }) + "\n" +
+        JSON.stringify({ wrap: good, at: 2 }) + "\n",
+    );
+    const mailbox = await openMailbox(dir);
+    assertEquals(
+      mailbox.query([{ "#p": [alice] }]).map((e) => e.id),
+      [good.id],
+    );
+    await mailbox.close();
+  });
+});

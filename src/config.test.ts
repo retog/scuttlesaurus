@@ -646,7 +646,7 @@ Deno.test("message settings come from the environment and are locked", () =>
 Deno.test("message settings can be changed at runtime", () =>
   withDataDir(async (dir) => {
     const manager = await loadConfig({ DATA_DIR: dir });
-    assertEquals(manager.config.messages, { enabled: true, powBits: 0 });
+    assertEquals(manager.config.messages, { enabled: true, powBits: 16 });
     await manager.update({ messages: { powBits: 8 } });
     assertEquals(manager.config.messages, { enabled: true, powBits: 8 });
     const again = await loadConfig({ DATA_DIR: dir });

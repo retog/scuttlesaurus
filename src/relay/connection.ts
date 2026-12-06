@@ -421,7 +421,7 @@ export class ClientConnection {
         }
       }
       try {
-        const result = await mailbox.deposit(wrap);
+        const result = await mailbox.deposit(wrap, { stranger: !member });
         switch (result.status) {
           case "stored":
             return this.#send(["OK", id, true, ""]);

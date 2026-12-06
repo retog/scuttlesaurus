@@ -79,7 +79,7 @@ const DEFAULTS: Raw = {
     logDays: 365,
   },
   community: { joinRequests: "off", visitorPosts: "off" },
-  messages: { enabled: true, powBits: 0 },
+  messages: { enabled: true, powBits: 16 },
 };
 
 /** The settings that `config.json` holds and `update` may change. */
