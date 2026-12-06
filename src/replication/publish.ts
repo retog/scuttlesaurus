@@ -57,7 +57,7 @@ export async function publishEvent(
   context: PublishContext,
   event: NostrEvent,
 ): Promise<PublishResult[]> {
-  const { config, options } = context;
+  const { config } = context;
   if (!config.replication.enabled) return [];
   let targets: string[];
   try {
@@ -66,6 +66,21 @@ export async function publishEvent(
     console.error("replication: could not look up relays:", describe(error));
     return [];
   }
+  return await publishToRelays(context, event, targets);
+}
+
+/**
+ * Send `event` to the given relays, at most {@link MAX_PUBLISH_RELAYS} of
+ * them, and report per relay; empty when replication is off. Never throws.
+ */
+export async function publishToRelays(
+  context: PublishContext,
+  event: NostrEvent,
+  relays: string[],
+): Promise<PublishResult[]> {
+  const { config, options } = context;
+  if (!config.replication.enabled) return [];
+  const targets = relayUrls(relays).slice(0, MAX_PUBLISH_RELAYS);
   return await Promise.all(targets.map(async (url): Promise<PublishResult> => {
     try {
       const open = context.openConnection(url);
@@ -79,7 +94,7 @@ export async function publishEvent(
 }
 
 /** Connect to `url` for this one event, within the publish timeout. */
-async function publishOnce(
+export async function publishOnce(
   url: string,
   event: NostrEvent,
   options: ResolvedOptions,

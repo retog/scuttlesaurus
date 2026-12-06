@@ -59,6 +59,11 @@ export interface NodeStatus {
   community: string | null;
   /** Hosted discussions: origins (the node's own first) and visitor lane. */
   discussions: { origins: string[]; visitors: Lane };
+  /**
+   * Private messages (docs/MESSAGES.md); absent on a node that predates
+   * them.
+   */
+  messages?: { enabled: boolean; powBits: number };
 }
 
 /** Response of `GET /api/graph`. */
@@ -81,6 +86,8 @@ export interface NodeSettings {
   discussions?: DiscussionsConfig;
   /** `id` is `null` (or absent) without a community. */
   community?: Omit<CommunityConfig, "id"> & { id?: string | null };
+  /** Absent on a node that predates private messages. */
+  messages?: { enabled: boolean; powBits: number };
 }
 
 /** Response of `GET /api/config` and of `PUT /api/config`. */
@@ -234,4 +241,34 @@ export async function eraseDiscussionLog(before?: number): Promise<void> {
     method: "DELETE",
     auth: true,
   });
+}
+
+// --- Private messages (docs/MESSAGES.md) ----------------------------------------
+
+/** `GET /api/messages/mailbox`: the caller's mailbox on the node. */
+export interface MailboxInfo {
+  /** Whether the node keeps private messages for the caller. */
+  mailbox: boolean;
+  messages: number;
+  bytes: number;
+  maxMessages: number;
+  maxBytes: number;
+}
+
+/** `GET /api/messages/mailbox` (NIP-98, signed by the caller). */
+export function getMailbox(): Promise<MailboxInfo> {
+  return request<MailboxInfo>("/api/messages/mailbox", { auth: true });
+}
+
+/**
+ * `POST /api/messages/erase` (NIP-98): erase gift wraps from the caller's
+ * mailbox. Resolves to how many were erased.
+ */
+export async function eraseMessages(ids: readonly string[]): Promise<number> {
+  const answer = await request<{ erased: number }>("/api/messages/erase", {
+    method: "POST",
+    body: { ids },
+    auth: true,
+  });
+  return answer.erased;
 }

@@ -6,6 +6,7 @@
 import type {
   Config,
   EventStore,
+  Filter,
   NostrEvent,
   PublishResult,
   ReplicationStatus,
@@ -14,7 +15,12 @@ import type {
   SocialGraph,
 } from "../types.ts";
 import { type ReplicatorOptions, resolveOptions } from "./options.ts";
-import { publishEvent } from "./publish.ts";
+import {
+  type PublishContext,
+  publishEvent,
+  publishToRelays,
+} from "./publish.ts";
+import { lookupEvents } from "./lookup.ts";
 import { effectiveAuthors, Run } from "./run.ts";
 
 /** The implementation behind {@link createReplicator}. */
@@ -83,11 +89,23 @@ export class NodeReplicator implements Replicator {
   }
 
   publish(event: NostrEvent): Promise<PublishResult[]> {
-    return publishEvent({
+    return publishEvent(this.#publishContext(), event);
+  }
+
+  publishTo(event: NostrEvent, relays: string[]): Promise<PublishResult[]> {
+    return publishToRelays(this.#publishContext(), event, relays);
+  }
+
+  lookup(filters: Filter[]): Promise<NostrEvent[]> {
+    return lookupEvents(this.#publishContext(), filters);
+  }
+
+  #publishContext(): PublishContext {
+    return {
       events: this.#events,
       config: this.#config,
       options: this.#options,
       openConnection: (url) => this.#run?.openConnection(url),
-    }, event);
+    };
   }
 }

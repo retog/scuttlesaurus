@@ -94,6 +94,8 @@ export async function makeFixture(
       relays: [],
     }),
     publish: () => Promise.resolve([]),
+    publishTo: () => Promise.resolve([]),
+    lookup: () => Promise.resolve([]),
   };
   const community = options.community?.(config) ?? ownerOnlyRoles(config);
   const discussions = await openDiscussions({

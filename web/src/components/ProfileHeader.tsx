@@ -2,13 +2,15 @@
  * The top of a profile: banner, avatar, name, NIP-05, the social distance
  * ("you", "owner", "following", "2 hops" or "outside your habitat"), the bio,
  * the website, the npub with a copy button, the counts, and who among the
- * viewer's follows follows this person. The actions are the follow button, or
- * "Edit profile" on the viewer's own profile.
+ * viewer's follows follows this person. The actions are the follow button and
+ * "Message" (a private message), or "Edit profile" on the viewer's own
+ * profile.
  *
  * @module
  */
-import { Copy, Globe, Pencil } from "lucide-preact";
+import { Copy, Globe, Mail, Pencil } from "lucide-preact";
 import { useState } from "preact/hooks";
+import { conversationPath } from "../lib/messages.ts";
 import { type ProfileStats } from "../lib/people.ts";
 import { formatCount } from "../lib/format.ts";
 import { hopLabel } from "./HopBadge.tsx";
@@ -165,6 +167,13 @@ export function ProfileHeader(props: ProfileHeaderProps) {
               : (
                 <>
                   <CommunityMemberButton pubkey={pubkey} name={name} />
+                  {viewer && (
+                    <IconButton
+                      label={`Send ${name} a private message`}
+                      to={conversationPath([pubkey])}
+                      icon={<Mail size={18} />}
+                    />
+                  )}
                   <FollowButton
                     pubkey={pubkey}
                     name={name}
