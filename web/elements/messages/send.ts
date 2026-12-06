@@ -25,6 +25,16 @@ export interface SendOutcome {
   message: string;
 }
 
+/**
+ * Whether authenticating may turn a refusal into acceptance: one that asks
+ * for it, or a proof of work or rate that authenticated members are spared
+ * (the node sends its challenge with those too).
+ */
+export function authMayHelp(message: string | undefined): boolean {
+  return needsAuth(message) || !!message?.startsWith("pow:") ||
+    !!message?.startsWith("rate-limited:");
+}
+
 /** Options of {@link sendWraps}. */
 export interface SendOptions {
   /** Authenticate with this signer when the relay asks; otherwise refuse. */
@@ -59,9 +69,15 @@ export async function sendWraps(
     );
     const refused = wraps
       .map((w, i) => ({ w, i }))
-      .filter(({ i }) => !answers[i].ok && needsAuth(answers[i].message));
+      .filter(({ i }) => !answers[i].ok && authMayHelp(answers[i].message));
     if (refused.length > 0 && options.auth) {
-      const auth = await session.authenticate(options.auth, timeoutMs);
+      let auth: { ok: boolean };
+      try {
+        auth = await session.authenticate(options.auth, timeoutMs);
+      } catch {
+        // Declined in the signer, for instance: the refusals stand.
+        auth = { ok: false };
+      }
       if (auth.ok) {
         const again = await Promise.all(
           refused.map(({ w }) => session.publish(w.wrap, timeoutMs)),

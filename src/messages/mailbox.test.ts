@@ -225,3 +225,77 @@ Deno.test("mailbox: a record with malformed tags is dropped, not fatal", async (
     await mailbox.close();
   });
 });
+
+Deno.test("mailbox: concurrent deposits keep the quota", async () => {
+  await withDir(async (dir) => {
+    const alice = pubkey();
+    const mailbox = await openMailbox(dir, { maxMessages: 2 });
+    const results = await Promise.all(
+      [1, 2, 3, 4].map((i) => mailbox.deposit(wrap(alice, { createdAt: i }))),
+    );
+    assertEquals(results.filter((r) => r.status === "stored").length, 2);
+    assertEquals(mailbox.usage(alice).messages, 2);
+    // The same gift wrap twice at once is kept once.
+    const bob = pubkey();
+    const same = wrap(bob);
+    const twice = await Promise.all([
+      mailbox.deposit(same),
+      mailbox.deposit(same),
+    ]);
+    assertEquals(twice.map((r) => r.status).sort(), ["duplicate", "stored"]);
+    await mailbox.close();
+  });
+});
+
+Deno.test("mailbox: after a failed write the next one writes the file anew", async () => {
+  await withDir(async (dir) => {
+    const alice = pubkey();
+    const path = join(dir, MAILBOX_FILE);
+    const mailbox = await openMailbox(dir);
+    const first = wrap(alice, { createdAt: 1 });
+    await mailbox.deposit(first);
+    // The file cannot be appended to (a directory stands in its place).
+    await Deno.remove(path);
+    await Deno.mkdir(path);
+    const lost = wrap(alice, { createdAt: 2 });
+    let failed = false;
+    try {
+      await mailbox.deposit(lost);
+    } catch {
+      failed = true;
+    }
+    assertEquals(failed, true);
+    // Not kept in memory either: as on disk.
+    assertEquals(mailbox.query([{ "#p": [alice] }]).map((e) => e.id), [
+      first.id,
+    ]);
+    await Deno.remove(path);
+    const later = wrap(alice, { createdAt: 3 });
+    assertEquals(await mailbox.deposit(later), { status: "stored" });
+    await mailbox.close();
+    const again = await openMailbox(dir);
+    assertEquals(
+      again.query([{ "#p": [alice] }]).map((e) => e.id),
+      [later.id, first.id],
+    );
+    await again.close();
+  });
+});
+
+Deno.test("mailbox: strangers' turnover does not grow the file without bound", async () => {
+  await withDir(async (dir) => {
+    const alice = pubkey();
+    const mailbox = await openMailbox(dir, { maxStrangerMessages: 2 });
+    const big = "x".repeat(40_000);
+    for (let i = 0; i < 80; i++) {
+      await mailbox.deposit(wrap(alice, { createdAt: i, content: big }), {
+        stranger: true,
+      });
+    }
+    await mailbox.close();
+    const size = (await Deno.stat(join(dir, MAILBOX_FILE))).size;
+    // 80 deposits of 40 kB would be 3.2 MB appended; compaction keeps the
+    // file near the 1 MiB threshold.
+    assertEquals(size < 1_500_000, true, `${size} bytes`);
+  });
+});

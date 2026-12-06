@@ -28,6 +28,7 @@ import type {
 } from "../types.ts";
 import { staticGraph, testConfig } from "../testing/mod.ts";
 import { createRelayServer } from "./mod.ts";
+import { rememberClient } from "../client_address.ts";
 import { ownerOnlyRoles } from "../community/mod.ts";
 import { openDiscussions } from "../discussions/mod.ts";
 import { type FileMailbox, openMailbox } from "../messages/mod.ts";
@@ -474,7 +475,13 @@ export async function withRelay(
   });
   const server = Deno.serve(
     { port: 0, hostname: "127.0.0.1", onListen: () => {} },
-    (request) => relay.handleUpgrade(request),
+    (request, info) => {
+      // As the node's HTTP handler does, so that the relay knows the peer
+      // (which NIP-42 on loopback needs). Only with messages: otherwise the
+      // connections of a test keep the per-address limits apart.
+      if (options.messages) rememberClient(request, info.remoteAddr);
+      return relay.handleUpgrade(request);
+    },
   );
   const clients: RelayClient[] = [];
   const harness: RelayHarness = {

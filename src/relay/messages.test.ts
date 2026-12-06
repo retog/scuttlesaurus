@@ -280,13 +280,56 @@ Deno.test("NIP-11 lists private messages and authentication while they are on", 
 Deno.test("AUTH: the relay tag is checked against the public URL, else only on loopback", () => {
   const plain = testConfig();
   const pub = testConfig({ publicUrl: "https://node.example" });
+  const local = "127.0.0.1";
   // The public URL wins over whatever host the client connected with.
-  assertEquals(authHost(pub, "https://evil.example"), "node.example");
+  assertEquals(
+    authHost(pub, "https://evil.example", "203.0.113.5"),
+    "node.example",
+  );
   // Without one, a client-chosen host is not trusted…
-  assertEquals(authHost(plain, "https://evil.example"), undefined);
-  assertEquals(authHost(plain, undefined), undefined);
-  // …except on the loopback interface (development).
-  assertEquals(authHost(plain, "http://localhost:8080"), "localhost");
-  assertEquals(authHost(plain, "http://127.0.0.1:8080"), "127.0.0.1");
-  assertEquals(authHost(plain, "http://[::1]:8080"), "[::1]");
+  assertEquals(authHost(plain, "https://evil.example", local), undefined);
+  assertEquals(authHost(plain, undefined, local), undefined);
+  // …except on the loopback interface (development): a loopback host name,
+  // from a client on loopback.
+  assertEquals(authHost(plain, "http://localhost:8080", local), "localhost");
+  assertEquals(authHost(plain, "http://127.0.0.1:8080", local), "127.0.0.1");
+  assertEquals(authHost(plain, "http://[::1]:8080", "0:0:0:0::/64"), "[::1]");
+  // `Host: localhost` from elsewhere is the client's own claim.
+  assertEquals(
+    authHost(plain, "http://localhost:8080", "203.0.113.5"),
+    undefined,
+  );
+  assertEquals(authHost(plain, "http://localhost:8080", "unknown"), undefined);
+  assertEquals(authHost(plain, "http://localhost:8080", undefined), undefined);
+});
+
+Deno.test("a filter asking for gift wraps and other kinds keeps its one limit", async () => {
+  await withRelay(async (harness) => {
+    const me = harness.owner.pubkey;
+    const now = Math.floor(Date.now() / 1000);
+    // One gift wrap in the mailbox, one note for me in the store: newer.
+    const wrap = giftWrap(me, { createdAt: now - 7200 });
+    await harness.mailbox!.deposit(wrap);
+    const note = signedEvent(harness.friend, {
+      kind: 1,
+      content: "hi",
+      tags: [["p", me]],
+      createdAt: now - 60,
+    });
+    await harness.store.add(note);
+
+    const reader = await harness.connect();
+    const nonce = await challenge(reader, me);
+    assertEquals(
+      (await authenticate(harness, reader, harness.owner, nonce))[2],
+      true,
+    );
+    reader.send(["REQ", "mix", { kinds: [1, 1059], "#p": [me], limit: 1 }]);
+    assertEquals(await reader.next(), ["EVENT", "mix", plain(note)]);
+    assertEquals(await reader.next(), ["EOSE", "mix"]);
+    reader.send(["REQ", "all", { kinds: [1, 1059], "#p": [me], limit: 5 }]);
+    assertEquals(await reader.next(), ["EVENT", "all", plain(note)]);
+    assertEquals(await reader.next(), ["EVENT", "all", plain(wrap)]);
+    assertEquals(await reader.next(), ["EOSE", "all"]);
+  }, { messages: true });
 });

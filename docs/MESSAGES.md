@@ -91,8 +91,9 @@ public URL (`PUBLIC_URL`). Its pubkey is then authenticated on this connection.
 Without a public URL the relay does not know its own address: the host the
 client connected to comes from the client (its `Host` header), so a relay that
 passes a challenge on to its own users could name itself in it. The relay then
-trusts the host only on the loopback interface (`localhost`, `127.0.0.1`,
-`[::1]`; development), and refuses every other `AUTH` with `restricted: …`.
+trusts the host only on the loopback interface: a loopback name (`localhost`,
+`127.0.0.1`, `[::1]`) from a client that connects from loopback itself
+(development), and refuses every other `AUTH` with `restricted: …`.
 
 ### Receiving a gift wrap (`EVENT`, kind 1059)
 

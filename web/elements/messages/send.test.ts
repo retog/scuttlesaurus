@@ -82,3 +82,26 @@ Deno.test("a relay that cannot be reached gives failed outcomes", async () => {
   assertEquals(outcomes.length, 1);
   assertEquals(outcomes[0].ok, false);
 });
+
+Deno.test("a member refused for proof of work authenticates and is taken; a declined signer leaves the refusal", async () => {
+  await withRelay(async (harness) => {
+    const owner = keySigner(harness.owner.secretKey);
+    // The owner writes to themselves without mining: a stranger would need
+    // 16 bits (an unmined wrap meets them once in 65 536).
+    const rumor = createRumor(owner.pubkey, [harness.owner.pubkey], "note");
+    const wraps = await wrapMessage(owner, rumor);
+    const declined = await sendWraps(harness.url, wraps, {
+      auth: () => Promise.reject(new Error("declined")),
+    });
+    assertEquals(declined[0].ok, false);
+    assertStringIncludes(declined[0].message, "pow:");
+    const outcomes = await sendWraps(harness.url, wraps, {
+      auth: (template) =>
+        Promise.resolve(finalizeEvent(template, harness.owner.secretKey)),
+    });
+    assertEquals(outcomes[0].ok, true);
+  }, {
+    messages: true,
+    configOverrides: { messages: { enabled: true, powBits: 16 } },
+  });
+});

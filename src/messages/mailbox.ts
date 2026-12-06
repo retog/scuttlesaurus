@@ -128,6 +128,7 @@ export class FileMailbox implements Mailbox {
   readonly #maxStrangerBytes: number;
   /** A write failed: the file may end in a cut line. */
   #damaged = false;
+  /** The deposits, erasures and writes, one after another. */
   #writing: Promise<void> = Promise.resolve();
   /** Bytes of the file that hold erased gift wraps and erasures. */
   #deadBytes = 0;
@@ -166,7 +167,7 @@ export class FileMailbox implements Mailbox {
       throw error;
     }
     const dropped = mailbox.#load(text);
-    if (dropped) await mailbox.#rewrite();
+    if (dropped) await mailbox.#exclusive(() => mailbox.#snapshot());
     return mailbox;
   }
 
@@ -320,7 +321,6 @@ export class FileMailbox implements Mailbox {
         reason: "invalid: a gift wrap needs exactly one p tag with a pubkey",
       };
     }
-    if (this.#byId.has(wrap.id)) return { status: "duplicate" };
     const bytes = sizeOf(wrap);
     if (bytes > MAX_WRAP_BYTES) {
       return {
@@ -338,33 +338,44 @@ export class FileMailbox implements Mailbox {
         reason: "invalid: the gift wrap has expired",
       };
     }
-    this.#expire(recipient);
-    const evicted = this.#toEvict(recipient, bytes, stranger);
-    if (!evicted) {
-      return {
-        status: "refused",
-        reason: "blocked: the recipient's mailbox on this node is full",
-      };
-    }
-    for (const old of evicted) this.#remove(old.wrap.id);
-    const mark = stranger ? { stranger: true } : {};
-    const entry: Entry = { wrap, recipient, at: now, bytes, expires, ...mark };
-    this.#insert(entry);
-    let lines = JSON.stringify({ wrap, at: now, ...mark }) + "\n";
-    if (evicted.length > 0) {
-      const ids = evicted.map((old) => old.wrap.id);
-      const erasure = JSON.stringify({ erase: ids, at: now }) + "\n";
-      this.#deadBytes += byteLength(erasure) +
-        evicted.reduce((sum, old) => sum + old.bytes, 0);
-      lines = erasure + lines;
-    }
-    try {
-      await this.#append(lines);
-    } catch (error) {
-      this.#remove(wrap.id);
-      for (const old of evicted) this.#insert(old);
-      throw error;
-    }
+    // Checking the quota, changing memory, writing and undoing on a failed
+    // write run as one, one deposit or erasure after another: concurrent
+    // deposits could otherwise both fit a mailbox only one fits, or undo
+    // each other's changes.
+    const result = await this.#exclusive(async (): Promise<DepositResult> => {
+      if (this.#byId.has(wrap.id)) return { status: "duplicate" };
+      this.#expire(recipient);
+      const evicted = this.#toEvict(recipient, bytes, stranger);
+      if (!evicted) {
+        return {
+          status: "refused",
+          reason: "blocked: the recipient's mailbox on this node is full",
+        };
+      }
+      for (const old of evicted) this.#remove(old.wrap.id);
+      const mark = stranger ? { stranger: true } : {};
+      const at = this.#now();
+      this.#insert({ wrap, recipient, at, bytes, expires, ...mark });
+      let lines = JSON.stringify({ wrap, at, ...mark }) + "\n";
+      const deadBefore = this.#deadBytes;
+      if (evicted.length > 0) {
+        const ids = evicted.map((old) => old.wrap.id);
+        const erasure = JSON.stringify({ erase: ids, at }) + "\n";
+        this.#deadBytes += byteLength(erasure) +
+          evicted.reduce((sum, old) => sum + old.bytes, 0);
+        lines = erasure + lines;
+      }
+      try {
+        await this.#persist(lines);
+      } catch (error) {
+        this.#remove(wrap.id);
+        for (const old of evicted) this.#insert(old);
+        this.#deadBytes = deadBefore;
+        throw error;
+      }
+      return { status: "stored" };
+    });
+    if (result.status !== "stored") return result;
     for (const listener of [...this.#listeners]) {
       try {
         listener(wrap);
@@ -411,35 +422,32 @@ export class FileMailbox implements Mailbox {
 
   async erase(recipient: string, ids: readonly string[]): Promise<number> {
     if (this.#closed) throw new Error("the mailbox is closed");
-    const erased: Entry[] = [];
-    for (const id of new Set(ids)) {
-      const entry = this.#byId.get(id);
-      if (!entry || entry.recipient !== recipient) continue;
-      this.#remove(id);
-      this.#deadBytes += entry.bytes;
-      erased.push(entry);
-    }
-    if (erased.length === 0) return 0;
-    const line = JSON.stringify({
-      erase: erased.map((entry) => entry.wrap.id),
-      at: this.#now(),
-    }) + "\n";
-    this.#deadBytes += byteLength(line);
-    try {
-      if (
-        this.#deadBytes > COMPACT_MIN_DEAD_BYTES &&
-        this.#deadBytes > this.#liveBytes
-      ) {
-        await this.#rewrite();
-      } else {
-        await this.#append(line);
+    return await this.#exclusive(async () => {
+      const erased: Entry[] = [];
+      const deadBefore = this.#deadBytes;
+      for (const id of new Set(ids)) {
+        const entry = this.#byId.get(id);
+        if (!entry || entry.recipient !== recipient) continue;
+        this.#remove(id);
+        this.#deadBytes += entry.bytes;
+        erased.push(entry);
       }
-    } catch (error) {
-      // Not erased on disk: keep them in memory too, as after a restart.
-      for (const entry of erased) this.#insert(entry);
-      throw error;
-    }
-    return erased.length;
+      if (erased.length === 0) return 0;
+      const line = JSON.stringify({
+        erase: erased.map((entry) => entry.wrap.id),
+        at: this.#now(),
+      }) + "\n";
+      this.#deadBytes += byteLength(line);
+      try {
+        await this.#persist(line);
+      } catch (error) {
+        // Not erased on disk: keep them in memory too, as after a restart.
+        for (const entry of erased) this.#insert(entry);
+        this.#deadBytes = deadBefore;
+        throw error;
+      }
+      return erased.length;
+    });
   }
 
   usage(recipient: string): MailboxUsage {
@@ -469,46 +477,59 @@ export class FileMailbox implements Mailbox {
   }
 
   /**
-   * Appends lines, after the writes before it. After a failed write the file
-   * is rewritten instead: it may end in a cut line, which the appended one
-   * would be joined to.
+   * Runs `task` after every deposit, erasure and write before it, alone. A
+   * failure is the caller's; the next task runs all the same.
    */
-  #append(lines: string): Promise<void> {
-    if (this.#damaged) return this.#rewrite();
-    const run = this.#writing.then(() =>
-      Deno.writeTextFile(this.path, lines, { append: true, mode: 0o600 })
-    );
-    this.#writing = run.catch(() => {
-      this.#damaged = true;
-    });
+  #exclusive<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.#writing.then(task);
+    this.#writing = run.then(() => {}, () => {});
     return run;
   }
 
-  /** Writes the file anew with the gift wraps kept now, after earlier writes. */
-  #rewrite(): Promise<void> {
-    const run = this.#writing.then(async () => {
-      const lines = [...this.#byId.values()]
-        .sort((a, b) => a.at - b.at)
-        .map((entry) =>
-          JSON.stringify({
-            wrap: entry.wrap,
-            at: entry.at,
-            ...(entry.stranger ? { stranger: true } : {}),
-          })
-        )
-        .join("\n");
-      const temporary = `${this.path}.tmp`;
-      await Deno.writeTextFile(temporary, lines ? lines + "\n" : "", {
-        mode: 0o600,
-      });
-      await Deno.rename(temporary, this.path);
-      this.#deadBytes = 0;
-      this.#damaged = false;
-    });
-    this.#writing = run.catch(() => {
+  /**
+   * Writes `lines` (inside {@link #exclusive}): appended, or the whole file
+   * written anew when a write failed before (the file may end in a cut line,
+   * which an appended one would be joined to) or when erased lines make up
+   * more than half of it (and over 1 MiB).
+   */
+  async #persist(lines: string): Promise<void> {
+    if (
+      this.#damaged ||
+      (this.#deadBytes > COMPACT_MIN_DEAD_BYTES &&
+        this.#deadBytes > this.#liveBytes)
+    ) {
+      return await this.#snapshot();
+    }
+    try {
+      await Deno.writeTextFile(this.path, lines, { append: true, mode: 0o600 });
+    } catch (error) {
       this.#damaged = true;
+      throw error;
+    }
+  }
+
+  /**
+   * Writes the file anew with the gift wraps kept now (inside
+   * {@link #exclusive}), atomically.
+   */
+  async #snapshot(): Promise<void> {
+    const lines = [...this.#byId.values()]
+      .sort((a, b) => a.at - b.at)
+      .map((entry) =>
+        JSON.stringify({
+          wrap: entry.wrap,
+          at: entry.at,
+          ...(entry.stranger ? { stranger: true } : {}),
+        })
+      )
+      .join("\n");
+    const temporary = `${this.path}.tmp`;
+    await Deno.writeTextFile(temporary, lines ? lines + "\n" : "", {
+      mode: 0o600,
     });
-    return run;
+    await Deno.rename(temporary, this.path);
+    this.#deadBytes = 0;
+    this.#damaged = false;
   }
 }
 

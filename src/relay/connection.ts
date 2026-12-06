@@ -342,7 +342,11 @@ export class ClientConnection {
     if ("error" in parsed) {
       return this.#send(["OK", id, false, withMachinePrefix(parsed.error)]);
     }
-    const host = authHost(this.#options.config, this.#source.origin);
+    const host = authHost(
+      this.#options.config,
+      this.#source.origin,
+      this.#source.client,
+    );
     if (host === undefined) {
       return this.#send([
         "OK",
@@ -481,10 +485,11 @@ export class ClientConnection {
    */
   #split(
     filters: Filter[],
-  ): { filters: Filter[]; privateFilters: Filter[] } | { refusal: string } {
+  ): Split | { refusal: string } {
     const { config, mailbox } = this.#options;
     const open: Filter[] = [];
     const privateFilters: Filter[] = [];
+    const mixed: Split["mixed"] = [];
     for (const filter of filters) {
       const kinds = filter.kinds;
       if (!Array.isArray(kinds) || !kinds.includes(GIFT_WRAP_KIND)) {
@@ -492,7 +497,10 @@ export class ClientConnection {
         continue;
       }
       const others = kinds.filter((kind) => kind !== GIFT_WRAP_KIND);
-      if (others.length > 0) open.push({ ...filter, kinds: others });
+      const openPart = others.length > 0
+        ? { ...filter, kinds: others }
+        : undefined;
+      if (openPart) open.push(openPart);
       if (!config.messages.enabled || !mailbox) continue;
       const recipients = filter["#p"];
       if (
@@ -507,9 +515,40 @@ export class ClientConnection {
             "auth-required: gift wraps are served to their recipient only; authenticate and ask with #p",
         };
       }
-      privateFilters.push({ ...filter, kinds: [GIFT_WRAP_KIND] });
+      // The mailbox has no default limit of its own: the store's applies.
+      const limit = Math.min(filter.limit ?? config.maxLimit, config.maxLimit);
+      const privatePart = { ...filter, kinds: [GIFT_WRAP_KIND], limit };
+      privateFilters.push(privatePart);
+      if (openPart) mixed.push({ open: openPart, private: privatePart, limit });
     }
-    return { filters: open, privateFilters };
+    return { filters: open, privateFilters, mixed };
+  }
+
+  /**
+   * The stored events of a subscription, newest first. A filter that asked
+   * for gift wraps and other kinds is answered from both, within its one
+   * limit: its two parts are queried apart and cut together.
+   */
+  async #stored(split: Split): Promise<NostrEvent[]> {
+    const { events, mailbox } = this.#options;
+    const mixedOpen = new Set(split.mixed.map((m) => m.open));
+    const mixedPrivate = new Set(split.mixed.map((m) => m.private));
+    const plain = split.filters.filter((f) => !mixedOpen.has(f));
+    const plainPrivate = split.privateFilters.filter((f) =>
+      !mixedPrivate.has(f)
+    );
+    let stored = plain.length > 0 ? await events.query(plain) : [];
+    if (mailbox && plainPrivate.length > 0) {
+      stored = mergeNewest(stored, mailbox.query(plainPrivate));
+    }
+    for (const part of split.mixed) {
+      const both = mergeNewest(
+        await events.query([part.open]),
+        mailbox ? mailbox.query([part.private]) : [],
+      ).slice(0, part.limit);
+      stored = mergeNewest(stored, both);
+    }
+    return dedupe(stored);
   }
 
   /** The `OK` for an event the store has settled, and what follows it. */
@@ -587,7 +626,7 @@ export class ClientConnection {
       this.#subscriptions.delete(id);
       return this.#send(["CLOSED", id, split.refusal]);
     }
-    void this.#runSubscription(id, split.filters, split.privateFilters);
+    void this.#runSubscription(id, split);
   }
 
   /**
@@ -595,26 +634,15 @@ export class ClientConnection {
    * fall between the two. Events that arrive meanwhile are buffered, and those
    * the stored query already returned are not sent twice.
    */
-  async #runSubscription(
-    id: string,
-    filters: Filter[],
-    privateFilters: Filter[] = [],
-  ): Promise<void> {
+  async #runSubscription(id: string, split: Split): Promise<void> {
+    const { filters, privateFilters } = split;
     const subscription: Subscription = { filters, privateFilters, buffer: [] };
     this.#subscriptions.set(id, subscription);
     if (this.#options.config.nostrConnect) this.#watchRecipients(filters);
 
     let stored: NostrEvent[];
     try {
-      stored = filters.length > 0
-        ? await this.#options.events.query(filters)
-        : [];
-      if (privateFilters.length > 0 && this.#options.mailbox) {
-        stored = mergeNewest(
-          stored,
-          this.#options.mailbox.query(privateFilters),
-        );
-      }
+      stored = await this.#stored(split);
     } catch (error) {
       if (this.#subscriptions.get(id) === subscription) {
         this.#subscriptions.delete(id);
@@ -710,6 +738,22 @@ export class ClientConnection {
 }
 
 /** Two lists of events, each newest first, as one list newest first. */
+/** The filters of a subscription, split between the store and the mailbox. */
+interface Split {
+  /** For the event store. */
+  filters: Filter[];
+  /** For the mailbox: kind 1059, with a limit. */
+  privateFilters: Filter[];
+  /** The two parts of each filter that asked for both, and its limit. */
+  mixed: { open: Filter; private: Filter; limit: number }[];
+}
+
+/** Events without repeats, in their order. */
+function dedupe(events: NostrEvent[]): NostrEvent[] {
+  const seen = new Set<string>();
+  return events.filter((e) => !seen.has(e.id) && (seen.add(e.id), true));
+}
+
 function mergeNewest(a: NostrEvent[], b: NostrEvent[]): NostrEvent[] {
   if (b.length === 0) return a;
   if (a.length === 0) return b;
@@ -720,23 +764,32 @@ function mergeNewest(a: NostrEvent[], b: NostrEvent[]): NostrEvent[] {
 
 /** Host names of the loopback interface, accepted without a public URL. */
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
+/** Client keys (`clientKey`) of the loopback interface. */
+const LOOPBACK_CLIENT = /^(127(\.\d{1,3}){3}|0:0:0:0::\/64)$/;
 
 /**
  * The host name an authentication's `relay` tag must name (NIP-42): that of
  * the configured public URL. Without one, the host the client connected to is
  * trusted only on the loopback interface (development): elsewhere it comes
  * from the client's `Host` header, so a relay that passes a challenge on to
- * its own users could name itself and have their answers accepted here.
+ * its own users could name itself and have their answers accepted here. The
+ * host must be a loopback name and the client must connect from the
+ * loopback interface itself (`client`, its address key), since the `Host`
+ * header alone is the client's to choose.
  * `undefined` when no host can be trusted; authentication is then refused.
  */
 export function authHost(
   config: Config,
   origin: string | undefined,
+  client: string | undefined,
 ): string | undefined {
   try {
     if (config.publicUrl) return new URL(config.publicUrl).hostname;
     const host = origin ? new URL(origin).hostname : undefined;
-    return host && LOOPBACK.test(host) ? host : undefined;
+    return host && LOOPBACK.test(host) && client &&
+        LOOPBACK_CLIENT.test(client)
+      ? host
+      : undefined;
   } catch {
     return undefined;
   }
