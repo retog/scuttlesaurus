@@ -155,11 +155,29 @@ function pickVoice(lang: string | undefined): SpeechSynthesisVoice | undefined {
   const chosen = voiceUri.value
     ? all.find((v) => v.voiceURI === voiceUri.value)
     : undefined;
-  if (chosen) return chosen;
-  if (!lang) return undefined;
-  const base = lang.toLowerCase().split("-")[0];
-  return all.find((v) => v.lang.toLowerCase() === lang.toLowerCase()) ??
-    all.find((v) => v.lang.toLowerCase().split(/[-_]/)[0] === base);
+  return chosen ?? (lang ? voiceFor(all, lang) : undefined);
+}
+
+/**
+ * The voice to read `lang` with: the system's default voice where it speaks
+ * the language (the first in the list may be a novelty voice; macOS lists
+ * "Albert" first), else one of the exact region, else one of the language.
+ * Pure; exported for tests.
+ */
+export function voiceFor<
+  V extends Pick<SpeechSynthesisVoice, "lang" | "default">,
+>(
+  all: readonly V[],
+  lang: string,
+): V | undefined {
+  // Some platforms (Android) write "de_DE".
+  const norm = (tag: string) => tag.toLowerCase().replace(/_/g, "-");
+  const wanted = norm(lang);
+  const base = wanted.split("-")[0];
+  const exact = all.filter((v) => norm(v.lang) === wanted);
+  const same = all.filter((v) => norm(v.lang).split("-")[0] === base);
+  return exact.find((v) => v.default) ?? same.find((v) => v.default) ??
+    exact[0] ?? same[0];
 }
 
 /** Says the current chunk of the current item, then moves on. */

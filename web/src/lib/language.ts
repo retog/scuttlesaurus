@@ -236,6 +236,104 @@ const STOPWORDS: Record<string, readonly string[]> = {
     "isso",
     "foi",
   ],
+  // The Scandinavian languages share many short words with Dutch and
+  // English; without their own lists they would be taken for those.
+  sv: [
+    "och",
+    "att",
+    "det",
+    "är",
+    "som",
+    "på",
+    "inte",
+    "jag",
+    "för",
+    "med",
+    "har",
+    "till",
+    "av",
+    "den",
+    "var",
+    "men",
+    "om",
+    "så",
+    "ett",
+    "vi",
+    "kan",
+    "när",
+    "hade",
+    "efter",
+    "också",
+    "mycket",
+    "här",
+    "då",
+    "eller",
+    "sig",
+  ],
+  da: [
+    "og",
+    "at",
+    "det",
+    "er",
+    "som",
+    "på",
+    "ikke",
+    "jeg",
+    "for",
+    "med",
+    "har",
+    "til",
+    "af",
+    "den",
+    "var",
+    "men",
+    "om",
+    "så",
+    "et",
+    "vi",
+    "kan",
+    "når",
+    "havde",
+    "efter",
+    "også",
+    "meget",
+    "her",
+    "da",
+    "eller",
+    "sig",
+  ],
+  no: [
+    "og",
+    "at",
+    "det",
+    "er",
+    "som",
+    "på",
+    "ikke",
+    "jeg",
+    "for",
+    "med",
+    "har",
+    "til",
+    "av",
+    "den",
+    "var",
+    "men",
+    "om",
+    "så",
+    "et",
+    "vi",
+    "kan",
+    "når",
+    "hadde",
+    "etter",
+    "også",
+    "mye",
+    "her",
+    "da",
+    "eller",
+    "seg",
+  ],
 };
 
 const LOOKUP = new Map<string, string[]>();
@@ -251,7 +349,8 @@ for (const [lang, words] of Object.entries(STOPWORDS)) {
  * Pure; exported for tests.
  */
 export function guessLanguage(text: string): string | undefined {
-  const words = text.toLowerCase().match(/\p{L}+/gu) ?? [];
+  // NFC, so that a decomposed "für" is one word.
+  const words = text.normalize("NFC").toLowerCase().match(/\p{L}+/gu) ?? [];
   const score = new Map<string, number>();
   let hits = 0;
   for (const word of words) {
@@ -281,25 +380,31 @@ interface DetectorFactory {
   create(): Promise<Detector>;
 }
 
-let builtIn: Promise<Detector | null> | undefined;
+let builtIn: Detector | undefined;
+let pending: Promise<Detector | null> | undefined;
 
 /**
  * The browser's detector, when it is ready without a download (a download
- * may only start from a user gesture, which a loading player is not).
+ * may only start from a user gesture, which a loading player is not). Only a
+ * created detector is kept: one not ready yet is asked about again later.
  */
 function browserDetector(): Promise<Detector | null> {
-  builtIn ??= (async () => {
+  if (builtIn) return Promise.resolve(builtIn);
+  pending ??= (async () => {
     const factory = (globalThis as { LanguageDetector?: DetectorFactory })
       .LanguageDetector;
     if (!factory) return null;
     try {
       if (await factory.availability() !== "available") return null;
-      return await factory.create();
+      builtIn = await factory.create();
+      return builtIn;
     } catch {
       return null;
+    } finally {
+      pending = undefined;
     }
   })();
-  return builtIn;
+  return pending;
 }
 
 /** Below this, the browser's detector is not trusted. */

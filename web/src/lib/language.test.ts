@@ -22,6 +22,27 @@ Deno.test("common words tell the language of a sentence", () => {
   }
 });
 
+Deno.test("Scandinavian text is not taken for Dutch or English", () => {
+  assertEquals(
+    guessLanguage(
+      "Jag tycker att det är en bra dag i dag och vi går ut i parken.",
+    ),
+    "sv",
+  );
+  // Danish and Norwegian are too close to tell apart: no answer, not Dutch.
+  assertEquals(
+    guessLanguage(
+      "Det er en god dag, og vi er i byen i dag. Det er koldt men det er fint.",
+    ),
+    undefined,
+  );
+});
+
+Deno.test("decomposed accents still count", () => {
+  const nfd = "Das ist für mich, und für dich auch nicht.".normalize("NFD");
+  assertEquals(guessLanguage(nfd), "de");
+});
+
 Deno.test("too little evidence gives no language", () => {
   assertEquals(guessLanguage("Guten Morgen!"), undefined);
   assertEquals(guessLanguage("https://example.com 🎉"), undefined);

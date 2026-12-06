@@ -63,6 +63,18 @@ function writtenText(content: string): string {
   ).join("");
 }
 
+/**
+ * Spoken text without the player's own English notes ("(link to …)",
+ * "(image)", "(code example)" …), which would make every text look a little
+ * like English. Exported for tests.
+ */
+export function withoutAnnotations(text: string): string {
+  return text.replace(
+    /\((?:link(?: to [^)]*)?|image(?:: [^)]*)?|video|quoted note|linked article|code example|no text)\)/g,
+    " ",
+  );
+}
+
 /** The pubkeys {@link noteItem} needs names for. */
 function notePeople(note: NoteRow): string[] {
   return [
@@ -109,7 +121,7 @@ export async function articleItem(
     label: article.title,
     paragraphs: [...head, `By ${nameOf(article.pubkey)}.`, ...text],
     path: articlePath(article.naddr),
-  }, [...head, ...text].join("\n"));
+  }, withoutAnnotations([...head, ...text].join("\n")));
 }
 
 /** How a source pages through a list. */
