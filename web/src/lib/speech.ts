@@ -12,6 +12,7 @@
  * @module
  */
 import { computed, signal } from "@preact/signals";
+import { browserLanguage } from "./language.ts";
 import { chunkText, MAX_CHUNK } from "./speech_text.ts";
 
 /** One thing to read: a note or an article. */
@@ -22,7 +23,10 @@ export interface SpeechItem {
   label: string;
   /** The text, in paragraphs; chunked by the player. */
   paragraphs: string[];
-  /** BCP 47 language of the text, when known. */
+  /**
+   * BCP 47 language of the text, when known (tagged or detected); without
+   * it the browser's language is used.
+   */
   lang?: string;
   /** In-app path of the item, for the player's link. */
   path?: string;
@@ -171,11 +175,14 @@ function speak(): void {
   const mine = ++generation;
   speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(r.chunks[r.chunk]);
-  const voice = pickVoice(item.lang);
+  // Not the page's `lang` (always "en"): the reader's own language is the
+  // better guess for text whose language is unknown.
+  const lang = item.lang ?? browserLanguage();
+  const voice = pickVoice(lang);
   if (voice) {
     utterance.voice = voice;
     utterance.lang = voice.lang;
-  } else if (item.lang) utterance.lang = item.lang;
+  } else if (lang) utterance.lang = lang;
   utterance.rate = rate.value;
   utterance.onend = () => {
     if (mine !== generation || run !== r) return;
