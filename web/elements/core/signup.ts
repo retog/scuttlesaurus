@@ -229,6 +229,46 @@ export interface MigrateIo {
    * `undefined` when there is none. Optional (tests).
    */
   current?: (node: string, pubkey: string) => Promise<Event | undefined>;
+  /**
+   * Whether the node takes uploads (its status says Blossom is on).
+   * Optional (tests): assumed when absent.
+   */
+  uploads?: (node: string) => Promise<boolean>;
+  /** Unix milliseconds (tests). */
+  now?: () => number;
+}
+
+/** After a failed move, the next try waits this long, doubled each time. */
+export const MIGRATE_RETRY_MS = 60 * 60 * 1000;
+const MIGRATE_RETRY_MAX_MS = 24 * 60 * 60 * 1000;
+const RETRY_KEY = "ss-migrate-retry";
+
+interface RetryState {
+  pubkey: string;
+  /** Unix milliseconds before which no move is tried. */
+  at: number;
+  wait: number;
+}
+
+function readRetry(pubkey: string): RetryState | undefined {
+  try {
+    const state = JSON.parse(localStorage.getItem(RETRY_KEY) ?? "null");
+    return state?.pubkey === pubkey && typeof state.at === "number" &&
+        typeof state.wait === "number"
+      ? state
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeRetry(state: RetryState | undefined): void {
+  try {
+    if (state) localStorage.setItem(RETRY_KEY, JSON.stringify(state));
+    else localStorage.removeItem(RETRY_KEY);
+  } catch {
+    // storage unavailable: try again next time
+  }
 }
 
 function contentOf(event: Event | undefined): Record<string, unknown> {
@@ -263,8 +303,10 @@ let migrating: Promise<boolean> | undefined;
  * elsewhere), its fields are the ones kept; when that profile has a picture
  * already, the kept one is dropped without being uploaded.
  * Idempotent: resolves `false` when there is nothing to do, and runs once at
- * a time. A failure leaves the picture kept, so the next page load tries
- * again.
+ * a time. A node that takes no uploads (no Blossom) is not asked: the
+ * picture stays kept in this browser. A failure leaves the picture kept and
+ * the next try waits an hour, then two, up to a day, instead of asking again
+ * on every page load.
  */
 export function migrateProfile(
   node: string,
@@ -275,37 +317,61 @@ export function migrateProfile(
     const picture = localPicture();
     const pubkey = storedKeyPubkey();
     if (!picture || !pubkey || session.value?.pubkey !== pubkey) return false;
-    let kept = localProfile();
-    const current = await io.current?.(node, pubkey);
-    if (current && current.created_at > (kept?.created_at ?? 0)) {
-      kept = current;
-      if (typeof contentOf(current).picture === "string") {
-        keepLocalProfile(current);
-        dropLocalPicture();
-        return false;
-      }
+    const now = io.now?.() ?? Date.now();
+    const retry = readRetry(pubkey);
+    if (retry && now < retry.at) return false;
+    if (io.uploads && !(await io.uploads(node).catch(() => false))) {
+      return false;
     }
-    const url = await io.upload(node, dataUrlBlob(picture));
-    const fields = contentOf(kept);
-    const event = await signEvent({
-      kind: 0,
-      // Newer than the profile the node wrote from the request (2.15), and
-      // than any newer one on the relay.
-      created_at: Math.max(
-        Math.floor(Date.now() / 1000),
-        (kept?.created_at ?? 0) + 1,
-      ),
-      tags: [],
-      content: JSON.stringify({ ...fields, picture: url }),
-    });
-    await io.publish(node, event);
-    keepLocalProfile(event);
-    dropLocalPicture();
-    return true;
+    try {
+      return await move(node, io, picture, pubkey);
+    } catch (error) {
+      const wait = retry
+        ? Math.min(retry.wait * 2, MIGRATE_RETRY_MAX_MS)
+        : MIGRATE_RETRY_MS;
+      writeRetry({ pubkey, at: now + wait, wait });
+      throw error;
+    }
   })().finally(() => {
     migrating = undefined;
   });
   return migrating;
+}
+
+async function move(
+  node: string,
+  io: MigrateIo,
+  picture: string,
+  pubkey: string,
+): Promise<boolean> {
+  let kept = localProfile();
+  const current = await io.current?.(node, pubkey);
+  if (current && current.created_at > (kept?.created_at ?? 0)) {
+    kept = current;
+    if (typeof contentOf(current).picture === "string") {
+      keepLocalProfile(current);
+      dropLocalPicture();
+      return false;
+    }
+  }
+  const url = await io.upload(node, dataUrlBlob(picture));
+  const fields = contentOf(kept);
+  const event = await signEvent({
+    kind: 0,
+    // Newer than the profile the node wrote from the request (2.15), and
+    // than any newer one on the relay.
+    created_at: Math.max(
+      Math.floor(Date.now() / 1000),
+      (kept?.created_at ?? 0) + 1,
+    ),
+    tags: [],
+    content: JSON.stringify({ ...fields, picture: url }),
+  });
+  await io.publish(node, event);
+  keepLocalProfile(event);
+  dropLocalPicture();
+  writeRetry(undefined);
+  return true;
 }
 
 /** Whether the viewer is a local identity of the sign-up (2.16, `<ss-join>`). */

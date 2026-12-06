@@ -624,8 +624,11 @@ When the node's relay has a newer kind 0 of the person than the kept one (they
 edited their profile elsewhere), its fields are used instead of the kept ones;
 when that profile has a picture, the kept picture is dropped and nothing is
 uploaded. That newer profile supersedes the one the node wrote from the request
-([2.15](#215-api)). A failure leaves the picture kept; the next page load tries
-again. Without a picture nothing is moved.
+([2.15](#215-api)). A node whose status says Blossom is off is not asked: the
+picture stays in the browser. A failure leaves the picture kept; the next try
+waits an hour, then twice as long each time, up to a day (kept in
+`localStorage`), so that a node that refuses uploads is not asked on every page
+load. Without a picture nothing is moved.
 
 Default English strings of the sign-up: "Already using Nostr?", "Sign in with
 Nostr", "Your name (optional)", "Your picture (optional)", "About you
@@ -1191,17 +1194,17 @@ recomputed, requests of pubkeys that are now members are erased.
 **The requester's profile.** The relay refuses events of authors outside the
 node's graph ([2.11](#211-admission-and-removal)), so a newcomer cannot publish
 a profile before being admitted. A join request MAY therefore carry `profile`:
-the caller's kind 0 event. The node answers `400` unless it is a validly signed
-event of kind 0 by the caller, its content is a JSON object, its `created_at` is
-at most 15 minutes ahead, and it takes at most 8 KiB as JSON. The node keeps it
-with the request (of a repeated request's profile and the one sent before, the
-one with the later `created_at` stays), returns it in
-`GET /api/community/requests` so that moderators see who asks, and, when roles
-are recomputed and the requester is a member, writes it to the graph like any
-event (an older one than the graph has changes nothing), checking its signature
-again, before it erases the request. If the profile cannot be written, the
-request is kept (and no longer listed) and writing it is tried again at the next
-pruning. A rejected request takes its profile with it.
+the caller's kind 0 event. When `profile` is present (also as `null`), the node
+answers `400` unless it is a validly signed event of kind 0 by the caller, its
+content is a JSON object, its `created_at` is at most 15 minutes ahead, and it
+takes at most 8 KiB as JSON. The node keeps it with the request (of a repeated
+request's profile and the one sent before, the one with the later `created_at`
+stays), returns it in `GET /api/community/requests` so that moderators see who
+asks, and, when roles are recomputed and the requester is a member, writes it to
+the graph like any event (an older one than the graph has changes nothing),
+checking its signature again, before it erases the request. If the profile
+cannot be written, the request is kept (and no longer listed) and writing it is
+tried again at the next pruning. A rejected request takes its profile with it.
 
 A join request is not a Nostr event. NIP-43 defines one, but its events carry
 the protected tag of NIP-70, which a relay may accept only after authenticating
