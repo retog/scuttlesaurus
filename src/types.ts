@@ -513,6 +513,11 @@ export interface JoinRequest {
   /** Unix seconds, the node's clock. */
   receivedAt: number;
   client?: string;
+  /**
+   * The requester's profile (kind 0, signed by them, verified), written to
+   * the graph once they are a member: the relay refuses it before.
+   */
+  profile?: NostrEvent;
 }
 
 /** What a moderator did, as the moderation log records it. */
@@ -625,11 +630,15 @@ export interface Discussions {
   requests(): Promise<JoinRequest[]>;
   /** Whether the pubkey has a pending join request. */
   hasRequest(pubkey: string): boolean;
-  /** A join request of `pubkey`, sent from the client address `client`. */
+  /**
+   * A join request of `pubkey`, sent from the client address `client`, with
+   * the requester's verified profile (kind 0 of `pubkey`) if they sent one.
+   */
   requestToJoin(
     pubkey: string,
     message: string,
     client: string,
+    profile?: NostrEvent,
   ): Promise<JoinOutcome>;
   /** Erase a join request; false when there is none. */
   rejectRequest(pubkey: string, call: ModeratorCall): Promise<boolean>;

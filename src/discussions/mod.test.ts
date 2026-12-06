@@ -892,6 +892,41 @@ Deno.test("join requests: outcomes, replacing, and erasing", () =>
     assertEquals(await discussions.requests(), []);
   }));
 
+Deno.test("join requests: a profile is kept and written to the graph on admission", () =>
+  withDiscussions(async ({ discussions, events, roles, community, reopen }) => {
+    const visitor = keyPair();
+    const profile = signedEvent(visitor, {
+      kind: 0,
+      content: JSON.stringify({ name: "Lena" }),
+    });
+    await discussions.requestToJoin(visitor.pubkey, "hi", "a", profile);
+    // A repeated request without a profile keeps the one sent before.
+    await discussions.requestToJoin(visitor.pubkey, "again", "a");
+    assertEquals(
+      (await discussions.requests()).map((r) => [r.message, r.profile?.id]),
+      [["again", profile.id]],
+    );
+    assertFalse(events.has(profile.id));
+    // Survives a restart.
+    const reopened = await reopen();
+    assertEquals((await reopened.requests())[0].profile?.id, profile.id);
+
+    // Somebody else's profile is refused.
+    let refused = false;
+    try {
+      await reopened.requestToJoin(keyPair().pubkey, "", "a", profile);
+    } catch {
+      refused = true;
+    }
+    assert(refused);
+
+    roles.members = [member.pubkey, visitor.pubkey];
+    community.changed();
+    await reopened.requests();
+    assertEquals(await reopened.requests(), []);
+    assert(events.has(profile.id));
+  }));
+
 Deno.test("join requests: five per client address and hour", () =>
   withDiscussions(async ({ discussions, clock }) => {
     for (let i = 0; i < 5; i++) {

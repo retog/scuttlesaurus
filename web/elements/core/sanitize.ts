@@ -103,6 +103,15 @@ export function isHttpUrl(value: string): boolean {
 }
 
 /**
+ * Whether `value` is a raster image as a base64 `data:` URL (PNG, JPEG or
+ * WebP; never SVG, which can carry scripts): the profile picture a person
+ * keeps in the browser until they are admitted (2.8, 2.17).
+ */
+export function isRasterDataUrl(value: string): boolean {
+  return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(value);
+}
+
+/**
  * Whether `value` may stand in a URL attribute of a template: a relative URL,
  * or an absolute `http:` or `https:` URL.
  */
@@ -141,6 +150,7 @@ export function templateAttributeAllowed(name: string, value: string): boolean {
   if (lower.startsWith("on") || lower === "style" || lower === "srcdoc") {
     return false;
   }
+  if (lower === "src" && isRasterDataUrl(value)) return true;
   if (URL_ATTRIBUTES.has(lower)) return isSafeTemplateUrl(value);
   if (lower === "srcset" || lower === "imagesrcset") {
     return value.split(",").every((part) =>

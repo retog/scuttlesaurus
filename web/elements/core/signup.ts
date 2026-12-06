@@ -1,0 +1,270 @@
+/**
+ * The simple sign-up of the sign-in dialog (`dialog.ts`): for people who do
+ * not know Nostr. Contract: `docs/SITES.md`, 2.8, 2.15 and 2.17.
+ *
+ * It creates a key kept in this browser (on-site only), signs a profile
+ * (kind 0) with the name if one was given, and, when the page's node has a
+ * community that takes join requests, sends one carrying that profile: the
+ * node's relay takes the profile only once the person is admitted. The key is
+ * not shown to the person.
+ *
+ * The profile may carry about, website and a picture. Until the person is
+ * admitted, the relay and Blossom take nothing of theirs, so the picture is
+ * kept in this browser as a small `data:` URL (downscaled here) and shown
+ * from there; the profile sent with the request has no picture.
+ * {@link migrateProfile} moves it to the node on the first page load after
+ * admission: it uploads the picture to the node's Blossom and publishes a
+ * newer kind 0 with its URL, which supersedes the one the node wrote from the
+ * request.
+ *
+ * @module
+ */
+import type { Event } from "@nostr/tools/core";
+import {
+  createIdentity,
+  dropLocalPicture,
+  isSignedUpIdentity,
+  keepLocalPicture,
+  keepLocalProfile,
+  localPicture,
+  localProfile,
+  markSignedUp,
+  session,
+  signEvent,
+  storedKeyPubkey,
+} from "../../src/lib/session.ts";
+import { errorMessage, nodeRequest } from "./nip98.ts";
+import { type Community, invalidateNode, nodeCommunity } from "./node.ts";
+
+/** Longest name put in the profile. */
+export const MAX_NAME = 100;
+/** Longest message to the moderators the node accepts (2.15). */
+export const MAX_MESSAGE = 500;
+
+/** Longest about text put in the profile. */
+export const MAX_ABOUT = 500;
+/** Edge of the kept picture, in pixels. */
+export const PICTURE_SIZE = 256;
+/** Largest kept picture as a `data:` URL, in characters. */
+export const MAX_PICTURE_CHARS = 120_000;
+
+/** What the sign-up sends. */
+export interface SignupInput {
+  /** Display name; empty for none. */
+  name: string;
+  /** A few words for the moderators; empty for none. */
+  message: string;
+  /** About the person; empty for none. */
+  about?: string;
+  /** A website (http or https); empty for none. */
+  website?: string;
+  /** The picture, downscaled ({@link downscalePicture}); empty for none. */
+  picture?: string;
+}
+
+/** The profile fields of `input` (without the picture), trimmed. */
+export function profileFields(input: SignupInput): Record<string, string> {
+  const out: Record<string, string> = {};
+  const name = input.name.trim().slice(0, MAX_NAME);
+  if (name) {
+    out.name = name;
+    out.display_name = name;
+  }
+  const about = (input.about ?? "").trim().slice(0, MAX_ABOUT);
+  if (about) out.about = about;
+  const website = normalizeWebsite(input.website ?? "");
+  if (website) out.website = website;
+  return out;
+}
+
+/** An http(s) URL from what the person typed (`example.org` too), or "". */
+export function normalizeWebsite(value: string): string {
+  const text = value.trim();
+  if (!text) return "";
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(text)
+    ? text
+    : `https://${text}`;
+  try {
+    const url = new URL(withScheme);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    return url.href;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Downscale an image file to at most {@link PICTURE_SIZE} pixels on its
+ * longer edge, as a WebP (else JPEG) `data:` URL small enough to keep in the
+ * browser's storage. Browser only (canvas).
+ */
+export async function downscalePicture(file: Blob): Promise<string> {
+  if (!file.type.startsWith("image/")) throw new Error("Not a picture.");
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(
+    1,
+    PICTURE_SIZE / Math.max(bitmap.width, bitmap.height),
+  );
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = globalThis.document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("This browser cannot resize pictures.");
+  context.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close?.();
+  for (
+    const [type, quality] of [["image/webp", 0.82], ["image/jpeg", 0.8], [
+      "image/jpeg",
+      0.6,
+    ]] as const
+  ) {
+    const url = canvas.toDataURL(type, quality);
+    if (url.startsWith(`data:${type}`) && url.length <= MAX_PICTURE_CHARS) {
+      return url;
+    }
+  }
+  throw new Error("The picture is too large.");
+}
+
+/** The outcome of {@link signUp}. */
+export interface SignupResult {
+  pubkey: string;
+  /** `none`: no join request was sent (no node, no community, requests off). */
+  request: "pending" | "member" | "none";
+}
+
+/** Whether `community` takes join requests. */
+export function takesRequests(community: Community | null): boolean {
+  return community?.joinRequests === "moderated";
+}
+
+/**
+ * Sign up: create the key (or, after a failed request, reuse the key created
+ * by the previous attempt, `retryKey`), sign the profile and ask to join the
+ * community of `node`. Throws with the node's message when the request is
+ * refused; the person is signed in with the new key by then.
+ */
+export async function signUp(
+  node: string | null,
+  input: SignupInput,
+  retryKey?: string,
+): Promise<SignupResult> {
+  const fields = profileFields(input);
+  const message = input.message.trim();
+  if ([...message].length > MAX_MESSAGE) {
+    throw new Error(
+      `The message is longer than ${MAX_MESSAGE} characters.`,
+    );
+  }
+  let pubkey: string;
+  let profile: Event | undefined;
+  if (
+    retryKey && storedKeyPubkey() === retryKey &&
+    session.value?.pubkey === retryKey
+  ) {
+    pubkey = retryKey;
+    profile = localProfile();
+  } else {
+    const created = createIdentity(
+      Object.keys(fields).length > 0 || input.picture
+        ? { profile: fields }
+        : {},
+    );
+    pubkey = created.pubkey;
+    profile = created.profile;
+    markSignedUp();
+    if (input.picture) keepLocalPicture(input.picture);
+  }
+  if (!node) return { pubkey, request: "none" };
+  const community = await nodeCommunity(node).catch(() => null);
+  if (!takesRequests(community)) return { pubkey, request: "none" };
+  const response = await nodeRequest(node, "/api/community/requests", {
+    method: "POST",
+    json: profile ? { message, profile } : { message },
+    sign: signEvent,
+  });
+  if (response.status === 202 || response.status === 200) {
+    await response.body?.cancel();
+    invalidateNode(node);
+    return { pubkey, request: response.status === 202 ? "pending" : "member" };
+  }
+  let text = await errorMessage(response);
+  if (response.status === 429) {
+    const wait = Number(response.headers.get("retry-after"));
+    if (Number.isFinite(wait) && wait > 0) {
+      text += ` Try again in ${Math.ceil(wait / 60)} minutes.`;
+    }
+  }
+  throw new Error(text);
+}
+
+/** How {@link migrateProfile} reaches the node (replaceable in tests). */
+export interface MigrateIo {
+  /** Upload to the node's Blossom (`PUT /upload`); resolves with the URL. */
+  upload: (node: string, blob: Blob) => Promise<string>;
+  /** Publish to the node's relay; rejects on a refusal. */
+  publish: (node: string, event: Event) => Promise<void>;
+}
+
+/** A `data:` URL as a Blob. */
+export function dataUrlBlob(dataUrl: string): Blob {
+  const [head, data] = dataUrl.split(",", 2);
+  const type = /^data:([^;]+);base64$/.exec(head)?.[1];
+  if (!type || data === undefined) throw new Error("not a base64 data URL");
+  const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  return new Blob([bytes], { type });
+}
+
+let migrating: Promise<boolean> | undefined;
+
+/**
+ * Once the person who signed up here is a member of the node's community,
+ * move their profile to the node: upload the kept picture to Blossom, sign a
+ * kind 0 with the kept fields and its URL, newer than the one the node wrote
+ * from the request, publish it, then drop the kept picture. Without a kept
+ * picture there is nothing to move: the node wrote the request's profile.
+ * Idempotent: resolves `false` when there is nothing to do, and runs once at
+ * a time. A failure leaves the picture kept, so the next page load tries
+ * again.
+ */
+export function migrateProfile(
+  node: string,
+  io: MigrateIo,
+): Promise<boolean> {
+  if (migrating) return migrating;
+  migrating = (async () => {
+    const picture = localPicture();
+    const pubkey = storedKeyPubkey();
+    if (!picture || !pubkey || session.value?.pubkey !== pubkey) return false;
+    const url = await io.upload(node, dataUrlBlob(picture));
+    const kept = localProfile();
+    let fields: Record<string, unknown> = {};
+    try {
+      fields = kept ? JSON.parse(kept.content) : {};
+    } catch {
+      fields = {};
+    }
+    const event = await signEvent({
+      kind: 0,
+      // Newer than the profile the node wrote from the request (2.15).
+      created_at: Math.max(
+        Math.floor(Date.now() / 1000),
+        (kept?.created_at ?? 0) + 1,
+      ),
+      tags: [],
+      content: JSON.stringify({ ...fields, picture: url }),
+    });
+    await io.publish(node, event);
+    keepLocalProfile(event);
+    dropLocalPicture();
+    return true;
+  })().finally(() => {
+    migrating = undefined;
+  });
+  return migrating;
+}
+
+/** Whether the viewer is a local identity of the sign-up (2.16, `<ss-join>`). */
+export { isSignedUpIdentity };

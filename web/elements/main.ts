@@ -15,6 +15,7 @@
 import "./core/policy.ts";
 import { defineElement } from "./core/element.ts";
 import { start } from "./core/viewer.ts";
+import { installProfileMigration } from "./core/admission.ts";
 import { SsLogin } from "./login.ts";
 import {
   installViewerProfileReader,
@@ -25,6 +26,7 @@ import {
 import { installCommentActions } from "./moderation/comment_actions.ts";
 import { SsJoin } from "./moderation/join.ts";
 import { SsModeration } from "./moderation/moderation.ts";
+import { SsMessage } from "./message/message.ts";
 import { SsEvent } from "./site/event.ts";
 import { SsFeed } from "./site/feed.ts";
 import { SsMembers } from "./site/members.ts";
@@ -46,6 +48,7 @@ export {
 export { registerCommentAction, setViewerRelays } from "./discussion/mod.ts";
 
 start();
+installProfileMigration();
 installViewerProfileReader();
 installCommentActions();
 defineElement("ss-feed", SsFeed);
@@ -59,3 +62,4 @@ defineElement("ss-compose", SsCompose);
 defineElement("ss-relays", SsRelays);
 defineElement("ss-moderation", SsModeration);
 defineElement("ss-join", SsJoin);
+defineElement("ss-message", SsMessage);

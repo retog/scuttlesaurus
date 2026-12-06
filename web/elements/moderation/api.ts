@@ -22,6 +22,8 @@ export interface JoinRequest {
   pubkey: string;
   message: string;
   receivedAt: number;
+  /** The requester's profile (kind 0) sent with the request, if any. */
+  profile?: Event;
 }
 
 /** A moderation log entry (2.11). */

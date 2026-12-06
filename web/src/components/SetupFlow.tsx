@@ -19,6 +19,7 @@ import { Link, navigate } from "../lib/router.tsx";
 import { useDocumentTitle } from "../lib/hooks.ts";
 import {
   createIdentity,
+  forgetStoredKey,
   loginReadOnly,
   loginWithSecretKey,
   logout,
@@ -90,6 +91,8 @@ export function SetupFlow() {
     try {
       answer = await setup(pubkey);
     } catch (e) {
+      // Signing out keeps a local key; a refused setup must not.
+      if (session.value?.mode === "local") forgetStoredKey();
       logout();
       setBusy(false);
       if (e instanceof ApiError && e.status === 409) {

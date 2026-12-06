@@ -6,6 +6,12 @@
  * secret key kept in this browser's localStorage, readable by any script on
  * this origin) and `readonly` (a public key only).
  *
+ * A local key stays in the browser when the person signs out: signing out
+ * ends the session only, and {@link resumeStoredKey} signs in with the key
+ * again. Only {@link forgetStoredKey} deletes it (the identity is then lost
+ * unless the person saved the key elsewhere). Signing in another way keeps
+ * it as well; signing in with another secret key replaces it.
+ *
  * In `remote` mode the user's secret key is not in the browser at all. What
  * is stored next to the session (localStorage, unencrypted, like a local key)
  * is only what reconnects to the signer: this browser's own client secret key,
@@ -27,12 +33,14 @@ import {
   getPublicKey,
 } from "@nostr/tools/pure";
 import * as nip19 from "@nostr/tools/nip19";
+import * as nip44 from "@nostr/tools/nip44";
 import { bytesToHex, hexToBytes } from "@nostr/tools/utils";
 import { parsePubkey } from "./nostr.ts";
 import { publish as publishToRelay, UnconfirmedError } from "./relay.ts";
 import { UnconfirmedEvents } from "./unconfirmed.ts";
 import {
   disconnectRemote,
+  nip44EncryptRemote,
   type RemoteConnectionData,
   restoreRemote,
   signRemote,
@@ -54,6 +62,9 @@ export interface Session {
 export interface Nip07 {
   getPublicKey(): Promise<string>;
   signEvent(event: EventTemplate): Promise<Event>;
+  nip44?: {
+    encrypt(peer: string, plaintext: string): Promise<string>;
+  };
 }
 
 declare global {
@@ -68,6 +79,22 @@ const SESSION_KEY = `${sessionPolicy.prefix}session`;
 const SECRET_KEY = `${sessionPolicy.prefix}secretKey`;
 /** NIP-46 reconnect data: the client key (not the user's), signer and relays. */
 const REMOTE_KEY = `${sessionPolicy.prefix}remote`;
+/**
+ * The profile (signed kind 0) of the local key, kept while relays may not
+ * have it yet, such as for a person who has asked to join a community.
+ */
+const PROFILE_KEY = `${sessionPolicy.prefix}localProfile`;
+/**
+ * Whether the local key was created by the simple sign-up, which sends the
+ * join request itself: `"1"`, kept with the key.
+ */
+const SIGNED_UP_KEY = `${sessionPolicy.prefix}signedUp`;
+/**
+ * The profile picture of the local key while it waits for admission: a small
+ * `data:image/...` URL (`{ pubkey, dataUrl }`), moved to the node once the
+ * person is a member (the relay and Blossom take nothing of theirs before).
+ */
+const PICTURE_KEY = `${sessionPolicy.prefix}localPicture`;
 
 function read(key: string): string | null {
   try {
@@ -150,7 +177,7 @@ export async function loginWithExtension(): Promise<Session> {
   const provider = globalThis.window?.nostr;
   if (!provider) throw new Error("No Nostr extension found in this browser");
   const pubkey = await provider.getPublicKey();
-  forgetKeys();
+  forgetRemote();
   const next: Session = { pubkey, mode: "extension" };
   setSession(next);
   return next;
@@ -162,16 +189,14 @@ export async function loginWithExtension(): Promise<Session> {
  */
 export function loginWithRemote(data: RemoteConnectionData): Session {
   // The connection is already the active one: do not tear it down here.
-  write(SECRET_KEY, null);
   write(REMOTE_KEY, JSON.stringify(data));
   const next: Session = { pubkey: data.userPubkey, mode: "remote" };
   setSession(next);
   return next;
 }
 
-/** Drop everything stored for a previous identity, ending a remote session. */
-function forgetKeys(): void {
-  write(SECRET_KEY, null);
+/** End a signer app connection and drop what reconnects it. */
+function forgetRemote(): void {
   write(REMOTE_KEY, null);
   disconnectRemote();
 }
@@ -201,32 +226,165 @@ export function loginWithSecretKey(nsecOrHex: string): Session {
   if (!sessionPolicy.allowLocal) {
     throw new Error("A secret key cannot be kept on this page");
   }
-  const secret = parseSecretKey(nsecOrHex);
+  return useSecretKey(parseSecretKey(nsecOrHex));
+}
+
+/**
+ * Keep `secret` in this browser (with its signed `profile`, if given) and
+ * make it the identity. The profile is stored before the session changes,
+ * so that whoever reacts to the change finds it.
+ */
+function useSecretKey(secret: Uint8Array, profile?: Event): Session {
   const next: Session = { pubkey: getPublicKey(secret), mode: "local" };
-  forgetKeys();
+  forgetRemote();
+  if (storedKeyPubkey() !== next.pubkey) {
+    write(PROFILE_KEY, null);
+    write(SIGNED_UP_KEY, null);
+    write(PICTURE_KEY, null);
+  }
   write(SECRET_KEY, bytesToHex(secret));
+  if (profile) write(PROFILE_KEY, JSON.stringify(profile));
   setSession(next);
   return next;
 }
 
 /**
- * Generate a fresh identity and log in with it. Returns the nsec, which the
- * user must be told to save: it is shown nowhere else.
+ * The hex pubkey of the secret key kept in this browser, whether or not it is
+ * the current identity; `null` without one, or where the session policy does
+ * not allow local keys.
  */
-export function createIdentity(): {
+export function storedKeyPubkey(): string | null {
+  if (!sessionPolicy.allowLocal) return null;
+  const secret = read(SECRET_KEY);
+  if (!secret || !/^[0-9a-f]{64}$/.test(secret)) return null;
+  try {
+    return getPublicKey(hexToBytes(secret));
+  } catch {
+    return null;
+  }
+}
+
+/** Sign in again with the secret key kept in this browser. */
+export function resumeStoredKey(): Session {
+  const pubkey = storedKeyPubkey();
+  if (!pubkey) throw new Error("No key is kept in this browser");
+  forgetRemote();
+  const next: Session = { pubkey, mode: "local" };
+  setSession(next);
+  return next;
+}
+
+/**
+ * Delete the secret key kept in this browser, and its profile; ends the
+ * session when it is that key's. The identity is lost unless the person saved
+ * the key elsewhere.
+ */
+export function forgetStoredKey(): void {
+  write(SECRET_KEY, null);
+  write(PROFILE_KEY, null);
+  write(SIGNED_UP_KEY, null);
+  write(PICTURE_KEY, null);
+  if (session.value?.mode === "local") setSession(null);
+}
+
+/**
+ * Keep the signed profile (kind 0) of the local key in this browser, for when
+ * relays do not have it yet. Ignored for an event of another key.
+ */
+export function keepLocalProfile(event: Event): void {
+  if (event.kind !== 0 || event.pubkey !== storedKeyPubkey()) return;
+  write(PROFILE_KEY, JSON.stringify(event));
+}
+
+/** Mark the local key as created by the simple sign-up (see SIGNED_UP_KEY). */
+export function markSignedUp(): void {
+  if (storedKeyPubkey()) write(SIGNED_UP_KEY, "1");
+}
+
+/**
+ * Whether the current identity is the local key created by the simple
+ * sign-up, whose join request was sent with it.
+ */
+export function isSignedUpIdentity(): boolean {
+  const current = session.value;
+  return current?.mode === "local" && read(SIGNED_UP_KEY) === "1" &&
+    storedKeyPubkey() === current.pubkey;
+}
+
+/** Keep a picture (a `data:image/` URL) for the local key until admission. */
+export function keepLocalPicture(dataUrl: string): void {
+  const pubkey = storedKeyPubkey();
+  if (!pubkey || !/^data:image\/(jpeg|webp|png);base64,/.test(dataUrl)) {
+    return;
+  }
+  write(PICTURE_KEY, JSON.stringify({ pubkey, dataUrl }));
+}
+
+/** The picture kept by {@link keepLocalPicture}, if it is the local key's. */
+export function localPicture(): string | undefined {
+  try {
+    const kept = JSON.parse(read(PICTURE_KEY) ?? "null") as
+      | { pubkey?: string; dataUrl?: string }
+      | null;
+    if (!kept || kept.pubkey !== storedKeyPubkey()) return undefined;
+    return typeof kept.dataUrl === "string" ? kept.dataUrl : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Drop the kept picture (it has been moved to the node). */
+export function dropLocalPicture(): void {
+  write(PICTURE_KEY, null);
+}
+
+/** The profile kept by {@link keepLocalProfile}, if it is the local key's. */
+export function localProfile(): Event | undefined {
+  try {
+    const event = JSON.parse(read(PROFILE_KEY) ?? "null") as Event | null;
+    if (
+      !event || event.kind !== 0 || typeof event.content !== "string" ||
+      event.pubkey !== storedKeyPubkey()
+    ) return undefined;
+    return event;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Generate a fresh identity and log in with it. It replaces a key kept in
+ * this browser before. Returns the nsec; the person learns of it as the
+ * caller decides (the sign-up of the element library does not show it).
+ */
+export function createIdentity(options: {
+  /** Fields of a profile (kind 0) to sign with the new key and keep. */
+  profile?: Record<string, string>;
+} = {}): {
   nsec: string;
   npub: string;
   pubkey: string;
+  /** The signed profile, when `options.profile` was given. */
+  profile?: Event;
 } {
   if (!sessionPolicy.allowLocal) {
     throw new Error("A secret key cannot be created on this page");
   }
   const secret = generateSecretKey();
-  const session = loginWithSecretKey(bytesToHex(secret));
+  const profile = options.profile
+    ? finalizeEvent({
+      kind: 0,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [],
+      content: JSON.stringify(options.profile),
+    }, secret)
+    : undefined;
+  const session = useSecretKey(secret, profile);
   return {
     nsec: nip19.nsecEncode(secret),
     npub: nip19.npubEncode(session.pubkey),
     pubkey: session.pubkey,
+    ...(profile ? { profile } : {}),
   };
 }
 
@@ -234,7 +392,7 @@ export function createIdentity(): {
 export function loginReadOnly(npubOrHex: string): Session {
   const pubkey = parsePubkey(npubOrHex);
   if (!pubkey) throw new Error("That is not a valid npub or public key");
-  forgetKeys();
+  forgetRemote();
   const next: Session = { pubkey, mode: "readonly" };
   setSession(next);
   return next;
@@ -252,12 +410,13 @@ export function revealSecretKey(): string | undefined {
 }
 
 /**
- * Forget the identity: a locally stored secret key, or a signer app
- * connection (the signer is told with NIP-46 `logout` in the background and
- * this browser's client key is discarded).
+ * Sign out: end the session. A secret key kept in this browser stays (see
+ * {@link resumeStoredKey} and {@link forgetStoredKey}); a signer app
+ * connection ends (the signer is told with NIP-46 `logout` in the background
+ * and this browser's client key is discarded).
  */
 export function logout(): void {
-  forgetKeys();
+  forgetRemote();
   setSession(null);
 }
 
@@ -282,6 +441,36 @@ export async function signEvent(template: EventTemplate): Promise<Event> {
   const secret = sessionPolicy.allowLocal ? read(SECRET_KEY) : null;
   if (!secret) throw new Error("The stored secret key is missing");
   return finalizeEvent(template, hexToBytes(secret));
+}
+
+/**
+ * NIP-44 encrypt `plaintext` for `peer` with the current identity's key: the
+ * local key, the extension's `nip44`, or the signer app.
+ */
+export async function nip44Encrypt(
+  peer: string,
+  plaintext: string,
+): Promise<string> {
+  const current = session.value;
+  if (!current || current.mode === "readonly") {
+    throw new Error("Sign in with a key to do this");
+  }
+  if (current.mode === "extension") {
+    const nip44 = globalThis.window?.nostr?.nip44;
+    if (!nip44) {
+      throw new Error("Your Nostr extension cannot encrypt messages (NIP-44)");
+    }
+    return await nip44.encrypt(peer, plaintext);
+  }
+  if (current.mode === "remote") {
+    return await nip44EncryptRemote(peer, plaintext);
+  }
+  const secret = sessionPolicy.allowLocal ? read(SECRET_KEY) : null;
+  if (!secret) throw new Error("The stored secret key is missing");
+  return nip44.encrypt(
+    plaintext,
+    nip44.getConversationKey(hexToBytes(secret), peer),
+  );
 }
 
 const unconfirmed = new UnconfirmedEvents();

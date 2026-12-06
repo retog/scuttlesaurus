@@ -60,6 +60,8 @@ export const MAX_HELD = 500;
 export const MAX_REQUESTS_PER_CLIENT = 5;
 export const MAX_REQUESTS = 200;
 export const MAX_REQUEST_MESSAGE = 500;
+/** Largest profile (kind 0) sent with a join request, as JSON in bytes. */
+export const MAX_REQUEST_PROFILE_BYTES = 8 * 1024;
 /** How often expired entries are erased without anybody looking. */
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 const HOUR = 3600;
@@ -135,6 +137,13 @@ class NodeDiscussions implements Discussions {
    * replication (`docs/SITES.md`, 2.1 and 2.11).
    */
   readonly #reachedAt = new Set<string>();
+  /**
+   * Profiles sent with join requests of people who are members by now, to be
+   * written to the graph (2.15); filled when requests are erased.
+   */
+  #profilesToStore: NostrEvent[] = [];
+  /** The writing of those profiles, one batch after another. */
+  #storingProfiles: Promise<void> = Promise.resolve();
   /** Acts of moderators run one after another. */
   #acting: Promise<unknown> = Promise.resolve();
   #closed = false;
@@ -163,6 +172,28 @@ class NodeDiscussions implements Discussions {
   /** Erase what is due (see {@link ModerationStore.prune}) and save. */
   async prune(): Promise<void> {
     if (this.#pruneInMemory()) await this.#save();
+    await this.#storingProfiles;
+  }
+
+  /**
+   * Write the profiles of requesters who became members to the graph. The
+   * store keeps only the newest kind 0, so an older one changes nothing.
+   */
+  async #storeProfiles(): Promise<void> {
+    const profiles = this.#profilesToStore;
+    this.#profilesToStore = [];
+    for (const profile of profiles) {
+      try {
+        const result = await this.#events.add(profile, { verified: true });
+        if (result.status === "rejected") {
+          console.warn(
+            `discussions: profile of new member ${profile.pubkey} not stored: ${result.reason}`,
+          );
+        }
+      } catch (error) {
+        console.error("discussions: could not store a profile", error);
+      }
+    }
   }
 
   /**
@@ -183,6 +214,17 @@ class NodeDiscussions implements Discussions {
    */
   #pruneInMemory(): boolean {
     const { discussions } = this.#config;
+    // Requests of members are erased below; their profiles go to the graph.
+    for (const request of this.#store.requests.values()) {
+      if (request.profile && this.#community.isMember(request.pubkey)) {
+        this.#profilesToStore.push(request.profile);
+      }
+    }
+    if (this.#profilesToStore.length > 0) {
+      this.#storingProfiles = this.#storingProfiles.then(() =>
+        this.#storeProfiles()
+      );
+    }
     let changed = this.#store.prune({
       now: this.#now(),
       pendingDays: discussions.pendingDays,
@@ -641,6 +683,7 @@ class NodeDiscussions implements Discussions {
     pubkey: string,
     message: string,
     client: string,
+    profile?: NostrEvent,
   ): Promise<JoinOutcome> {
     if (this.#community.address() === undefined) return { status: "closed" };
     if (this.#community.isMember(pubkey)) return { status: "member" };
@@ -648,6 +691,9 @@ class NodeDiscussions implements Discussions {
       return { status: "closed" };
     }
     if (this.#community.isMuted(pubkey)) return { status: "muted" };
+    if (profile !== undefined && profile.pubkey !== pubkey) {
+      throw new Error("the profile is not the requester's");
+    }
     this.#pruneInMemory();
     const now = this.#now();
     const times = (this.#requestTimes.get(client) ?? []).filter((at) =>
@@ -662,9 +708,17 @@ class NodeDiscussions implements Discussions {
       return { status: "rate-limited", retryAfter: HOUR };
     }
     times.push(now);
-    // A repeated request replaces the message, and moves to the end.
+    // A repeated request replaces the message (and the profile, when it
+    // brings one), and moves to the end.
+    const kept = profile ?? requests.get(pubkey)?.profile;
     requests.delete(pubkey);
-    requests.set(pubkey, { pubkey, message, receivedAt: now, client });
+    requests.set(pubkey, {
+      pubkey,
+      message,
+      receivedAt: now,
+      client,
+      ...(kept ? { profile: kept } : {}),
+    });
     await this.#save();
     return { status: "pending" };
   }
@@ -683,6 +737,7 @@ class NodeDiscussions implements Discussions {
     clearInterval(this.#timer);
     this.#unsubscribe();
     await this.#acting;
+    await this.#storingProfiles;
     await this.#store.idle();
   }
 }
