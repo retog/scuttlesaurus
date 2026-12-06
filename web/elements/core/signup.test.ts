@@ -517,11 +517,26 @@ Deno.test({
       );
       assertEquals(asked, 0);
       assertEquals(localPicture(), PNG);
-      // After the wait it is tried again.
+      // A status that cannot be read is a failure: it waits as well.
+      await assertRejects(() =>
+        migrateProfile("https://n.example", {
+          ...counting,
+          now: () => failedAt + MIGRATE_RETRY_MS + 1000,
+          uploads: () => Promise.reject(new Error("offline")),
+        })
+      );
+      assertFalse(
+        await migrateProfile("https://n.example", {
+          ...counting,
+          now: () => failedAt + MIGRATE_RETRY_MS + 2000,
+        }),
+      );
+      assertEquals(asked, 0);
+      // After the wait (now two hours) it is tried again.
       assert(
         await migrateProfile("https://n.example", {
           ...counting,
-          now: () => failedAt + MIGRATE_RETRY_MS + 1000,
+          now: () => failedAt + 4 * MIGRATE_RETRY_MS,
         }),
       );
       assertEquals(asked, 1);

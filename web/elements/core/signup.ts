@@ -320,10 +320,9 @@ export function migrateProfile(
     const now = io.now?.() ?? Date.now();
     const retry = readRetry(pubkey);
     if (retry && now < retry.at) return false;
-    if (io.uploads && !(await io.uploads(node).catch(() => false))) {
-      return false;
-    }
     try {
+      // A status that cannot be read counts as a failure, and waits too.
+      if (io.uploads && !(await io.uploads(node))) return false;
       return await move(node, io, picture, pubkey);
     } catch (error) {
       const wait = retry
