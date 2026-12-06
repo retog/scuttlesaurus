@@ -175,6 +175,20 @@ It answers `connect`, `get_public_key`, `ping`, `sign_event` and `logout`, and
 prints each request (for `sign_event` the kind and the content). To see a lost
 connection, stop it while the page is signed in and sign something.
 
+### Trying private messages
+
+Private messages ([MESSAGES.md](MESSAGES.md)) need no other node. Run a node
+with a site whose page holds a form in `<ss-message anonymous>` (Part 1, step 11
+of [SITES.md](SITES.md)), send it from the page without signing in, then sign in
+to the web client as the owner and open Messages. `MESSAGE_POW_BITS=8` makes the
+page do a little proof of work, as strangers would. Replying to such a message
+fails with `blocked:` while `REPLICATION=off`, since the one-time sender has no
+mailbox here and the node may not send it on. The relay rules are tested in
+`src/relay/messages.test.ts`, the element against the real relay in
+`web/elements/messages/send.test.ts`. The tests of the element in linkedom use
+`startFakeRelay`: the node's relay cannot run in the same process as linkedom's
+globals.
+
 ### Two nodes replicating
 
 This recipe starts two nodes on one machine. Node A holds the demo world as

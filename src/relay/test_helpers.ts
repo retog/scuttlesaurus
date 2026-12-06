@@ -340,7 +340,11 @@ export class RelayClient {
    */
   send(message: unknown[] | string | Uint8Array): void {
     this.#socket.send(
-      Array.isArray(message) ? JSON.stringify(message) : message,
+      Array.isArray(message)
+        ? JSON.stringify(message)
+        // The DOM typing of `send` (when imported by web tests) wants an
+        // ArrayBuffer-backed view; the frames sent here always are.
+        : message as string | Uint8Array<ArrayBuffer>,
     );
   }
 

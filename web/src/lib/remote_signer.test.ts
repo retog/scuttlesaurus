@@ -83,13 +83,30 @@ Deno.test("relay input is normalized to ws or wss", () => {
   }
 });
 
-Deno.test("the link asks to sign exactly the kinds the client signs", () => {
-  assertEquals(
-    REQUESTED_PERMISSIONS,
-    SIGNED_KINDS.map((kind) => `sign_event:${kind}`),
-  );
+Deno.test("the link asks to sign exactly the kinds the client signs, and NIP-44", () => {
+  assertEquals(REQUESTED_PERMISSIONS, [
+    ...SIGNED_KINDS.map((kind) => `sign_event:${kind}`),
+    "nip44_encrypt",
+    "nip44_decrypt",
+  ]);
   for (
-    const kind of [1, 7, 6, 5, 3, 0, 10002, 30023, 30024, 1111, 24242, 27235]
+    const kind of [
+      1,
+      7,
+      6,
+      5,
+      3,
+      0,
+      10002,
+      30023,
+      30024,
+      1111,
+      24242,
+      27235,
+      13,
+      10050,
+      22242,
+    ]
   ) {
     assertEquals(SIGNED_KINDS.includes(kind), true, `kind ${kind}`);
   }

@@ -76,7 +76,8 @@ export function createDelivery(
     if (!config.replication.enabled) {
       return {
         ok: false,
-        message: "blocked: this node does not send to other relays",
+        message:
+          "blocked: this node does not send private messages to other relays",
       };
     }
     const relays = await messageRelaysOf(recipient, events, replicator, config);

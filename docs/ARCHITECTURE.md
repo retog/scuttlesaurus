@@ -65,8 +65,9 @@ src/store/              TripleStore implementations, event ⇄ triples, filter �
 src/social/             SocialGraph
 src/community/          CommunityRoles: owner, moderators and members from NIP-51 sets
 src/discussions/        hosted discussions: admission, the moderation store, acts of moderators
+src/messages/           the mailbox of private messages (gift wraps) and sending them on
 src/replication/        Replicator: relay selection, backfill, live subscriptions, publishing
-src/relay/              RelayServer: NIP-01 over WebSocket, NIP-11
+src/relay/              RelayServer: NIP-01 over WebSocket, NIP-11, NIP-42, gift wraps
 src/blossom/            BlossomServer
 src/http/               routing, /sparql, /api, NIP-98, the web client, the library, the site
 web/src/                the web client (Preact)
@@ -303,6 +304,19 @@ for join requests, when the person has become a member. The acts of moderators
 (admit, reject, remove, restore, rejecting a join request) run one after another
 and are recorded in the log with the NIP-98 event of the call.
 
+## Messages (`src/messages/`)
+
+Private messages (NIP-17) are specified in [MESSAGES.md](MESSAGES.md). The
+mailbox keeps gift wraps (kind 1059) for the members of the node's community, or
+its owner alone without one, in `<dataDir>/mailbox.jsonl`, outside the graph:
+the graph is public and insert-only. The event store refuses kinds 13, 14, 15
+and 1059 so that none can reach it another way. The relay authenticates clients
+with NIP-42 and serves a gift wrap only to its recipient. A gift wrap that a
+member sends to somebody without a mailbox here is sent on by `createDelivery`:
+the recipient's kind 10050 list is read from the store, else looked up on the
+bootstrap relays (`Replicator.lookup`), and the wrap is published to its relays
+(`Replicator.publishTo`).
+
 ## Replication (`src/replication/`)
 
 The replicator keeps the store supplied with the events of everybody in the
@@ -321,11 +335,11 @@ is how the graph is discovered in the first place.
 
 **What is fetched** depends on the distance:
 
-| Distance      | Kinds                                                   | History                    |
-| ------------- | ------------------------------------------------------- | -------------------------- |
-| 0 (owner)     | everything                                              | everything                 |
-| 1             | 0, 3, 10000, 10002, 10063, 30023 · 1, 5, 6, 7, 16, 1111 | `horizonDays[1]` (90 days) |
-| 2 and further | 0, 3, 10002, 10063, 30023 · 1, 5, 6, 16, 1111           | `horizonDays[n]` (14 days) |
+| Distance      | Kinds                                                          | History                    |
+| ------------- | -------------------------------------------------------------- | -------------------------- |
+| 0 (owner)     | everything                                                     | everything                 |
+| 1             | 0, 3, 10000, 10002, 10050, 10063, 30023 · 1, 5, 6, 7, 16, 1111 | `horizonDays[1]` (90 days) |
+| 2 and further | 0, 3, 10002, 10050, 10063, 30023 · 1, 5, 6, 16, 1111           | `horizonDays[n]` (14 days) |
 
 Replaceable and addressable kinds (before the `·`) are fetched without a time
 limit, since there is only one current version of each. Pages come newest first,
@@ -407,17 +421,28 @@ A NIP-01 relay on the WebSocket endpoint `/`.
   not sent to subscriptions and not forwarded. A comment that is held already is
   answered `OK true` with `duplicate: already held for moderation`. Refused is
   `OK false` with `blocked:`, `invalid:`, `pow:` or `rate-limited:`.
+- Gift wraps (kind 1059), while `messages.enabled`: kept in the mailbox for a
+  member, from anybody, subject to `messages.powBits` and a rate per client
+  address unless the sender authenticated as a member; sent on to the
+  recipient's relays for somebody else, only for an authenticated member;
+  `auth-required:` otherwise. See [MESSAGES.md](MESSAGES.md#3-the-relay).
+- NIP-42: the challenge is sent when needed, before the `CLOSED` or `OK false`
+  with `auth-required:`. An `AUTH` event must carry the challenge, be at most
+  ten minutes old and name this host in its `relay` tag.
 - `REQ`: stored events, `EOSE`, then live events matching the filters. Comments
-  a moderator removed are never served.
+  a moderator removed are never served. A filter whose kinds include 1059 is
+  answered from the mailbox, for authenticated recipients named in its `#p`
+  only.
 - `CLOSE`, and `COUNT` (NIP-45).
 - Limits: number of subscriptions and filters per connection, `limit` capped at
   `maxLimit`, message size. Exceeding one is answered with `CLOSED` or `NOTICE`.
 - NIP-11: `GET /` with `Accept: application/nostr+json`.
 
 Supported NIPs, as the NIP-11 document lists them: 01, 02, 09, 10, 11, 13 (when
-`discussions.powBits` is above 0), 18, 22, 23, 25, 45, 46 (unless
-`NOSTR_CONNECT` is off), 50, 65, 73. With `discussions.powBits` above 0 the
-document also carries `limitation.min_pow_difficulty`. Its `software` is
+`discussions.powBits` is above 0), 17 and 42 and 59 (while `messages.enabled`),
+18, 22, 23, 25, 45, 46 (unless `NOSTR_CONNECT` is off), 50, 65, 73. With
+`discussions.powBits` above 0 the document also carries
+`limitation.min_pow_difficulty`. Its `software` is
 `https://github.com/retog/scuttlesaurus`, by which the element library
 recognises a node.
 
@@ -478,13 +503,13 @@ answered for CORS preflight.
 
 ### Node API
 
-| Endpoint          | Auth          | Purpose                                                                                                                                                                               |
-| ----------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/status` | none          | `{ name, description, version, owner, setupRequired, relayUrl, publicUrl, hops, publicSparql, blossom, stats, authorsByHop, replication, connections, site, community, discussions }` |
-| `GET /api/graph`  | none          | `{ owner, hops, distances: { <pubkey>: <hops> } }`                                                                                                                                    |
-| `POST /api/setup` | none, once    | `{ owner: <npub or hex> }`; only while the node has no owner                                                                                                                          |
-| `GET /api/config` | owner, NIP-98 | The changeable settings and which are locked by environment variables                                                                                                                 |
-| `PUT /api/config` | owner, NIP-98 | A `ConfigPatch`                                                                                                                                                                       |
+| Endpoint          | Auth          | Purpose                                                                                                                                                                                         |
+| ----------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/status` | none          | `{ name, description, version, owner, setupRequired, relayUrl, publicUrl, hops, publicSparql, blossom, stats, authorsByHop, replication, connections, site, community, discussions, messages }` |
+| `GET /api/graph`  | none          | `{ owner, hops, distances: { <pubkey>: <hops> } }`                                                                                                                                              |
+| `POST /api/setup` | none, once    | `{ owner: <npub or hex> }`; only while the node has no owner                                                                                                                                    |
+| `GET /api/config` | owner, NIP-98 | The changeable settings and which are locked by environment variables                                                                                                                           |
+| `PUT /api/config` | owner, NIP-98 | A `ConfigPatch`                                                                                                                                                                                 |
 
 `owner` is the hex public key, or `null`. NIP-98 authorization is a kind 27235
 event in the `Authorization: Nostr <base64>` header, signed by the owner.
@@ -508,6 +533,11 @@ signed by a moderator; requests with a body need the `payload` tag.
 | `GET /api/community`, `GET /api/community/role/<pubkey hex>`                 | none            |
 | `POST /api/community/requests`                                               | anybody, NIP-98 |
 | `GET /api/community/requests`, `DELETE /api/community/requests/<pubkey hex>` | moderator       |
+
+The mailbox endpoints are specified in [MESSAGES.md](MESSAGES.md#4-api)
+(`src/http/messages_api.ts`): `GET /api/messages/mailbox` and
+`POST /api/messages/erase`, NIP-98 signed by anybody, about the caller's own
+mailbox.
 
 ### Client addresses
 
@@ -593,18 +623,21 @@ the environment is locked: the settings page shows it but cannot change it.
 | `COMMUNITY`                   | `community.id`                                  | none: no community                                                                          |
 | `COMMUNITY_JOIN_REQUESTS`     | `community.joinRequests` (`off`, `moderated`)   | `off`                                                                                       |
 | `COMMUNITY_VISITOR_POSTS`     | `community.visitorPosts` (`off`, `moderated`)   | `off`                                                                                       |
+| `MESSAGES`                    | `messages.enabled` (`off` disables)             | on                                                                                          |
+| `MESSAGE_POW_BITS`            | `messages.powBits` (0 to 32)                    | `0`                                                                                         |
 
-The `site.*` settings come from the environment only. The `discussions.*` and
-`community.*` settings can also be changed through `PUT /api/config` and the
-settings page. A community identifier matches `^[a-z0-9-]{1,32}$` and does not
-end in `-moderators`.
+The `site.*` settings come from the environment only. The `discussions.*`,
+`community.*` and `messages.*` settings can also be changed through
+`PUT /api/config` and the settings page. A community identifier matches
+`^[a-z0-9-]{1,32}$` and does not end in `-moderators`.
 
 Files in `dataDir`: `graph.nt` (the graph of the embedded store), `blobs/`,
 `config.json`, `sync-state.json`, `qlever-dir-state.json`, `moderation.json`
 (held comments, join requests and the moderation log; see
-[Discussions](#discussions-srcdiscussions)). The QLever store keeps the graph
-under `QLEVER_DIR_GRAPH_DIR` instead, as `YYYY/MM/DD/*.nt` batch files and
-merged `YYYY/MM/DD.nt` files, and does not write `graph.nt`.
+[Discussions](#discussions-srcdiscussions)), `mailbox.jsonl` (gift wraps; see
+[Messages](#messages-srcmessages)). The QLever store keeps the graph under
+`QLEVER_DIR_GRAPH_DIR` instead, as `YYYY/MM/DD/*.nt` batch files and merged
+`YYYY/MM/DD.nt` files, and does not write `graph.nt`.
 
 ## Web client (`web/`)
 
@@ -619,19 +652,20 @@ below are in-app paths: under `/app/` each is prefixed with `/app`
 (`/app/reads`, `/app/p/<npub>`, and `/app/` for Home). The API, `/sparql`,
 Blossom and the relay keep their paths at the root of the origin.
 
-| Route                      | View                                                               |
-| -------------------------- | ------------------------------------------------------------------ |
-| `/`                        | Home: notes, scoped to "Following" or the whole replicated network |
-| `/n/<note or nevent>`      | A note with its thread                                             |
-| `/reads`                   | Articles                                                           |
-| `/a/<naddr>`               | An article, with comments                                          |
-| `/write`, `/write/<naddr>` | Article editor                                                     |
-| `/p/<npub>`                | Profile: notes, articles, following                                |
-| `/notifications`           | Replies, mentions and reactions                                    |
-| `/search`                  | People, notes and articles                                         |
-| `/network`                 | The node: social graph, relays, replication, SPARQL console        |
-| `/settings`                | Owner settings: the node, discussions, the community, relay list   |
-| `/share`                   | Share target: what another app shared, as the draft of a new note  |
+| Route                             | View                                                                                |
+| --------------------------------- | ----------------------------------------------------------------------------------- |
+| `/`                               | Home: notes, scoped to "Following" or the whole replicated network                  |
+| `/n/<note or nevent>`             | A note with its thread                                                              |
+| `/reads`                          | Articles                                                                            |
+| `/a/<naddr>`                      | An article, with comments                                                           |
+| `/write`, `/write/<naddr>`        | Article editor                                                                      |
+| `/p/<npub>`                       | Profile: notes, articles, following                                                 |
+| `/notifications`                  | Replies, mentions and reactions                                                     |
+| `/messages`, `/messages/<npub>,…` | Private messages: conversations, and one conversation                               |
+| `/search`                         | People, notes and articles                                                          |
+| `/network`                        | The node: social graph, relays, replication, SPARQL console                         |
+| `/settings`                       | Owner settings (the node, discussions, the community, relay list); private messages |
+| `/share`                          | Share target: what another app shared, as the draft of a new note                   |
 
 **Settings and profiles for sites.** For the owner, the settings page has a
 section for discussions (`components/DiscussionSettings.tsx`: origins, visitor
@@ -643,6 +677,17 @@ sees a control that adds the person to, or removes them from, the moderator's
 own member set (`components/CommunityMemberButton.tsx`). A set is always read
 from the node first and published with all its other tags kept
 (`lib/community_sets.ts`).
+
+**Private messages (`lib/private_messages.ts`, `lib/messages.ts`,
+`views/Messages.tsx`).** NIP-17 sealing, gift wrapping and opening are in
+`lib/private_messages.ts`, shared with the element library; the inbox,
+conversations, what is unread and sending are in `lib/messages.ts`. The session
+offers NIP-44 (`crypt` in `lib/session.ts`): through the extension's `nip44`,
+the signer app's `nip44_encrypt` and `nip44_decrypt`, or the local key. The
+relay connection (`lib/relay.ts`) answers NIP-42: a subscription with `auth`
+authenticates once per socket when it is closed with `auth-required:` and asks
+again, and `publishAuthenticated` does the same for an event. Opened messages
+stay in memory. See [MESSAGES.md](MESSAGES.md#5-in-the-web-client).
 
 **Installable app (PWA).** `web/static/manifest.webmanifest` and the service
 worker `web/static/sw.js` (registered by `lib/pwa.ts`, only in a secure context)
@@ -751,5 +796,6 @@ The library shares the session code of the web client
 | `site/`       | Site content elements, read with SPARQL: `ss-feed`, `ss-event`, `ss-profile`, `ss-members`, `ss-query`                  |
 | `discussion/` | `ss-comments`, `ss-compose`, `ss-relays`: relays of a page and of the viewer, the relay pool, the outbox, proof of work |
 | `moderation/` | `ss-moderation`, `ss-join`, and the moderators' actions on items of `ss-comments`                                       |
+| `messages/`   | `ss-message`: a form sent as a private message, and sending gift wraps with NIP-42 when asked                           |
 | `login.ts`    | `ss-login` and the sign-in dialog                                                                                       |
 | `testing/`    | A `linkedom` document and a relay in the test process, for the tests                                                    |

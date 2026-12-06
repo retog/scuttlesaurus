@@ -4,10 +4,15 @@
  * The connection is opened lazily by the first call and kept open. Live
  * subscriptions are re-sent after a reconnect.
  *
+ * NIP-42: the node asks for authentication only where it needs it (the
+ * mailbox of private messages, `docs/MESSAGES.md`): with `AUTH` followed by
+ * `CLOSED` or `OK false` with `auth-required:`. Subscriptions and
+ * publications given a signer then authenticate and try once more.
+ *
  * @module
  */
 import { signal } from "@preact/signals";
-import type { Event } from "@nostr/tools/core";
+import type { Event, EventTemplate } from "@nostr/tools/core";
 import type { Filter } from "@nostr/tools/filter";
 
 export type { Event, Filter };
@@ -24,11 +29,18 @@ export function relayUrl(): string {
   return `${protocol === "https:" ? "wss" : "ws"}://${host}/`;
 }
 
+/** Signs the NIP-42 authentication event as the person using the client. */
+export type AuthSigner = (template: EventTemplate) => Promise<Event>;
+
 interface Subscription {
   filters: Filter[];
   onEvent: (event: Event) => void;
   onEose?: () => void;
   onClosed?: (reason: string) => void;
+  /** Authenticates when the relay asks for it (NIP-42). */
+  auth?: AuthSigner;
+  /** The socket on which authentication was tried for this subscription. */
+  authTried?: WebSocket;
 }
 
 interface PendingOk {
@@ -84,6 +96,15 @@ let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let counter = 0;
 const subscriptions = new Map<string, Subscription>();
 const pendingOk = new Map<string, PendingOk>();
+/** The NIP-42 challenge of the current socket, once the relay sent one. */
+let challenge: { socket: WebSocket; value: string } | undefined;
+const challengeWaiters: (() => void)[] = [];
+/** Authentication of the current socket: who, and the answer. */
+let authentication:
+  | { socket: WebSocket; pubkey?: string; done: Promise<void> }
+  | undefined;
+/** `OK` answers to `AUTH`, by event id. */
+const authAnswers = new Map<string, (ok: boolean, message: string) => void>();
 
 function send(message: unknown[]): boolean {
   if (socket?.readyState !== WebSocket.OPEN) return false;
@@ -144,6 +165,16 @@ function scheduleReconnect(): void {
 
 function handle(data: unknown[]): void {
   const [type, a, b, c] = data as [string, string, unknown, unknown];
+  if (type === "AUTH" && typeof a === "string" && socket) {
+    challenge = { socket, value: a };
+    for (const wake of challengeWaiters.splice(0)) wake();
+    return;
+  }
+  if (type === "OK" && authAnswers.has(a)) {
+    authAnswers.get(a)!(b === true, String(c ?? ""));
+    authAnswers.delete(a);
+    return;
+  }
   if (type === "EVENT") {
     subscriptions.get(a)?.onEvent(b as Event);
   } else if (type === "EOSE") {
@@ -159,10 +190,118 @@ function handle(data: unknown[]): void {
     }
   } else if (type === "CLOSED") {
     const sub = subscriptions.get(a);
-    if (sub) {
-      subscriptions.delete(a);
-      sub.onClosed?.(String(b ?? "closed by relay"));
+    if (!sub) return;
+    const reason = String(b ?? "closed by relay");
+    const current = socket;
+    if (
+      reason.startsWith("auth-required:") && sub.auth && current &&
+      sub.authTried !== current
+    ) {
+      // Authenticate, then ask once more on this socket.
+      sub.authTried = current;
+      authenticate(sub.auth).then(
+        () => {
+          if (subscriptions.get(a) === sub) send(["REQ", a, ...sub.filters]);
+        },
+        (error) => {
+          if (subscriptions.get(a) !== sub) return;
+          subscriptions.delete(a);
+          sub.onClosed?.(error instanceof Error ? error.message : reason);
+        },
+      );
+      return;
     }
+    subscriptions.delete(a);
+    sub.onClosed?.(reason);
+  }
+}
+
+/** Waits for the relay's challenge on the current socket. */
+function waitForChallenge(timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      if (challenge && challenge.socket === socket) {
+        clearTimeout(timer);
+        resolve(challenge.value);
+        return true;
+      }
+      return false;
+    };
+    const timer = setTimeout(() => {
+      const at = challengeWaiters.indexOf(wake);
+      if (at >= 0) challengeWaiters.splice(at, 1);
+      reject(new Error("The node did not ask to authenticate"));
+    }, timeoutMs);
+    const wake = () => {
+      if (!check()) challengeWaiters.push(wake);
+    };
+    if (!check()) challengeWaiters.push(wake);
+  });
+}
+
+/**
+ * Authenticate the current connection with NIP-42, signing with `sign`.
+ * Resolves at once when this socket is authenticated already. Needs the
+ * challenge the relay sends when it asks for authentication.
+ */
+export function authenticate(sign: AuthSigner): Promise<void> {
+  const current = socket;
+  if (!current || current.readyState !== WebSocket.OPEN) {
+    return Promise.reject(new Error("Not connected to the node"));
+  }
+  if (authentication?.socket === current) return authentication.done;
+  const done = (async () => {
+    const value = await waitForChallenge(10_000);
+    const event = await sign({
+      kind: 22242,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [["relay", relayUrl()], ["challenge", value]],
+      content: "",
+    });
+    const answer = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        authAnswers.delete(event.id);
+        reject(new Error("The node did not answer the authentication"));
+      }, 10_000);
+      authAnswers.set(event.id, (ok, message) => {
+        clearTimeout(timer);
+        if (ok) resolve();
+        else {reject(
+            new Error(message || "The node refused the authentication"),
+          );}
+      });
+    });
+    if (!send(["AUTH", event])) throw new Error("Not connected to the node");
+    await answer;
+    if (authentication?.socket === current) {
+      authentication.pubkey = event.pubkey;
+    }
+  })();
+  authentication = { socket: current, done };
+  done.catch(() => {
+    if (authentication?.done === done) authentication = undefined;
+  });
+  return done;
+}
+
+/**
+ * Publish a signed event that the node may only take from an authenticated
+ * connection (NIP-42), such as a gift wrap for somebody without a mailbox on
+ * the node: on `auth-required:` the connection authenticates with `sign` and
+ * the event is sent once more. Otherwise as {@link publish}.
+ */
+export async function publishAuthenticated(
+  event: Event,
+  sign: AuthSigner,
+  timeoutMs = 30_000,
+): Promise<void> {
+  try {
+    await publish(event, timeoutMs);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!message.startsWith("auth-required:")) throw error;
+    await authenticate(sign);
+    await publish(event, timeoutMs);
   }
 }
 
@@ -241,7 +380,12 @@ async function relayHas(id: string): Promise<boolean> {
 export function subscribe(
   filters: Filter[],
   onEvent: (event: Event) => void,
-  options: { onEose?: () => void; onClosed?: (reason: string) => void } = {},
+  options: {
+    onEose?: () => void;
+    onClosed?: (reason: string) => void;
+    /** Authenticate when the relay asks for it (NIP-42), then ask again. */
+    auth?: AuthSigner;
+  } = {},
 ): () => void {
   const id = `s${++counter}`;
   subscriptions.set(id, { filters, onEvent, ...options });

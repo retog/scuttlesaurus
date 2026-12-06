@@ -27,11 +27,13 @@ import {
   getPublicKey,
 } from "@nostr/tools/pure";
 import * as nip19 from "@nostr/tools/nip19";
+import * as nip44 from "@nostr/tools/nip44";
 import { bytesToHex, hexToBytes } from "@nostr/tools/utils";
 import { parsePubkey } from "./nostr.ts";
 import { publish as publishToRelay, UnconfirmedError } from "./relay.ts";
 import { UnconfirmedEvents } from "./unconfirmed.ts";
 import {
+  cryptRemote,
   disconnectRemote,
   type RemoteConnectionData,
   restoreRemote,
@@ -54,6 +56,11 @@ export interface Session {
 export interface Nip07 {
   getPublicKey(): Promise<string>;
   signEvent(event: EventTemplate): Promise<Event>;
+  /** NIP-44 encryption, offered by most extensions. */
+  nip44?: {
+    encrypt(peer: string, plaintext: string): Promise<string>;
+    decrypt(peer: string, ciphertext: string): Promise<string>;
+  };
 }
 
 declare global {
@@ -282,6 +289,59 @@ export async function signEvent(template: EventTemplate): Promise<Event> {
   const secret = sessionPolicy.allowLocal ? read(SECRET_KEY) : null;
   if (!secret) throw new Error("The stored secret key is missing");
   return finalizeEvent(template, hexToBytes(secret));
+}
+
+/**
+ * Whether the current identity can encrypt and decrypt (NIP-44), which
+ * private messages need: a local key, a signer app, or an extension that
+ * offers `nip44`.
+ */
+export function canEncrypt(): boolean {
+  const current = session.value;
+  if (!current || current.mode === "readonly") return false;
+  if (current.mode === "extension") {
+    return typeof globalThis.window?.nostr?.nip44?.encrypt === "function";
+  }
+  return true;
+}
+
+/**
+ * NIP-44 encryption (`encrypt`) or decryption (`decrypt`) between the
+ * current identity and `peer`, for private messages (NIP-17).
+ */
+export async function crypt(
+  direction: "encrypt" | "decrypt",
+  peer: string,
+  text: string,
+): Promise<string> {
+  const current = session.value;
+  if (!current || current.mode === "readonly") {
+    throw new Error("Sign in with a key to do this");
+  }
+  if (current.mode === "extension") {
+    const provider = globalThis.window?.nostr?.nip44;
+    if (!provider) {
+      throw new Error(
+        "Your Nostr extension does not offer NIP-44 encryption, which private messages need",
+      );
+    }
+    return direction === "encrypt"
+      ? await provider.encrypt(peer, text)
+      : await provider.decrypt(peer, text);
+  }
+  if (current.mode === "remote") {
+    return await cryptRemote(
+      direction === "encrypt" ? "nip44_encrypt" : "nip44_decrypt",
+      peer,
+      text,
+    );
+  }
+  const secret = sessionPolicy.allowLocal ? read(SECRET_KEY) : null;
+  if (!secret) throw new Error("The stored secret key is missing");
+  const key = nip44.getConversationKey(hexToBytes(secret), peer);
+  return direction === "encrypt"
+    ? nip44.encrypt(text, key)
+    : nip44.decrypt(text, key);
 }
 
 const unconfirmed = new UnconfirmedEvents();

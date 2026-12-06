@@ -12,6 +12,7 @@ import {
   House,
   LogIn,
   LogOut,
+  Mail,
   Network,
   PenLine,
   Plus,
@@ -24,6 +25,7 @@ import {
   unreadNotifications,
   watchUnreadNotifications,
 } from "../lib/actions.ts";
+import { closeInbox, unreadConversations } from "../lib/messages.ts";
 import { setupRequired } from "../lib/node.ts";
 import { displayNameOf, useProfile } from "../lib/profiles.ts";
 import { profilePath } from "../lib/nostr.ts";
@@ -131,6 +133,9 @@ export function Shell({ children }: ShellProps) {
     () => (viewer ? watchUnreadNotifications(viewer) : undefined),
     [viewer],
   );
+  // Opened messages belong to one identity: forget them when it changes.
+  useEffect(() => () => closeInbox(), [viewer]);
+  const unreadMessages = unreadConversations.value > 0;
   if (setupRequired.value || setupFinished.value) {
     // A node without an owner has one screen only: the first-run setup.
     return (
@@ -151,6 +156,16 @@ export function Shell({ children }: ShellProps) {
       icon: <Bell size={22} />,
       alert: unread,
     },
+  ];
+  if (me) {
+    nav.push({
+      to: "/messages",
+      label: "Messages",
+      icon: <Mail size={22} />,
+      alert: unreadMessages,
+    });
+  }
+  nav.push(
     { to: "/search", label: "Search", icon: <Search size={22} /> },
     { to: "/network", label: "Network", icon: <Network size={22} /> },
     {
@@ -158,7 +173,7 @@ export function Shell({ children }: ShellProps) {
       label: me ? "Profile" : "Settings",
       icon: me ? <User size={22} /> : <Settings size={22} />,
     },
-  ];
+  );
   if (me) {
     nav.push({
       to: "/settings",
@@ -217,6 +232,16 @@ export function Shell({ children }: ShellProps) {
           <span class="rail-brand__word">Scuttlesaurus</span>
         </Link>
         <div class="shell__topbar-actions">
+          {me && (
+            <span class="topbar-messages">
+              <IconButton
+                label={unreadMessages ? "Messages, unread" : "Messages"}
+                to="/messages"
+                icon={<Mail size={20} />}
+              />
+              {unreadMessages && <span class="unread-dot" />}
+            </span>
+          )}
           <IconButton label="Search" to="/search" icon={<Search size={20} />} />
           <IconButton
             label="Network"

@@ -1,8 +1,9 @@
 /**
  * Settings: the node's configuration and relay list for its owner (signed in
  * with the owner's key), including hosted discussions and the community
- * (docs/SITES.md, 2.16 "In the web client"), and for everybody the appearance
- * and the identity in this browser.
+ * (docs/SITES.md, 2.16 "In the web client"), for everybody signed in their
+ * private messages (docs/MESSAGES.md), and for everybody the appearance and
+ * the identity in this browser.
  *
  * @module
  */
@@ -23,6 +24,7 @@ import { EmptyState } from "../components/EmptyState.tsx";
 import { ConnectionDetails, copyText } from "../components/LoginDialog.tsx";
 import { CommunitySettings } from "../components/CommunitySettings.tsx";
 import { DiscussionSettings } from "../components/DiscussionSettings.tsx";
+import { MessageSettings } from "../components/MessageSettings.tsx";
 import { NodeSettingsForm } from "../components/NodeSettingsForm.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { RelayListEditor } from "../components/RelayListEditor.tsx";
@@ -54,6 +56,7 @@ export default function SettingsView() {
       />
       <NodeSection />
       <RelaySection />
+      <MessagesSection />
       <AppearanceSection />
       <IdentitySection />
     </div>
@@ -113,6 +116,17 @@ function RelaySection() {
   const current = session.value;
   if (!current || !isOwner.value || !signable.value) return null;
   return <RelayListEditor pubkey={current.pubkey} />;
+}
+
+/**
+ * Private messages: the mailbox at this node and the list of relays for
+ * private messages (NIP-17), for anybody signed in with a key.
+ */
+function MessagesSection() {
+  const current = session.value;
+  if (!current || !signable.value) return null;
+  if (status.value?.messages?.enabled === false) return null;
+  return <MessageSettings key={current.pubkey} pubkey={current.pubkey} />;
 }
 
 /** Loads the configuration and shows the form, with its own loading state. */

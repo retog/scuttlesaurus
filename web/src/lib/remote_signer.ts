@@ -127,8 +127,11 @@ export const SIGNED_KINDS: readonly number[] = [
   5,
   6,
   7,
+  13,
   1111,
   10002,
+  10050,
+  22242,
   24242,
   27235,
   30000,
@@ -136,10 +139,15 @@ export const SIGNED_KINDS: readonly number[] = [
   30024,
 ];
 
-/** The permissions requested from the signer: `sign_event:<kind>` for each. */
-export const REQUESTED_PERMISSIONS: readonly string[] = SIGNED_KINDS.map(
-  (kind) => `sign_event:${kind}`,
-);
+/**
+ * The permissions requested from the signer: `sign_event:<kind>` for each,
+ * and NIP-44 encryption and decryption for private messages (NIP-17).
+ */
+export const REQUESTED_PERMISSIONS: readonly string[] = [
+  ...SIGNED_KINDS.map((kind) => `sign_event:${kind}`),
+  "nip44_encrypt",
+  "nip44_decrypt",
+];
 
 /** Plain-words names of the kinds, for the "waiting" message. */
 const KIND_NAMES: Record<number, string> = {
@@ -149,8 +157,11 @@ const KIND_NAMES: Record<number, string> = {
   5: "a deletion",
   6: "a repost",
   7: "a reaction",
+  13: "a private message",
   1111: "a comment",
   10002: "a relay list",
+  10050: "your relays for private messages",
+  22242: "a sign-in to the node",
   24242: "an upload",
   27235: "a node request",
   30000: "a member list",
@@ -662,6 +673,54 @@ export async function signRemote(
     }
     if (active === current) signerState.value = "ready";
     return event;
+  } catch (error) {
+    const explained = explain(error, current.data.relays, "sign");
+    if (active === current && explained.reason === "unreachable") {
+      signerState.value = "unreachable";
+    }
+    throw explained;
+  } finally {
+    pendingSignatures.value = pendingSignatures.value.filter((p) =>
+      p.id !== entry.id
+    );
+    if (pendingSignatures.value.length === 0) signerAuthUrl.value = undefined;
+  }
+}
+
+/**
+ * NIP-44 encryption or decryption by the remote signer, for private messages
+ * (NIP-17): `nip44_encrypt` or `nip44_decrypt` with the peer's pubkey. Shown
+ * in {@link pendingSignatures} like a signature. Throws a
+ * {@link RemoteSignerError}.
+ */
+export async function cryptRemote(
+  method: "nip44_encrypt" | "nip44_decrypt",
+  peer: string,
+  text: string,
+): Promise<string> {
+  const current = active;
+  if (!current) {
+    throw new RemoteSignerError(
+      "The connection to your signer app is not set up. Sign in again.",
+      "unreachable",
+    );
+  }
+  const entry: PendingSignature = {
+    id: ++counter,
+    what: method === "nip44_encrypt"
+      ? "encrypting a private message"
+      : "decrypting a private message",
+    startedAt: Date.now(),
+  };
+  pendingSignatures.value = [...pendingSignatures.value, entry];
+  try {
+    const result = await ensureChannel(current).request(
+      method,
+      [peer, text],
+      REQUEST_TIMEOUT_MS,
+    );
+    if (active === current) signerState.value = "ready";
+    return result;
   } catch (error) {
     const explained = explain(error, current.data.relays, "sign");
     if (active === current && explained.reason === "unreachable") {
