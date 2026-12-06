@@ -301,7 +301,8 @@ export function closeInbox(): void {
  * they are its owner or a member of its community.
  */
 export async function hasMailbox(pubkey: string): Promise<boolean> {
-  if (status.value?.messages?.enabled === false) return false;
+  // A loaded status without `messages` is an older node: no mailbox.
+  if (status.value && status.value.messages?.enabled !== true) return false;
   if (status.value?.owner === pubkey) return true;
   const role = await getCommunityRole(pubkey);
   return role === "owner" || role === "moderator" || role === "member";

@@ -8,7 +8,10 @@
  * erasable. The file is a log of JSON lines, one per deposit
  * (`{"wrap": <event>, "at": <unix seconds>}`, with `"stranger": true` for a
  * gift wrap from a connection not authenticated as a member) or erasure
- * (`{"erase": [<id>, …], "at": …}`). It is read back on start; it is
+ * (`{"erase": [<id>, …], "at": …}`), or gift wraps of strangers dropped to
+ * make room (`{"evict": [<id>, …], "at": …}`). Erased ids are remembered
+ * (at most {@link MAX_ERASED_IDS}, the rewritten file starts with them), so
+ * that an erased gift wrap left again is not kept again. It is read back on start; it is
  * rewritten without the erased and expired gift wraps (atomically, a
  * temporary file renamed over it) at start when there is anything to drop,
  * and at runtime when erased lines make up more than half of it. A last line
@@ -49,6 +52,8 @@ export const MAX_MAILBOX_BYTES = 32 * 1024 * 1024;
 export const MAX_STRANGER_MESSAGES = 1_000;
 /** Most bytes of gift wraps from strangers one mailbox holds. */
 export const MAX_STRANGER_BYTES = 4 * 1024 * 1024;
+/** Ids of erased gift wraps remembered at most (the oldest are forgotten). */
+export const MAX_ERASED_IDS = 100_000;
 /** Below this many bytes of erased lines the file is not rewritten at runtime. */
 const COMPACT_MIN_DEAD_BYTES = 1024 * 1024;
 
@@ -120,6 +125,11 @@ export class FileMailbox implements Mailbox {
   /** Entries by recipient, in the order they were received. */
   readonly #byRecipient = new Map<string, Entry[]>();
   readonly #totals = new Map<string, Totals>();
+  /**
+   * Ids of gift wraps their recipient erased: left again (a retry, or a copy
+   * found on another relay), they are not kept again.
+   */
+  readonly #erased = new Set<string>();
   readonly #listeners = new Set<(wrap: NostrEvent) => void>();
   readonly #now: () => number;
   readonly #maxMessages: number;
@@ -189,8 +199,16 @@ export class FileMailbox implements Mailbox {
         continue;
       }
       if (Array.isArray(record.erase)) {
-        dropped = true;
         for (const id of record.erase) {
+          if (typeof id !== "string") continue;
+          if (this.#remove(id)) dropped = true;
+          this.#rememberErased(id);
+        }
+        continue;
+      }
+      if (Array.isArray(record.evict)) {
+        dropped = true;
+        for (const id of record.evict) {
           if (typeof id === "string") this.#remove(id);
         }
         continue;
@@ -230,6 +248,14 @@ export class FileMailbox implements Mailbox {
     list.push(entry);
     this.#liveBytes += entry.bytes;
     this.#count(entry, 1);
+  }
+
+  #rememberErased(id: string): void {
+    this.#erased.delete(id);
+    this.#erased.add(id);
+    if (this.#erased.size > MAX_ERASED_IDS) {
+      this.#erased.delete(this.#erased.values().next().value!);
+    }
   }
 
   /** Adds (`sign` 1) or takes away (-1) an entry from its mailbox's totals. */
@@ -343,7 +369,9 @@ export class FileMailbox implements Mailbox {
     // deposits could otherwise both fit a mailbox only one fits, or undo
     // each other's changes.
     const result = await this.#exclusive(async (): Promise<DepositResult> => {
-      if (this.#byId.has(wrap.id)) return { status: "duplicate" };
+      if (this.#byId.has(wrap.id) || this.#erased.has(wrap.id)) {
+        return { status: "duplicate" };
+      }
       this.#expire(recipient);
       const evicted = this.#toEvict(recipient, bytes, stranger);
       if (!evicted) {
@@ -360,7 +388,8 @@ export class FileMailbox implements Mailbox {
       const deadBefore = this.#deadBytes;
       if (evicted.length > 0) {
         const ids = evicted.map((old) => old.wrap.id);
-        const erasure = JSON.stringify({ erase: ids, at }) + "\n";
+        // Made room for, not erased by the recipient: may come again.
+        const erasure = JSON.stringify({ evict: ids, at }) + "\n";
         this.#deadBytes += byteLength(erasure) +
           evicted.reduce((sum, old) => sum + old.bytes, 0);
         lines = erasure + lines;
@@ -446,6 +475,7 @@ export class FileMailbox implements Mailbox {
         this.#deadBytes = deadBefore;
         throw error;
       }
+      for (const entry of erased) this.#rememberErased(entry.wrap.id);
       return erased.length;
     });
   }
@@ -523,8 +553,11 @@ export class FileMailbox implements Mailbox {
         })
       )
       .join("\n");
+    const erased = this.#erased.size > 0
+      ? JSON.stringify({ erase: [...this.#erased], at: this.#now() }) + "\n"
+      : "";
     const temporary = `${this.path}.tmp`;
-    await Deno.writeTextFile(temporary, lines ? lines + "\n" : "", {
+    await Deno.writeTextFile(temporary, erased + (lines ? lines + "\n" : ""), {
       mode: 0o600,
     });
     await Deno.rename(temporary, this.path);

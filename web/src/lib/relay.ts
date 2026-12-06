@@ -29,6 +29,18 @@ export function relayUrl(): string {
   return `${protocol === "https:" ? "wss" : "ws"}://${host}/`;
 }
 
+/**
+ * The relay URL authentication names (NIP-42 `relay` tag): the node's own,
+ * from its status (its public URL), which the node checks the tag against.
+ * The page may be reached under another name than that.
+ */
+let authRelay: string | undefined;
+
+/** Set the relay URL the node knows itself by (`status.relayUrl`). */
+export function setAuthRelayUrl(url: string | undefined): void {
+  authRelay = url || undefined;
+}
+
 /** Signs the NIP-42 authentication event as the person using the client. */
 export type AuthSigner = (template: EventTemplate) => Promise<Event>;
 
@@ -255,7 +267,7 @@ export function authenticate(sign: AuthSigner): Promise<void> {
     const event = await sign({
       kind: 22242,
       created_at: Math.floor(Date.now() / 1000),
-      tags: [["relay", relayUrl()], ["challenge", value]],
+      tags: [["relay", authRelay ?? relayUrl()], ["challenge", value]],
       content: "",
     });
     const answer = new Promise<void>((resolve, reject) => {
@@ -282,6 +294,27 @@ export function authenticate(sign: AuthSigner): Promise<void> {
     if (authentication?.done === done) authentication = undefined;
   });
   return done;
+}
+
+/**
+ * Tell the connection who is using the client now. The node counts every
+ * pubkey a connection authenticated as, so once the identity changes a
+ * connection that authenticated as somebody else is replaced by a fresh
+ * one: the new person must not act with the rights of the previous one.
+ * Subscriptions are sent again on the new connection.
+ */
+export function useIdentity(pubkey: string | null): void {
+  const current = socket;
+  const auth = authentication;
+  if (!current || !auth || auth.socket !== current) return;
+  if (auth.pubkey !== undefined && auth.pubkey === pubkey) return;
+  authentication = undefined;
+  challenge = undefined;
+  socket = undefined;
+  current.onclose = null;
+  current.close();
+  relayState.value = "closed";
+  connect();
 }
 
 /**

@@ -12,6 +12,7 @@ import { computed, effect, signal } from "@preact/signals";
 import { getGraph, getStatus, type NodeGraph, type NodeStatus } from "./api.ts";
 import { route } from "./router.tsx";
 import { session } from "./session.ts";
+import { setAuthRelayUrl } from "./relay.ts";
 
 /** How often the status is polled while a view watches it, in milliseconds. */
 export const POLL_MS = 5000;
@@ -48,6 +49,7 @@ export const isOwner = computed(() => {
 export async function refreshStatus(): Promise<void> {
   try {
     status.value = await getStatus();
+    setAuthRelayUrl(status.value.relayUrl);
     nodeError.value = null;
   } catch (error) {
     nodeError.value = (error as Error).message;

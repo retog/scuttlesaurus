@@ -30,7 +30,11 @@ import * as nip19 from "@nostr/tools/nip19";
 import * as nip44 from "@nostr/tools/nip44";
 import { bytesToHex, hexToBytes } from "@nostr/tools/utils";
 import { parsePubkey } from "./nostr.ts";
-import { publish as publishToRelay, UnconfirmedError } from "./relay.ts";
+import {
+  publish as publishToRelay,
+  UnconfirmedError,
+  useIdentity,
+} from "./relay.ts";
 import { UnconfirmedEvents } from "./unconfirmed.ts";
 import {
   cryptRemote,
@@ -143,6 +147,8 @@ export const canSign = computed(() => {
 });
 
 function setSession(next: Session | null): void {
+  // A connection authenticated as the previous identity is not reused.
+  useIdentity(next?.pubkey ?? null);
   session.value = next;
   write(SESSION_KEY, next ? JSON.stringify(next) : null);
 }

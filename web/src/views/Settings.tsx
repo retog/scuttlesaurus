@@ -125,7 +125,8 @@ function RelaySection() {
 function MessagesSection() {
   const current = session.value;
   if (!current || !signable.value) return null;
-  if (status.value?.messages?.enabled === false) return null;
+  // Hidden on an older node, whose status has no `messages`.
+  if (status.value && status.value.messages?.enabled !== true) return null;
   return <MessageSettings key={current.pubkey} pubkey={current.pubkey} />;
 }
 

@@ -109,6 +109,9 @@ export async function fetchGiftWraps(
     }
     const wraps = result.events.filter((event) =>
       event.kind === GIFT_WRAP_KIND &&
+      // Exactly one recipient, as the node requires: a gift wrap with more
+      // p tags would make a conversation with people who cannot read it.
+      event.tags.filter((t) => t[0] === "p").length === 1 &&
       event.tags.some((t) => t[0] === "p" && t[1] === me) &&
       verifyEvent(event)
     );
