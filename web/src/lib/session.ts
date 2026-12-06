@@ -33,14 +33,12 @@ import {
   getPublicKey,
 } from "@nostr/tools/pure";
 import * as nip19 from "@nostr/tools/nip19";
-import * as nip44 from "@nostr/tools/nip44";
 import { bytesToHex, hexToBytes } from "@nostr/tools/utils";
 import { parsePubkey } from "./nostr.ts";
 import { publish as publishToRelay, UnconfirmedError } from "./relay.ts";
 import { UnconfirmedEvents } from "./unconfirmed.ts";
 import {
   disconnectRemote,
-  nip44EncryptRemote,
   type RemoteConnectionData,
   restoreRemote,
   signRemote,
@@ -62,9 +60,6 @@ export interface Session {
 export interface Nip07 {
   getPublicKey(): Promise<string>;
   signEvent(event: EventTemplate): Promise<Event>;
-  nip44?: {
-    encrypt(peer: string, plaintext: string): Promise<string>;
-  };
 }
 
 declare global {
@@ -462,36 +457,6 @@ export async function signEvent(template: EventTemplate): Promise<Event> {
   const secret = sessionPolicy.allowLocal ? read(SECRET_KEY) : null;
   if (!secret) throw new Error("The stored secret key is missing");
   return finalizeEvent(template, hexToBytes(secret));
-}
-
-/**
- * NIP-44 encrypt `plaintext` for `peer` with the current identity's key: the
- * local key, the extension's `nip44`, or the signer app.
- */
-export async function nip44Encrypt(
-  peer: string,
-  plaintext: string,
-): Promise<string> {
-  const current = session.value;
-  if (!current || current.mode === "readonly") {
-    throw new Error("Sign in with a key to do this");
-  }
-  if (current.mode === "extension") {
-    const nip44 = globalThis.window?.nostr?.nip44;
-    if (!nip44) {
-      throw new Error("Your Nostr extension cannot encrypt messages (NIP-44)");
-    }
-    return await nip44.encrypt(peer, plaintext);
-  }
-  if (current.mode === "remote") {
-    return await nip44EncryptRemote(peer, plaintext);
-  }
-  const secret = sessionPolicy.allowLocal ? read(SECRET_KEY) : null;
-  if (!secret) throw new Error("The stored secret key is missing");
-  return nip44.encrypt(
-    plaintext,
-    nip44.getConversationKey(hexToBytes(secret), peer),
-  );
 }
 
 const unconfirmed = new UnconfirmedEvents();

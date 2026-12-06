@@ -1283,31 +1283,6 @@ otherwise. If the request failed, the key gets the form as above, and its
 request carries the profile kept with the key. People who sign in another way
 get the form as above.
 
-#### `<ss-message>`
-
-A form that sends a private message
-([NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md)) from the
-viewer to the people named in `to` (npubs or hex keys, separated by spaces or
-commas), e.g. to the board of an association. Attributes: `to`, `subject`
-(optional, the `subject` tag), `relays` (optional, the fallback below). Parts:
-`message` (a `<textarea>`), `contact` (an `<input>`; when filled in, appended as
-a line "Contact: …"), `submit`, `status`. States: `ready`, `sending`, `sent`,
-and `inactive` (`hidden`) when `to` names nobody.
-
-`submit` without a viewer who can sign opens the sign-in dialog first. The
-message is a kind 14 rumor with a `p` tag per recipient, sealed (kind 13, NIP-44
-encrypted by the viewer's key: a local key, an extension with `nip44`, or a
-signer app with `nip44_encrypt`) and gift-wrapped (kind 1059, a random key) once
-per recipient and once for the viewer. Each copy goes to at most three relays of
-its person: their DM relays (kind 10050), else the read relays of their relay
-list (kind 10002), else the `relays` attribute, else `wss://nos.lol/` and
-`wss://relay.damus.io/`. The lists are read from `wss://purplepag.es/`,
-`wss://relay.nostr.band/`, `wss://nos.lol/` and `wss://relay.damus.io/`. The
-node's relay is used only when a list names it: it refuses gift wraps of authors
-outside its graph, which a random key always is. The element is `sent` when
-every recipient's copy reached a relay at least, else it stays `ready` with the
-reason in `status`.
-
 #### In the web client
 
 The settings page gains sections for the owner: discussions (origins, visitor
