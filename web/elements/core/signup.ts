@@ -28,6 +28,7 @@ import {
   keepLocalProfile,
   localPicture,
   localProfile,
+  markJoinRequested,
   markSignedUp,
   session,
   signEvent,
@@ -142,9 +143,11 @@ export function takesRequests(community: Community | null): boolean {
 
 /**
  * Sign up: create the key (or, after a failed request, reuse the key created
- * by the previous attempt, `retryKey`), sign the profile and ask to join the
- * community of `node`. Throws with the node's message when the request is
- * refused; the person is signed in with the new key by then.
+ * by the previous attempt, `retryKey`, with the profile and picture as the
+ * form has them now), sign the profile and ask to join the community of
+ * `node`. Throws with the node's message when the request is refused; the
+ * person is signed in with the new key by then. Only a request the node took
+ * marks the key as having asked (`<ss-join>` offers its form until then).
  */
 export async function signUp(
   node: string | null,
@@ -166,6 +169,20 @@ export async function signUp(
   ) {
     pubkey = retryKey;
     profile = localProfile();
+    if (Object.keys(fields).length > 0 || input.picture) {
+      // The form may have changed since the failed attempt.
+      profile = await signEvent({
+        kind: 0,
+        created_at: Math.max(
+          Math.floor(Date.now() / 1000),
+          (profile?.created_at ?? 0) + 1,
+        ),
+        tags: [],
+        content: JSON.stringify(fields),
+      });
+      keepLocalProfile(profile);
+    }
+    if (input.picture) keepLocalPicture(input.picture);
   } else {
     const created = createIdentity(
       Object.keys(fields).length > 0 || input.picture
@@ -187,6 +204,7 @@ export async function signUp(
   });
   if (response.status === 202 || response.status === 200) {
     await response.body?.cancel();
+    markJoinRequested();
     invalidateNode(node);
     return { pubkey, request: response.status === 202 ? "pending" : "member" };
   }
@@ -206,6 +224,22 @@ export interface MigrateIo {
   upload: (node: string, blob: Blob) => Promise<string>;
   /** Publish to the node's relay; rejects on a refusal. */
   publish: (node: string, event: Event) => Promise<void>;
+  /**
+   * The newest kind 0 of `pubkey` on the node's relay, signature checked;
+   * `undefined` when there is none. Optional (tests).
+   */
+  current?: (node: string, pubkey: string) => Promise<Event | undefined>;
+}
+
+function contentOf(event: Event | undefined): Record<string, unknown> {
+  try {
+    const value = event ? JSON.parse(event.content) : {};
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? value
+      : {};
+  } catch {
+    return {};
+  }
 }
 
 /** A `data:` URL as a Blob. */
@@ -225,6 +259,9 @@ let migrating: Promise<boolean> | undefined;
  * kind 0 with the kept fields and its URL, newer than the one the node wrote
  * from the request, publish it, then drop the kept picture. Without a kept
  * picture there is nothing to move: the node wrote the request's profile.
+ * When the relay has a newer profile than the kept one (the person edited it
+ * elsewhere), its fields are the ones kept; when that profile has a picture
+ * already, the kept one is dropped without being uploaded.
  * Idempotent: resolves `false` when there is nothing to do, and runs once at
  * a time. A failure leaves the picture kept, so the next page load tries
  * again.
@@ -238,17 +275,22 @@ export function migrateProfile(
     const picture = localPicture();
     const pubkey = storedKeyPubkey();
     if (!picture || !pubkey || session.value?.pubkey !== pubkey) return false;
-    const url = await io.upload(node, dataUrlBlob(picture));
-    const kept = localProfile();
-    let fields: Record<string, unknown> = {};
-    try {
-      fields = kept ? JSON.parse(kept.content) : {};
-    } catch {
-      fields = {};
+    let kept = localProfile();
+    const current = await io.current?.(node, pubkey);
+    if (current && current.created_at > (kept?.created_at ?? 0)) {
+      kept = current;
+      if (typeof contentOf(current).picture === "string") {
+        keepLocalProfile(current);
+        dropLocalPicture();
+        return false;
+      }
     }
+    const url = await io.upload(node, dataUrlBlob(picture));
+    const fields = contentOf(kept);
     const event = await signEvent({
       kind: 0,
-      // Newer than the profile the node wrote from the request (2.15).
+      // Newer than the profile the node wrote from the request (2.15), and
+      // than any newer one on the relay.
       created_at: Math.max(
         Math.floor(Date.now() / 1000),
         (kept?.created_at ?? 0) + 1,

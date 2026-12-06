@@ -139,9 +139,12 @@ class NodeDiscussions implements Discussions {
   readonly #reachedAt = new Set<string>();
   /**
    * Profiles sent with join requests of people who are members by now, to be
-   * written to the graph (2.15); filled when requests are erased.
+   * written to the graph (2.15). Their requests are erased only once the
+   * profile is written, so that a crash or a failed write loses nothing.
    */
   #profilesToStore: NostrEvent[] = [];
+  /** Pubkeys whose profile is queued or being written. */
+  readonly #storingFor = new Set<string>();
   /** The writing of those profiles, one batch after another. */
   #storingProfiles: Promise<void> = Promise.resolve();
   /** Acts of moderators run one after another. */
@@ -176,24 +179,38 @@ class NodeDiscussions implements Discussions {
   }
 
   /**
-   * Write the profiles of requesters who became members to the graph. The
-   * store keeps only the newest kind 0, so an older one changes nothing.
+   * Write the profiles of requesters who became members to the graph, then
+   * erase their requests (2.15). The store keeps only the newest kind 0, so an
+   * older one changes nothing. The signature is checked again: a profile read
+   * back from the moderation store on disk was not. A profile the store
+   * refuses is given up (its request is erased); one that could not be
+   * written (the store failed) stays with its request and is tried again at
+   * the next pruning.
    */
   async #storeProfiles(): Promise<void> {
     const profiles = this.#profilesToStore;
     this.#profilesToStore = [];
+    let erased = false;
     for (const profile of profiles) {
       try {
-        const result = await this.#events.add(profile, { verified: true });
+        const result = await this.#events.add(profile);
         if (result.status === "rejected") {
           console.warn(
             `discussions: profile of new member ${profile.pubkey} not stored: ${result.reason}`,
           );
         }
+        const request = this.#store.requests.get(profile.pubkey);
+        if (request?.profile?.id === profile.id) {
+          this.#store.requests.delete(profile.pubkey);
+          erased = true;
+        }
       } catch (error) {
         console.error("discussions: could not store a profile", error);
+      } finally {
+        this.#storingFor.delete(profile.pubkey);
       }
     }
+    if (erased) await this.#save();
   }
 
   /**
@@ -214,13 +231,19 @@ class NodeDiscussions implements Discussions {
    */
   #pruneInMemory(): boolean {
     const { discussions } = this.#config;
-    // Requests of members are erased below; their profiles go to the graph.
+    // Requests of members are erased below, except those with a profile:
+    // the profile goes to the graph first, and the request after it.
+    const queued = this.#profilesToStore.length;
     for (const request of this.#store.requests.values()) {
-      if (request.profile && this.#community.isMember(request.pubkey)) {
+      if (
+        request.profile && this.#community.isMember(request.pubkey) &&
+        !this.#storingFor.has(request.pubkey)
+      ) {
+        this.#storingFor.add(request.pubkey);
         this.#profilesToStore.push(request.profile);
       }
     }
-    if (this.#profilesToStore.length > 0) {
+    if (this.#profilesToStore.length > queued) {
       this.#storingProfiles = this.#storingProfiles.then(() =>
         this.#storeProfiles()
       );
@@ -230,7 +253,9 @@ class NodeDiscussions implements Discussions {
       pendingDays: discussions.pendingDays,
       logDays: discussions.logDays,
       isMuted: (pubkey) => this.#community.isMuted(pubkey),
-      isMember: (pubkey) => this.#community.isMember(pubkey),
+      isMember: (pubkey) =>
+        this.#community.isMember(pubkey) &&
+        !this.#store.requests.get(pubkey)?.profile,
     });
     for (const id of this.#store.held.keys()) {
       if (this.#events.has(id)) {
@@ -668,7 +693,10 @@ class NodeDiscussions implements Discussions {
 
   async requests(): Promise<JoinRequest[]> {
     await this.prune();
-    return [...this.#store.requests.values()];
+    // A member's request kept until its profile is written is not pending.
+    return [...this.#store.requests.values()].filter((request) =>
+      !this.#community.isMember(request.pubkey)
+    );
   }
 
   hasRequest(pubkey: string): boolean {
@@ -708,9 +736,12 @@ class NodeDiscussions implements Discussions {
       return { status: "rate-limited", retryAfter: HOUR };
     }
     times.push(now);
-    // A repeated request replaces the message (and the profile, when it
-    // brings one), and moves to the end.
-    const kept = profile ?? requests.get(pubkey)?.profile;
+    // A repeated request replaces the message, and moves to the end. Of its
+    // profile and the one kept from before, the newer stays.
+    const before = requests.get(pubkey)?.profile;
+    const kept = profile && (!before || profile.created_at >= before.created_at)
+      ? profile
+      : before;
     requests.delete(pubkey);
     requests.set(pubkey, {
       pubkey,

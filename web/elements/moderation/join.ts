@@ -38,7 +38,12 @@ import {
   nodeRole,
 } from "../core/node.ts";
 import { getViewer, refreshViewer } from "../core/viewer.ts";
-import { isSignedUpIdentity } from "../../src/lib/session.ts";
+import {
+  hasRequestedToJoin,
+  isSignedUpIdentity,
+  localProfile,
+  markJoinRequested,
+} from "../../src/lib/session.ts";
 
 /** The states of `<ss-join>`. */
 export type JoinState =
@@ -57,8 +62,11 @@ export function joinState(input: {
   pubkey: string | null;
   role: ApiRole | null;
   community: { joinRequests: "off" | "moderated" } | null;
-  /** The viewer signed up in the dialog, which sent the request (2.8). */
-  signedUp?: boolean;
+  /**
+   * The viewer signed up in the dialog, and the node took the request it
+   * sent (2.8). A sign-up whose request failed gets the form.
+   */
+  requested?: boolean;
 }): JoinState {
   if (!input.community) return "inactive";
   const role = input.pubkey ? input.role : null;
@@ -66,7 +74,7 @@ export function joinState(input: {
     return "member";
   }
   if (role === "pending") return "pending";
-  if (input.pubkey && input.signedUp) return "inactive";
+  if (input.pubkey && input.requested) return "inactive";
   if (input.community.joinRequests !== "moderated") return "closed";
   if (!input.pubkey) return "anonymous";
   return "ready";
@@ -199,7 +207,7 @@ export class SsJoin extends SsElement {
         pubkey: viewer.pubkey,
         role,
         community,
-        signedUp: isSignedUpIdentity(),
+        requested: hasRequestedToJoin(),
       }),
     );
   }
@@ -221,11 +229,16 @@ export class SsJoin extends SsElement {
     }
     if (submit) submit.disabled = true;
     try {
+      // The sign-up's key sends the profile it kept, as the dialog does.
+      const profile = isSignedUpIdentity() ? localProfile() : undefined;
       const response = await nodeRequest(node, "/api/community/requests", {
         method: "POST",
-        json: { message },
+        json: profile ? { message, profile } : { message },
       });
       const answer = await readJoinAnswer(response);
+      if (answer.state === "pending" || answer.state === "member") {
+        markJoinRequested();
+      }
       if (answer.state !== "ready") {
         if (field) field.value = "";
         invalidateNode(node);

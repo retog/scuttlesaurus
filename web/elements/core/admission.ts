@@ -11,10 +11,12 @@
  * @module
  */
 import type { Event } from "@nostr/tools/core";
+import { verifyEvent } from "@nostr/tools/pure";
 import { sha256Hex } from "../../src/lib/hash.ts";
 import { isSignedUpIdentity, signEvent } from "../../src/lib/session.ts";
 import { publishEvent } from "../moderation/member_set.ts";
 import { nodeStatus, pageNode, relayOf } from "./node.ts";
+import { relaySocket } from "./socket.ts";
 import { type MigrateIo, migrateProfile } from "./signup.ts";
 import { forgetViewerProfile, onViewer, type Viewer } from "./viewer.ts";
 
@@ -60,7 +62,25 @@ async function publishToNode(node: string, event: Event): Promise<void> {
   if (!answer.ok) throw new Error(answer.message || "refused by the relay");
 }
 
-const NODE_IO: MigrateIo = { upload: uploadToNode, publish: publishToNode };
+/** The newest signature-checked kind 0 of `pubkey` on the relay of `node`. */
+async function currentProfile(
+  node: string,
+  pubkey: string,
+): Promise<Event | undefined> {
+  const status = await nodeStatus(node).catch(() => undefined);
+  const events = await relaySocket(relayOf(node, status)).fetch([
+    { kinds: [0], authors: [pubkey], limit: 1 },
+  ]);
+  return events
+    .filter((e) => e.kind === 0 && e.pubkey === pubkey && verifyEvent(e))
+    .sort((a, b) => b.created_at - a.created_at)[0];
+}
+
+const NODE_IO: MigrateIo = {
+  upload: uploadToNode,
+  publish: publishToNode,
+  current: currentProfile,
+};
 
 function admitted(viewer: Viewer): boolean {
   return viewer.role === "member" || viewer.role === "moderator" ||

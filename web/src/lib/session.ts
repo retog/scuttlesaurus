@@ -33,14 +33,12 @@ import {
   getPublicKey,
 } from "@nostr/tools/pure";
 import * as nip19 from "@nostr/tools/nip19";
-import * as nip44 from "@nostr/tools/nip44";
 import { bytesToHex, hexToBytes } from "@nostr/tools/utils";
 import { parsePubkey } from "./nostr.ts";
 import { publish as publishToRelay, UnconfirmedError } from "./relay.ts";
 import { UnconfirmedEvents } from "./unconfirmed.ts";
 import {
   disconnectRemote,
-  nip44EncryptRemote,
   type RemoteConnectionData,
   restoreRemote,
   signRemote,
@@ -62,9 +60,6 @@ export interface Session {
 export interface Nip07 {
   getPublicKey(): Promise<string>;
   signEvent(event: EventTemplate): Promise<Event>;
-  nip44?: {
-    encrypt(peer: string, plaintext: string): Promise<string>;
-  };
 }
 
 declare global {
@@ -89,6 +84,12 @@ const PROFILE_KEY = `${sessionPolicy.prefix}localProfile`;
  * join request itself: `"1"`, kept with the key.
  */
 const SIGNED_UP_KEY = `${sessionPolicy.prefix}signedUp`;
+/**
+ * Whether the node took the join request of the sign-up's key (answered 200
+ * or 202): `"1"`, kept with the key. Until then `<ss-join>` offers its form,
+ * so that a request that failed can be sent again.
+ */
+const JOIN_REQUESTED_KEY = `${sessionPolicy.prefix}joinRequested`;
 /**
  * The profile picture of the local key while it waits for admission: a small
  * `data:image/...` URL (`{ pubkey, dataUrl }`), moved to the node once the
@@ -240,6 +241,7 @@ function useSecretKey(secret: Uint8Array, profile?: Event): Session {
   if (storedKeyPubkey() !== next.pubkey) {
     write(PROFILE_KEY, null);
     write(SIGNED_UP_KEY, null);
+    write(JOIN_REQUESTED_KEY, null);
     write(PICTURE_KEY, null);
   }
   write(SECRET_KEY, bytesToHex(secret));
@@ -283,6 +285,7 @@ export function forgetStoredKey(): void {
   write(SECRET_KEY, null);
   write(PROFILE_KEY, null);
   write(SIGNED_UP_KEY, null);
+  write(JOIN_REQUESTED_KEY, null);
   write(PICTURE_KEY, null);
   if (session.value?.mode === "local") setSession(null);
 }
@@ -303,12 +306,25 @@ export function markSignedUp(): void {
 
 /**
  * Whether the current identity is the local key created by the simple
- * sign-up, whose join request was sent with it.
+ * sign-up.
  */
 export function isSignedUpIdentity(): boolean {
   const current = session.value;
   return current?.mode === "local" && read(SIGNED_UP_KEY) === "1" &&
     storedKeyPubkey() === current.pubkey;
+}
+
+/** Note that the node took the join request of the sign-up's key. */
+export function markJoinRequested(): void {
+  if (isSignedUpIdentity()) write(JOIN_REQUESTED_KEY, "1");
+}
+
+/**
+ * Whether the current identity is the sign-up's key and the node took its
+ * join request ({@link markJoinRequested}).
+ */
+export function hasRequestedToJoin(): boolean {
+  return isSignedUpIdentity() && read(JOIN_REQUESTED_KEY) === "1";
 }
 
 /** Keep a picture (a `data:image/` URL) for the local key until admission. */
@@ -441,36 +457,6 @@ export async function signEvent(template: EventTemplate): Promise<Event> {
   const secret = sessionPolicy.allowLocal ? read(SECRET_KEY) : null;
   if (!secret) throw new Error("The stored secret key is missing");
   return finalizeEvent(template, hexToBytes(secret));
-}
-
-/**
- * NIP-44 encrypt `plaintext` for `peer` with the current identity's key: the
- * local key, the extension's `nip44`, or the signer app.
- */
-export async function nip44Encrypt(
-  peer: string,
-  plaintext: string,
-): Promise<string> {
-  const current = session.value;
-  if (!current || current.mode === "readonly") {
-    throw new Error("Sign in with a key to do this");
-  }
-  if (current.mode === "extension") {
-    const nip44 = globalThis.window?.nostr?.nip44;
-    if (!nip44) {
-      throw new Error("Your Nostr extension cannot encrypt messages (NIP-44)");
-    }
-    return await nip44.encrypt(peer, plaintext);
-  }
-  if (current.mode === "remote") {
-    return await nip44EncryptRemote(peer, plaintext);
-  }
-  const secret = sessionPolicy.allowLocal ? read(SECRET_KEY) : null;
-  if (!secret) throw new Error("The stored secret key is missing");
-  return nip44.encrypt(
-    plaintext,
-    nip44.getConversationKey(hexToBytes(secret), peer),
-  );
 }
 
 const unconfirmed = new UnconfirmedEvents();

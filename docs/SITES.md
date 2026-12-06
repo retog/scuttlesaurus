@@ -604,7 +604,9 @@ signature. Off-site it has no sign-up and shows those ways at once.
   not shown: no `nsec` is displayed and the person is not asked to save one (the
   web client can reveal it later). A refused request leaves the person signed in
   with the new key; the node's message is shown and trying again reuses that
-  key.
+  key, with a profile signed afresh from the form as it is then. Only a request
+  the node took (`200` or `202`) marks the key as having asked; until then
+  `<ss-join>` offers its form, which sends the kept profile with the request.
 
 **The picture until admission.** The node's relay and Blossom server take
 nothing from a person outside the graph, so the picture is downscaled in the
@@ -618,7 +620,10 @@ page load at which the viewer is the sign-up's key and their role is `member`,
 server (`PUT /upload`, which members may use, [2.10](#210-roles)), signs a kind
 0 with the kept fields and its URL, `created_at` later than the profile sent
 with the request, publishes it to the node's relay, and drops the kept picture.
-That newer profile supersedes the one the node wrote from the request
+When the node's relay has a newer kind 0 of the person than the kept one (they
+edited their profile elsewhere), its fields are used instead of the kept ones;
+when that profile has a picture, the kept picture is dropped and nothing is
+uploaded. That newer profile supersedes the one the node wrote from the request
 ([2.15](#215-api)). A failure leaves the picture kept; the next page load tries
 again. Without a picture nothing is moved.
 
@@ -1189,11 +1194,14 @@ a profile before being admitted. A join request MAY therefore carry `profile`:
 the caller's kind 0 event. The node answers `400` unless it is a validly signed
 event of kind 0 by the caller, its content is a JSON object, its `created_at` is
 at most 15 minutes ahead, and it takes at most 8 KiB as JSON. The node keeps it
-with the request (a repeated request without `profile` keeps the one sent
-before), returns it in `GET /api/community/requests` so that moderators see who
-asks, and, when roles are recomputed and the requester is a member, writes it to
-the graph like any event (an older one than the graph has changes nothing)
-before it erases the request. A rejected request takes its profile with it.
+with the request (of a repeated request's profile and the one sent before, the
+one with the later `created_at` stays), returns it in
+`GET /api/community/requests` so that moderators see who asks, and, when roles
+are recomputed and the requester is a member, writes it to the graph like any
+event (an older one than the graph has changes nothing), checking its signature
+again, before it erases the request. If the profile cannot be written, the
+request is kept (and no longer listed) and writing it is tried again at the next
+pruning. A rejected request takes its profile with it.
 
 A join request is not a Nostr event. NIP-43 defines one, but its events carry
 the protected tag of NIP-70, which a relay may accept only after authenticating
@@ -1269,34 +1277,11 @@ Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`. States:
 `submit` sends `POST /api/community/requests`.
 
 The key of the sign-up of the dialog ([2.8](#28-sign-in)) asked to join when it
-was created, so `<ss-join>` never offers it the form: it is `pending` while the
-request waits, and `inactive` (nothing) otherwise. People who sign in another
-way get the form as above.
-
-#### `<ss-message>`
-
-A form that sends a private message
-([NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md)) from the
-viewer to the people named in `to` (npubs or hex keys, separated by spaces or
-commas), e.g. to the board of an association. Attributes: `to`, `subject`
-(optional, the `subject` tag), `relays` (optional, the fallback below). Parts:
-`message` (a `<textarea>`), `contact` (an `<input>`; when filled in, appended as
-a line "Contact: …"), `submit`, `status`. States: `ready`, `sending`, `sent`,
-and `inactive` (`hidden`) when `to` names nobody.
-
-`submit` without a viewer who can sign opens the sign-in dialog first. The
-message is a kind 14 rumor with a `p` tag per recipient, sealed (kind 13, NIP-44
-encrypted by the viewer's key: a local key, an extension with `nip44`, or a
-signer app with `nip44_encrypt`) and gift-wrapped (kind 1059, a random key) once
-per recipient and once for the viewer. Each copy goes to at most three relays of
-its person: their DM relays (kind 10050), else the read relays of their relay
-list (kind 10002), else the `relays` attribute, else `wss://nos.lol/` and
-`wss://relay.damus.io/`. The lists are read from `wss://purplepag.es/`,
-`wss://relay.nostr.band/`, `wss://nos.lol/` and `wss://relay.damus.io/`. The
-node's relay is used only when a list names it: it refuses gift wraps of authors
-outside its graph, which a random key always is. The element is `sent` when
-every recipient's copy reached a relay at least, else it stays `ready` with the
-reason in `status`.
+was created, so once the node took that request `<ss-join>` no longer offers it
+the form: it is `pending` while the request waits, and `inactive` (nothing)
+otherwise. If the request failed, the key gets the form as above, and its
+request carries the profile kept with the key. People who sign in another way
+get the form as above.
 
 #### In the web client
 
