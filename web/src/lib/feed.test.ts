@@ -469,17 +469,21 @@ Deno.test("articles of the people followed: the follow list stays on the server"
     );
     return serve(url, init);
   });
-  const following = await articles.fetchArticles({
-    scope: "following",
-    viewer: key("owner"),
-    limit: 10,
-  });
-  assertEquals(following.map((r) => r.title), ["Own", "Alice"]);
-  assert(largest < 8 * 1024, `a query of ${largest} bytes`);
-  const own = await articles.fetchArticles({
-    scope: "network",
-    author: key("bob"),
-    limit: 10,
-  });
-  assertEquals(own.map((r) => r.title), ["Bob"]);
+  try {
+    const following = await articles.fetchArticles({
+      scope: "following",
+      viewer: key("owner"),
+      limit: 10,
+    });
+    assertEquals(following.map((r) => r.title), ["Own", "Alice"]);
+    assert(largest < 8 * 1024, `a query of ${largest} bytes`);
+    const own = await articles.fetchArticles({
+      scope: "network",
+      author: key("bob"),
+      limit: 10,
+    });
+    assertEquals(own.map((r) => r.title), ["Bob"]);
+  } finally {
+    Reflect.set(globalThis, "fetch", serve);
+  }
 });

@@ -222,7 +222,7 @@ function authorPattern(query: ArticleQuery): string | undefined {
   const viewer = pubkeyTerm(query.viewer);
   return `{ SELECT DISTINCT ?author WHERE {
       { ?list nostr:author ${viewer} ; nostr:kind 3 ; nostr:follows ?author .
-        MINUS { ?list nostr:supersededBy ?listNewer } }
+        ${notSuperseded("?list")} }
       UNION { BIND(${viewer} AS ?author) }
     } }`;
 }
@@ -236,6 +236,8 @@ export async function fetchArticles(
 ): Promise<ArticleRow[]> {
   const authors = authorPattern(query);
   if (authors === undefined) return [];
+  // A one-author VALUES goes first, so the store starts from that author; the
+  // follow-list subquery goes after the triple pattern and is joined to it.
   const clauses: string[] = [];
   if (query.author) clauses.push(authors);
   clauses.push(
