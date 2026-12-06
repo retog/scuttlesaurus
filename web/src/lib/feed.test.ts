@@ -446,3 +446,40 @@ Deno.test("articles: the newest undeleted version, topics and comments", async (
   assertEquals(comments.map((c: { id: string }) => c.id), [comment.id]);
   assertEquals(PREFIXES.includes("nostr:"), true);
 });
+
+Deno.test("articles of the people followed: the follow list stays on the server", async () => {
+  const g = new Graph();
+  const tags = (d: string, title: string) => [["d", d], ["title", title]];
+  // Thousands of follows: sent as a VALUES list they made the query larger
+  // than the endpoint accepts (64 KiB).
+  const follows = Array.from({ length: 2000 }, (_, i) => ["p", key(`f${i}`)]);
+  const old = g.event("list-old", "owner", 3, [["p", key("bob")]]);
+  const list = g.event("list", "owner", 3, [...follows, ["p", key("alice")]]);
+  g.superseded(old, list);
+  g.event("art-alice", "alice", 30023, tags("a", "Alice"), "a", 300);
+  g.event("art-bob", "bob", 30023, tags("b", "Bob"), "b", 200);
+  g.event("art-own", "owner", 30023, tags("o", "Own"), "o", 100);
+  await g.serve();
+  const serve = globalThis.fetch;
+  let largest = 0;
+  Reflect.set(globalThis, "fetch", (url: string, init?: RequestInit) => {
+    largest = Math.max(
+      largest,
+      new TextEncoder().encode(String(init?.body)).byteLength,
+    );
+    return serve(url, init);
+  });
+  const following = await articles.fetchArticles({
+    scope: "following",
+    viewer: key("owner"),
+    limit: 10,
+  });
+  assertEquals(following.map((r) => r.title), ["Own", "Alice"]);
+  assert(largest < 8 * 1024, `a query of ${largest} bytes`);
+  const own = await articles.fetchArticles({
+    scope: "network",
+    author: key("bob"),
+    limit: 10,
+  });
+  assertEquals(own.map((r) => r.title), ["Bob"]);
+});

@@ -204,33 +204,27 @@ function articleRow(row: Row): ArticleRow | undefined {
   }
 }
 
-/** Hex pubkeys whose articles a `following` list shows, or `undefined` for everybody. */
-async function authorsOf(query: ArticleQuery): Promise<string[] | undefined> {
-  if (query.author) return isHex64(query.author) ? [query.author] : [];
-  if (query.scope === "network") return undefined;
-  if (!query.viewer || !isHex64(query.viewer)) return [];
-  return await fetchFollowing(query.viewer);
-}
-
 /**
- * The viewer followed by the people on the viewer's current follow list (NIP-02).
+ * The pattern restricting `?author` to the authors a list shows, or `""` for
+ * everybody, or `undefined` when nobody can match. The follow list is joined
+ * as a subquery, as in the home feed, rather than sent as a `VALUES` list:
+ * someone who follows a few thousand people would make the query larger than
+ * the endpoint accepts.
  */
-export async function fetchFollowing(viewer: string): Promise<string[]> {
-  const rows = await select(`SELECT DISTINCT ?followed WHERE {
-    ?list nostr:author ${
-    pubkeyTerm(viewer)
-  } ; nostr:kind 3 ; nostr:follows ?followed .
-    ${notSuperseded("?list")}
-  }`);
-  const followed = rows.flatMap((row) => {
-    if (!row.followed) return [];
-    try {
-      return [pubkeyFromIri(row.followed)];
-    } catch {
-      return [];
-    }
-  });
-  return unique([viewer, ...followed]);
+function authorPattern(query: ArticleQuery): string | undefined {
+  if (query.author) {
+    return isHex64(query.author)
+      ? values("author", [pubkeyTerm(query.author)])
+      : undefined;
+  }
+  if (query.scope === "network") return "";
+  if (!query.viewer || !isHex64(query.viewer)) return undefined;
+  const viewer = pubkeyTerm(query.viewer);
+  return `{ SELECT DISTINCT ?author WHERE {
+      { ?list nostr:author ${viewer} ; nostr:kind 3 ; nostr:follows ?author .
+        MINUS { ?list nostr:supersededBy ?listNewer } }
+      UNION { BIND(${viewer} AS ?author) }
+    } }`;
 }
 
 /**
@@ -240,13 +234,14 @@ export async function fetchFollowing(viewer: string): Promise<string[]> {
 export async function fetchArticles(
   query: ArticleQuery,
 ): Promise<ArticleRow[]> {
-  const authors = await authorsOf(query);
-  if (authors && authors.length === 0) return [];
+  const authors = authorPattern(query);
+  if (authors === undefined) return [];
   const clauses: string[] = [];
-  if (authors) clauses.push(values("author", authors.map(pubkeyTerm)));
+  if (query.author) clauses.push(authors);
   clauses.push(
     `?version nostr:kind ${ARTICLE_KIND} ; nostr:address ?address ; nostr:author ?author ; nostr:createdAt ?createdAt .`,
   );
+  if (!query.author && authors) clauses.push(authors);
   if (query.tag) clauses.push(`?version tag:t ${str(query.tag)} .`);
   clauses.push(
     notSuperseded("?version"),
