@@ -586,27 +586,48 @@ signature. Off-site it has no sign-up and shows those ways at once.
 
 - **Without a key kept in the browser:** "Already using Nostr?" with a button
   `Sign in with Nostr` (with `aria-expanded`) that reveals the other ways. Below
-  it the sign-up, a `form.ss-signup` with `label.ss-field`s: a name (optional),
-  a few words for the moderators (optional; only when the page's node has a
-  community with join requests `moderated`), a note `.ss-key-note` that a key is
-  created and kept in this browser, and `Sign up`. The note links to the page's
-  explanation: the `key-help` attribute of the `<ss-login>` that opened the
-  dialog, else `<meta name="ss-key-help">`; without either it says in a sentence
-  that the key is lost with the browser's data and readable by the site's
-  scripts, and points to `Sign in with Nostr`.
+  it the sign-up, a `form.ss-signup` with `label.ss-field`s, all optional: a
+  name, a picture (`input[type=file]`, with a preview `img.ss-picture-preview`),
+  a few words about the person, a website, a few words for the moderators
+  (optional; only when the page's node has a community with join requests
+  `moderated`), a note `.ss-key-note` that a key is created and kept in this
+  browser, and `Sign up`. The note links to the page's explanation: the
+  `key-help` attribute of the `<ss-login>` that opened the dialog, else
+  `<meta name="ss-key-help">`; without either it says in a sentence that the key
+  is lost with the browser's data and readable by the site's scripts, and points
+  to `Sign in with Nostr`.
 - `Sign up` creates a key in the browser and signs the person in with it, signs
-  a profile (kind 0, `name` and `display_name`) when a name was given, and, when
-  the node's community takes join requests, sends `POST /api/community/requests`
-  with `{ message, profile }` ([2.15](#215-api)). Then the dialog closes. The
-  key is not shown: no `nsec` is displayed and the person is not asked to save
-  one (the web client can reveal it later). A refused request leaves the person
-  signed in with the new key; the node's message is shown and trying again
-  reuses that key.
+  a profile (kind 0: `name` and `display_name`, `about`, `website`) when any of
+  them was given, marks the key as one of the sign-up, and, when the node's
+  community takes join requests, sends `POST /api/community/requests` with
+  `{ message, profile }` ([2.15](#215-api)). Then the dialog closes. The key is
+  not shown: no `nsec` is displayed and the person is not asked to save one (the
+  web client can reveal it later). A refused request leaves the person signed in
+  with the new key; the node's message is shown and trying again reuses that
+  key.
+
+**The picture until admission.** The node's relay and Blossom server take
+nothing from a person outside the graph, so the picture is downscaled in the
+browser (at most 256 px, WebP else JPEG, at most about 120 kB as a `data:` URL)
+and kept in the browser with the key; the profile sent with the request has no
+picture. Until it is moved, the library shows the kept profile and picture
+wherever it shows the viewer (`<ss-login>`'s `viewer` part, "Continue as …"),
+also when the relay has a profile of the person without a picture. On the first
+page load at which the viewer is the sign-up's key and their role is `member`,
+`moderator` or `owner`, the library uploads the picture to the node's Blossom
+server (`PUT /upload`, which members may use, [2.10](#210-roles)), signs a kind
+0 with the kept fields and its URL, `created_at` later than the profile sent
+with the request, publishes it to the node's relay, and drops the kept picture.
+That newer profile supersedes the one the node wrote from the request
+([2.15](#215-api)). A failure leaves the picture kept; the next page load tries
+again. Without a picture nothing is moved.
 
 Default English strings of the sign-up: "Already using Nostr?", "Sign in with
-Nostr", "Your name (optional)", "A few words for the moderators (optional)", "A
-key is created for you and kept in this browser: you stay signed in on this
-device until you sign out.", "What this means, and other ways", "Sign up".
+Nostr", "Your name (optional)", "Your picture (optional)", "About you
+(optional)", "Your website (optional)", "A few words for the moderators
+(optional)", "A key is created for you and kept in this browser: you stay signed
+in on this device until you sign out.", "What this means, and other ways", "Sign
+up".
 
 **A key kept in the browser outlives signing out.** `sign-out` ends the session
 only; a secret key kept in the browser (on-site, [2.17](#217-security)) stays,
@@ -1247,6 +1268,36 @@ Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`. States:
 
 `submit` sends `POST /api/community/requests`.
 
+The key of the sign-up of the dialog ([2.8](#28-sign-in)) asked to join when it
+was created, so `<ss-join>` never offers it the form: it is `pending` while the
+request waits, and `inactive` (nothing) otherwise. People who sign in another
+way get the form as above.
+
+#### `<ss-message>`
+
+A form that sends a private message
+([NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md)) from the
+viewer to the people named in `to` (npubs or hex keys, separated by spaces or
+commas), e.g. to the board of an association. Attributes: `to`, `subject`
+(optional, the `subject` tag), `relays` (optional, the fallback below). Parts:
+`message` (a `<textarea>`), `contact` (an `<input>`; when filled in, appended as
+a line "Contact: …"), `submit`, `status`. States: `ready`, `sending`, `sent`,
+and `inactive` (`hidden`) when `to` names nobody.
+
+`submit` without a viewer who can sign opens the sign-in dialog first. The
+message is a kind 14 rumor with a `p` tag per recipient, sealed (kind 13, NIP-44
+encrypted by the viewer's key: a local key, an extension with `nip44`, or a
+signer app with `nip44_encrypt`) and gift-wrapped (kind 1059, a random key) once
+per recipient and once for the viewer. Each copy goes to at most three relays of
+its person: their DM relays (kind 10050), else the read relays of their relay
+list (kind 10002), else the `relays` attribute, else `wss://nos.lol/` and
+`wss://relay.damus.io/`. The lists are read from `wss://purplepag.es/`,
+`wss://relay.nostr.band/`, `wss://nos.lol/` and `wss://relay.damus.io/`. The
+node's relay is used only when a list names it: it refuses gift wraps of authors
+outside its graph, which a random key always is. The element is `sent` when
+every recipient's copy reached a relay at least, else it stays `ready` with the
+reason in `status`.
+
 #### In the web client
 
 The settings page gains sections for the owner: discussions (origins, visitor
@@ -1293,7 +1344,9 @@ elsewhere. Therefore:
 - `data-ss-attr-NAME` is ignored for names starting with `on` and for `style`
   and `srcdoc`.
 - For `href`, `src`, `poster` and `action`, a value that is not a relative URL
-  or an absolute `http:` or `https:` URL removes the attribute.
+  or an absolute `http:` or `https:` URL removes the attribute. The one
+  exception: `src` takes a base64 `data:` URL of a PNG, JPEG or WebP image
+  (never SVG), the picture kept with a key of the sign-up ([2.8](#28-sign-in)).
 
 **The sanitizer** works by allowlist: anything not listed is removed, elements
 with their content where marked.

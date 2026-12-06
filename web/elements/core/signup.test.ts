@@ -6,7 +6,7 @@
  * is on-site.
  */
 import "../testing/install.ts";
-import { assert, assertEquals, assertFalse } from "@std/assert";
+import { assert, assertEquals, assertFalse, assertRejects } from "@std/assert";
 import type { Event } from "@nostr/tools/core";
 import { verifyEvent } from "@nostr/tools/pure";
 import { sessionPolicy } from "../../src/lib/session_policy.ts";
@@ -22,6 +22,19 @@ import {
 import "../main.ts";
 import { openSignIn } from "./dialog.ts";
 import { requestProfile } from "../moderation/moderation.ts";
+import { joinState } from "../moderation/join.ts";
+import {
+  isSignedUpIdentity,
+  keepLocalPicture,
+  localPicture,
+} from "../../src/lib/session.ts";
+import {
+  migrateProfile,
+  normalizeWebsite,
+  profileFields,
+  signUp,
+} from "./signup.ts";
+import { isRasterDataUrl, templateAttributeAllowed } from "./sanitize.ts";
 import { readViewerProfile, setProfileReader } from "./viewer.ts";
 
 const NODE = "https://n.example";
@@ -183,16 +196,24 @@ Deno.test({
       const fields = Array.from(
         form.querySelectorAll(".ss-field"),
       ) as HTMLElement[];
-      assertEquals(fields.length, 2);
-      assertFalse(fields[1].hidden);
+      assertEquals(fields.length, 5);
+      // Name, picture, about, website, and the message (shown: the node's
+      // community takes join requests).
+      assertFalse(fields[4].hidden);
+      assertEquals(
+        form.querySelector("input[type=file]")?.getAttribute("accept"),
+        "image/*",
+      );
       assertEquals(
         form.querySelector(".ss-key-note a")?.getAttribute("href"),
         "/key.html",
       );
       assertFalse(dialog.textContent?.includes("nsec1"));
 
-      (form.querySelector("input") as HTMLInputElement).value = " Lena ";
-      (form.querySelector("textarea") as HTMLTextAreaElement).value = "Hello";
+      (form.querySelector("input[name=name]") as HTMLInputElement).value =
+        " Lena ";
+      (form.querySelector("textarea[name=message]") as HTMLTextAreaElement)
+        .value = "Hello";
       form.dispatchEvent(new Event("submit", { cancelable: true }));
       await closed;
 
@@ -336,4 +357,134 @@ Deno.test("ss-moderation: a request's own profile names the requester", () => {
     forgetStoredKey();
     sessionPolicy.allowLocal = false;
   }
+});
+
+const PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+Deno.test("sign-up fields: trimmed, website made a URL, data URLs only for rasters", () => {
+  assertEquals(
+    profileFields({
+      name: " Beta ",
+      message: "",
+      about: " Hi ",
+      website: "beta.ch",
+    }),
+    {
+      name: "Beta",
+      display_name: "Beta",
+      about: "Hi",
+      website: "https://beta.ch/",
+    },
+  );
+  assertEquals(normalizeWebsite("javascript:alert(1)"), "");
+  assert(isRasterDataUrl(PNG));
+  assertFalse(isRasterDataUrl("data:image/svg+xml;base64,PHN2Zz4="));
+  assert(templateAttributeAllowed("src", PNG));
+  assertFalse(templateAttributeAllowed("href", PNG));
+});
+
+Deno.test({
+  name:
+    "sign-up with a picture: kept locally, shown as the viewer's, no join form; moved to the node on admission",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    sessionPolicy.allowLocal = true;
+    try {
+      logout();
+      forgetStoredKey();
+      stand.posts = [];
+      const { pubkey } = await signUp("https://n.example", {
+        name: "Beta",
+        message: "",
+        about: "Hello",
+        picture: PNG,
+      });
+      assert(isSignedUpIdentity());
+      assertEquals(localPicture(), PNG);
+      // The request carries the profile without the picture.
+      const sent = stand.posts.at(-1)!.body.profile as Event;
+      assertEquals(JSON.parse(sent.content), {
+        name: "Beta",
+        display_name: "Beta",
+        about: "Hello",
+      });
+      const shown = await readViewerProfile(pubkey);
+      assertEquals(shown?.display_name, "Beta");
+      assertEquals(shown?.picture, PNG);
+      // <ss-join> offers no form to this identity.
+      assertEquals(
+        joinState({
+          pubkey,
+          role: "visitor",
+          community: { joinRequests: "moderated" },
+          signedUp: true,
+        }),
+        "inactive",
+      );
+      assertEquals(
+        joinState({
+          pubkey,
+          role: "pending",
+          community: { joinRequests: "moderated" },
+          signedUp: true,
+        }),
+        "pending",
+      );
+      assertEquals(
+        joinState({
+          pubkey,
+          role: "visitor",
+          community: { joinRequests: "moderated" },
+        }),
+        "ready",
+      );
+
+      // Admitted: the picture goes to Blossom, a newer kind 0 to the relay.
+      const uploads: Blob[] = [];
+      const published: Event[] = [];
+      const io = {
+        upload: (_node: string, blob: Blob) => {
+          uploads.push(blob);
+          return Promise.resolve("https://n.example/abc.png");
+        },
+        publish: (_node: string, event: Event) => {
+          published.push(event);
+          return Promise.resolve();
+        },
+      };
+      assert(await migrateProfile("https://n.example", io));
+      assertEquals(uploads.length, 1);
+      assertEquals(uploads[0].type, "image/png");
+      assertEquals(published.length, 1);
+      assert(verifyEvent(published[0]));
+      assert(published[0].created_at > sent.created_at);
+      assertEquals(JSON.parse(published[0].content), {
+        name: "Beta",
+        display_name: "Beta",
+        about: "Hello",
+        picture: "https://n.example/abc.png",
+      });
+      assertEquals(localPicture(), undefined);
+      assertEquals(localProfile()?.id, published[0].id);
+      // Idempotent.
+      assertFalse(await migrateProfile("https://n.example", io));
+      assertEquals(published.length, 1);
+
+      // A failed upload keeps the picture for the next try.
+      keepLocalPicture(PNG);
+      await assertRejects(() =>
+        migrateProfile("https://n.example", {
+          ...io,
+          upload: () => Promise.reject(new Error("403")),
+        })
+      );
+      assertEquals(localPicture(), PNG);
+    } finally {
+      logout();
+      forgetStoredKey();
+      sessionPolicy.allowLocal = false;
+    }
+  },
 });
