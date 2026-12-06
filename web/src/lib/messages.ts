@@ -20,6 +20,7 @@
  */
 import { computed, signal } from "@preact/signals";
 import type { Event } from "@nostr/tools/core";
+import { mine } from "../../elements/discussion/pow.ts";
 import { getCommunityRole } from "./api.ts";
 import {
   fetchGiftWraps,
@@ -39,6 +40,7 @@ import {
   type Rumor,
   subjectOf,
   wrapMessage,
+  type WrapPreparer,
 } from "./private_messages.ts";
 import {
   authenticate,
@@ -264,7 +266,9 @@ function messageOf(
     wrapIds,
     sender,
     room: roomOf(rumor, me),
-    createdAt: rumor.created_at,
+    // A time in the future would keep a conversation at the top of the
+    // list: no message is newer than now.
+    createdAt: Math.min(rumor.created_at, Math.floor(Date.now() / 1000)),
     content: rumor.content,
     subject: subjectOf(rumor),
     outgoing: sender === me,
@@ -297,15 +301,33 @@ export function closeInbox(): void {
 }
 
 /**
+ * The proof of work, in bits, the node asks of gift wraps from `pubkey`:
+ * none for its members, otherwise what its status says.
+ */
+async function powBitsFor(pubkey: string): Promise<number> {
+  const bits = status.value?.messages?.powBits ?? 0;
+  if (bits <= 0) return 0;
+  try {
+    return (await isMember(pubkey)) ? 0 : bits;
+  } catch {
+    return bits;
+  }
+}
+
+async function isMember(pubkey: string): Promise<boolean> {
+  if (status.value?.owner === pubkey) return true;
+  const role = await getCommunityRole(pubkey);
+  return role === "owner" || role === "moderator" || role === "member";
+}
+
+/**
  * Whether the node keeps private messages for `pubkey`: messages are on and
  * they are its owner or a member of its community.
  */
 export async function hasMailbox(pubkey: string): Promise<boolean> {
   // A loaded status without `messages` is an older node: no mailbox.
   if (status.value && status.value.messages?.enabled !== true) return false;
-  if (status.value?.owner === pubkey) return true;
-  const role = await getCommunityRole(pubkey);
-  return role === "owner" || role === "moderator" || role === "member";
+  return await isMember(pubkey);
 }
 
 /**
@@ -429,7 +451,16 @@ export async function sendMessage(
   put(pending);
   const failed: SendResult["failed"] = [];
   try {
-    const wraps = await wrapMessage(signer, rumor, { copyToSelf: true });
+    // A node takes gift wraps from someone who is not one of its members
+    // only with a proof of work; members need none.
+    const bits = await powBitsFor(me);
+    const prepare: WrapPreparer | undefined = bits > 0
+      ? (template, pubkey) => mine(template, pubkey, bits)
+      : undefined;
+    const wraps = await wrapMessage(signer, rumor, {
+      copyToSelf: true,
+      prepare,
+    });
     await Promise.all(wraps.map(async ({ recipient, wrap }) => {
       try {
         await publishAuthenticated(wrap, signEvent);
