@@ -106,7 +106,7 @@ export {
   renderMarkdownHtml,
   renderNoteHtml,
 } from "./content.ts";
-export { metaRelays, openSignIn } from "./dialog.ts";
+export { metaKeyHelp, metaRelays, openSignIn } from "./dialog.ts";
 export { defineElement, SsElement, type StateDetail } from "./element.ts";
 export {
   contentLinks,

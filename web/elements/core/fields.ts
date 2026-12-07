@@ -20,7 +20,7 @@ import {
 import type { Item } from "./bind.ts";
 import { h } from "./bind.ts";
 import { type ContentLinks, NO_LINKS, renderContentHtml } from "./content.ts";
-import { isHttpUrl } from "./sanitize.ts";
+import { isHttpUrl, isRasterDataUrl } from "./sanitize.ts";
 
 /** An event as the library handles it (signature not needed). */
 export interface EventLike {
@@ -216,6 +216,11 @@ export function displayName(pubkey: string, profile?: ProfileFields): string {
     shortNpub(pubkey);
 }
 
+/** A picture URL: http(s), or a raster `data:` URL (2.17). */
+function pictureOrUndefined(value: string | undefined): string | undefined {
+  return value && isRasterDataUrl(value) ? value : httpOrUndefined(value);
+}
+
 function httpOrUndefined(value: string | undefined): string | undefined {
   return value && isHttpUrl(value) ? value.trim() : undefined;
 }
@@ -268,7 +273,7 @@ export function profileItem(
     name: nonEmpty(profile?.name?.trim()),
     "display-name": displayName(pubkey, profile),
     about: nonEmpty(profile?.about),
-    picture: httpOrUndefined(profile?.picture),
+    picture: pictureOrUndefined(profile?.picture),
     banner: httpOrUndefined(profile?.banner),
     website: nonEmpty(profile?.website),
     nip05: nonEmpty(profile?.nip05),

@@ -13,6 +13,7 @@ import {
   Copy,
   Eye,
   KeyRound,
+  LogIn,
   Puzzle,
   Smartphone,
   Sparkles,
@@ -33,14 +34,20 @@ import {
 import { QrCode } from "./QrCode.tsx";
 import {
   createIdentity,
+  forgetStoredKey,
   hasExtension,
+  localProfile,
   loginReadOnly,
   loginWithExtension,
   loginWithRemote,
   loginWithSecretKey,
+  resumeStoredKey,
+  storedKeyPubkey,
 } from "../lib/session.ts";
+import { displayNameOf, useProfile } from "../lib/profiles.ts";
 import { loginOpen } from "../lib/ui.ts";
 import { Button } from "./Button.tsx";
+import { ConfirmButton } from "./ConfirmButton.tsx";
 import { Modal } from "./Modal.tsx";
 import { toast } from "./Toast.tsx";
 
@@ -617,6 +624,66 @@ export function SecretKeyReveal(
   );
 }
 
+/**
+ * The key kept in this browser (signing out keeps it): continue with it, or
+ * forget it. Renders nothing without one.
+ */
+/** The name in the profile kept with the browser key of `pubkey`, if any. */
+function keptName(pubkey: string): string | undefined {
+  const kept = localProfile();
+  if (kept?.pubkey !== pubkey) return undefined;
+  try {
+    const content = JSON.parse(kept.content) as Record<string, unknown>;
+    for (const field of ["display_name", "name"]) {
+      const value = content[field];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+  } catch {
+    // not JSON: no name
+  }
+  return undefined;
+}
+
+export function StoredKeyOption(
+  { pubkey, onLogin, onForget }: {
+    pubkey: string;
+    onLogin: () => void;
+    onForget: () => void;
+  },
+) {
+  const profile = useProfile(pubkey);
+  // A sign-up's profile may be on no relay yet: the one kept with the key
+  // names the person meanwhile.
+  const name = profile.displayName?.trim() || profile.name?.trim() ||
+    keptName(pubkey) || displayNameOf(undefined, pubkey);
+  return (
+    <div class="login__stored">
+      <button
+        type="button"
+        class="login__option"
+        onClick={() => {
+          resumeStoredKey();
+          onLogin();
+        }}
+      >
+        <LogIn size={22} aria-hidden="true" />
+        <span>
+          <strong>Continue as {name}</strong>
+          <small>With the key kept in this browser.</small>
+        </span>
+      </button>
+      <ConfirmButton
+        label="Forget this key"
+        question="Delete the key from this browser? Unless you saved it elsewhere, this identity is lost."
+        onConfirm={() => {
+          forgetStoredKey();
+          onForget();
+        }}
+      />
+    </div>
+  );
+}
+
 /** Props of {@link LoginDialog}. */
 export interface LoginDialogProps {
   open: boolean;
@@ -630,6 +697,10 @@ export function LoginDialog({ open, onClose, onLogin }: LoginDialogProps) {
   const [step, setStep] = useState<Step>("choose");
   const [error, setError] = useState<string>();
   const [created, setCreated] = useState<{ nsec: string; npub: string }>();
+  const [stored, setStored] = useState(storedKeyPubkey());
+  useEffect(() => {
+    if (open) setStored(storedKeyPubkey());
+  }, [open]);
 
   const finish = () => {
     setStep("choose");
@@ -653,6 +724,13 @@ export function LoginDialog({ open, onClose, onLogin }: LoginDialogProps) {
     <Modal open={open} onClose={close} title="Sign in" size="sm">
       {step === "choose" && (
         <div class="login">
+          {stored && (
+            <StoredKeyOption
+              pubkey={stored}
+              onLogin={finish}
+              onForget={() => setStored(null)}
+            />
+          )}
           <p class="muted">
             Your identity is a Nostr key. Pick how you want to hold it.
           </p>
@@ -679,7 +757,11 @@ export function LoginDialog({ open, onClose, onLogin }: LoginDialogProps) {
             <Sparkles size={22} aria-hidden="true" />
             <span>
               <strong>Create a new identity</strong>
-              <small>Generates a key pair in this browser.</small>
+              <small>
+                {stored
+                  ? "Generates a key pair in this browser, replacing the one kept here."
+                  : "Generates a key pair in this browser."}
+              </small>
             </span>
           </button>
           <button

@@ -19,6 +19,7 @@ import { Link, navigate } from "../lib/router.tsx";
 import { useDocumentTitle } from "../lib/hooks.ts";
 import {
   createIdentity,
+  forgetStoredKey,
   loginReadOnly,
   loginWithSecretKey,
   logout,
@@ -80,8 +81,10 @@ export function SetupFlow() {
   const [publishProblem, setPublishProblem] = useState<string>();
 
   /**
-   * Make `pubkey` the owner. On failure the identity is forgotten again, so
-   * that a refused setup leaves nothing stored in this browser.
+   * Make `pubkey` the owner. On failure the session ends; a key created for
+   * this setup (`profileName` given) is forgotten again, so that a refused
+   * setup leaves nothing stored in this browser. A key the person brought
+   * (pasted) is theirs and stays.
    */
   const claim = async (pubkey: string, profileName?: string) => {
     setError(undefined);
@@ -90,6 +93,11 @@ export function SetupFlow() {
     try {
       answer = await setup(pubkey);
     } catch (e) {
+      // Signing out keeps a local key; a refused setup must not keep one it
+      // created.
+      if (profileName !== undefined && session.value?.mode === "local") {
+        forgetStoredKey();
+      }
       logout();
       setBusy(false);
       if (e instanceof ApiError && e.status === 409) {

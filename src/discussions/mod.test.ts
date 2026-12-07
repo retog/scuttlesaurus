@@ -892,6 +892,78 @@ Deno.test("join requests: outcomes, replacing, and erasing", () =>
     assertEquals(await discussions.requests(), []);
   }));
 
+Deno.test("join requests: a profile is kept and written to the graph on admission", () =>
+  withDiscussions(async ({ discussions, events, roles, community, reopen }) => {
+    const visitor = keyPair();
+    const profile = signedEvent(visitor, {
+      kind: 0,
+      content: JSON.stringify({ name: "Lena" }),
+    });
+    await discussions.requestToJoin(visitor.pubkey, "hi", "a", profile);
+    // A repeated request without a profile keeps the one sent before.
+    await discussions.requestToJoin(visitor.pubkey, "again", "a");
+    assertEquals(
+      (await discussions.requests()).map((r) => [r.message, r.profile?.id]),
+      [["again", profile.id]],
+    );
+    assertFalse(events.has(profile.id));
+    // Survives a restart.
+    const reopened = await reopen();
+    assertEquals((await reopened.requests())[0].profile?.id, profile.id);
+
+    // Somebody else's profile is refused.
+    let refused = false;
+    try {
+      await reopened.requestToJoin(keyPair().pubkey, "", "a", profile);
+    } catch {
+      refused = true;
+    }
+    assert(refused);
+
+    roles.members = [member.pubkey, visitor.pubkey];
+    community.changed();
+    await reopened.requests();
+    assertEquals(await reopened.requests(), []);
+    assert(events.has(profile.id));
+  }));
+
+Deno.test("join requests: the newer profile stays; a failed write keeps the request", () =>
+  withDiscussions(async ({ discussions, events, roles, community }) => {
+    const visitor = keyPair();
+    const newer = signedEvent(visitor, {
+      kind: 0,
+      content: JSON.stringify({ name: "Lena" }),
+      createdAt: START + 10,
+    });
+    const older = signedEvent(visitor, {
+      kind: 0,
+      content: JSON.stringify({ name: "Old" }),
+      createdAt: START,
+    });
+    await discussions.requestToJoin(visitor.pubkey, "hi", "a", newer);
+    await discussions.requestToJoin(visitor.pubkey, "again", "a", older);
+    assertEquals(
+      (await discussions.requests()).map((r) => [r.message, r.profile?.id]),
+      [["again", newer.id]],
+    );
+
+    // The store fails once: the profile is not lost, and the request (no
+    // longer listed as pending) stays until the profile is written.
+    const add = events.add.bind(events);
+    let failures = 1;
+    events.add = (event, options) => {
+      if (failures-- > 0) return Promise.reject(new Error("disk full"));
+      return add(event, options);
+    };
+    roles.members = [member.pubkey, visitor.pubkey];
+    community.changed();
+    assertEquals(await discussions.requests(), []);
+    assertFalse(events.has(newer.id));
+    await discussions.requests();
+    assert(events.has(newer.id));
+    assertFalse(events.has(older.id));
+  }));
+
 Deno.test("join requests: five per client address and hour", () =>
   withDiscussions(async ({ discussions, clock }) => {
     for (let i = 0; i < 5; i++) {

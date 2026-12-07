@@ -223,9 +223,12 @@ site, whether or not you follow them.
    <ss-members></ss-members>
    ```
 
-To add a member directly, open their profile in the built-in client and add them
-to the community. Removing a member stops their future posts; what they posted
-before stays unless a moderator removes it.
+   People who have never heard of Nostr sign up in the dialog of `<ss-login>`: a
+   name and a few words for the moderators, both optional, and one button. It
+   creates a key in the browser, keeps it there, and asks to join with the name.
+   Explain on a page of your site what a key kept in the browser means
+   ([2.17](#217-security)) and link it with
+   `<meta name="ss-key-help" content="/key.html">`.
 
 ### 9. Let visitors bring their own relays
 
@@ -598,13 +601,90 @@ one column per variable.
 
 #### `<ss-login>`
 
-Parts: `sign-in` (a button, shown without a viewer), `viewer` (shown with one;
+Parts: `sign-in` (a button, shown without a viewer; "Sign in / Sign up" where
+the dialog offers the sign-up below, else "Sign in"), `viewer` (shown with one;
 may contain bindings to the profile fields of the viewer), `sign-out` (a
 button). The sign-in dialog is a `<dialog class="ss-dialog">` appended to
 `<body>`; the identity modes it offers are limited by [2.17](#217-security).
 States: `anonymous`, `ready`. It dispatches `ss-viewer` on `document` with
 `detail: { pubkey, role }` whenever the viewer or role changes. The viewer's
 profile is read from the relays of [2.12](#212-relays-of-a-discussion-element).
+
+**The dialog on-site** leads with the simple way, for people who do not know
+Nostr; the ways of [2.17](#217-security) wait behind a button. It is titled
+"Sign in / Sign up", whether `<ss-login>` opened it or an element that needs a
+signature. Off-site it has no sign-up and shows those ways at once.
+
+- **Without a key kept in the browser:** "Already using Nostr?" with a button
+  `Sign in with Nostr` (with `aria-expanded`) that reveals the other ways. Below
+  it the sign-up, a `form.ss-signup` with `label.ss-field`s, all optional: a
+  name, a picture (`input[type=file]`, with a preview `img.ss-picture-preview`),
+  a few words about the person, a website, a few words for the moderators
+  (optional; only when the page's node has a community with join requests
+  `moderated`), a note `.ss-key-note` that a key is created and kept in this
+  browser, and `Sign up`. The note links to the page's explanation: the
+  `key-help` attribute of the `<ss-login>` that opened the dialog, else
+  `<meta name="ss-key-help">`; without either it says in a sentence that the key
+  is lost with the browser's data and readable by the site's scripts, and points
+  to `Sign in with Nostr`.
+- `Sign up` creates a key in the browser and signs the person in with it, signs
+  a profile (kind 0: `name` and `display_name`, `about`, `website`) when any of
+  them was given, marks the key as one of the sign-up, and, when the node's
+  community takes join requests, sends `POST /api/community/requests` with
+  `{ message, profile }` ([2.15](#215-api)). Then the dialog closes. The key is
+  not shown: no `nsec` is displayed and the person is not asked to save one (the
+  web client can reveal it later). A refused request leaves the person signed in
+  with the new key; the node's message is shown and trying again reuses that
+  key, with a profile signed afresh from the form as it is then. Only a request
+  the node took (`200` or `202`) marks the key as having asked; until then
+  `<ss-join>` offers its form, which sends the kept profile with the request.
+
+**The picture until admission.** The node's relay and Blossom server take
+nothing from a person outside the graph, so the picture is downscaled in the
+browser (at most 256 px, WebP else JPEG, at most about 120 kB as a `data:` URL)
+and kept in the browser with the key; the profile sent with the request has no
+picture. Until it is moved, the library shows the kept profile and picture
+wherever it shows the viewer (`<ss-login>`'s `viewer` part, "Continue as …"),
+also when the relay has a profile of the person without a picture. On the first
+page load at which the viewer is the sign-up's key and their role is `member`,
+`moderator` or `owner`, the library uploads the picture to the node's Blossom
+server (`PUT /upload`, which members may use, [2.10](#210-roles)), signs a kind
+0 with the kept fields and its URL, `created_at` later than the profile sent
+with the request, publishes it to the node's relay, and drops the kept picture.
+When the node's relay has a newer kind 0 of the person than the kept one (they
+edited their profile elsewhere), its fields are used instead of the kept ones;
+when that profile has a picture, the kept picture is dropped and nothing is
+uploaded. That newer profile supersedes the one the node wrote from the request
+([2.15](#215-api)). A node whose status says Blossom is off is not asked: the
+picture stays in the browser. A failure leaves the picture kept; the next try
+waits an hour, then twice as long each time, up to a day (kept in
+`localStorage`), so that a node that refuses uploads is not asked on every page
+load. Without a picture nothing is moved.
+
+Default English strings of the sign-up: "Already using Nostr?", "Sign in with
+Nostr", "Your name (optional)", "Your picture (optional)", "About you
+(optional)", "Your website (optional)", "A few words for the moderators
+(optional)", "A key is created for you and kept in this browser: you stay signed
+in on this device until you sign out.", "What this means, and other ways", "Sign
+up".
+
+**A key kept in the browser outlives signing out.** `sign-out` ends the session
+only; a secret key kept in the browser (on-site, [2.17](#217-security)) stays,
+and so does the profile the sign-up kept with it. Signing in another way keeps
+it too; signing in with another secret key, or creating one, replaces it. When
+the dialog opens and such a key is kept, it shows first:
+
+- "Continue as _name_?" (the profile's name, else the short npub) with a button
+  `Continue` that signs in with the key,
+- a button `Other ways to sign in` (with `aria-expanded`) that reveals the
+  sections below,
+- a button `Forget this key`, which asks again with the warning that the
+  identity is lost unless the key was saved elsewhere, and then deletes the key
+  and its profile from the browser.
+
+Without a kept key the dialog shows its sections at once. The web client behaves
+the same way: its sign-in dialog offers "Continue as …" and "Forget this key",
+and its settings offer "Forget this key" next to "Sign out".
 
 ### 2.9 Discussions
 
@@ -1112,8 +1192,8 @@ requests with a body the `payload` tag is REQUIRED, and the node MUST verify it.
 | `DELETE /api/discussions/log`             | owner     | `204`; erases all entries, or with `?before=<unix>` the older ones                                     |
 | `GET /api/community`                      | none      | `Community`; `404` without a community                                                                 |
 | `GET /api/community/role/<pubkey hex>`    | none      | `{ "role": "owner" \| "moderator" \| "member" \| "pending" \| "visitor" }`                             |
-| `POST /api/community/requests`            | caller    | Body `{ "message": string }`, at most 500 characters                                                   |
-| `GET /api/community/requests`             | moderator | `{ "requests": [{ pubkey, message, receivedAt }] }`                                                    |
+| `POST /api/community/requests`            | caller    | Body `{ "message": string, "profile"?: NostrEvent }`, message at most 500 characters                   |
+| `GET /api/community/requests`             | moderator | `{ "requests": [{ pubkey, message, receivedAt, profile? }] }`                                          |
 | `DELETE /api/community/requests/<pubkey>` | moderator | `204`; rejects a join request                                                                          |
 
 ```ts
@@ -1142,6 +1222,21 @@ interface Community {
 accepted by a moderator adding the pubkey to their member set; when roles are
 recomputed, requests of pubkeys that are now members are erased.
 
+**The requester's profile.** The relay refuses events of authors outside the
+node's graph ([2.11](#211-admission-and-removal)), so a newcomer cannot publish
+a profile before being admitted. A join request MAY therefore carry `profile`:
+the caller's kind 0 event. When `profile` is present (also as `null`), the node
+answers `400` unless it is a validly signed event of kind 0 by the caller, its
+content is a JSON object, its `created_at` is at most 15 minutes ahead, and it
+takes at most 8 KiB as JSON. The node keeps it with the request (of a repeated
+request's profile and the one sent before, the one with the later `created_at`
+stays), returns it in `GET /api/community/requests` so that moderators see who
+asks, and, when roles are recomputed and the requester is a member, writes it to
+the graph like any event (an older one than the graph has changes nothing),
+checking its signature again, before it erases the request. If the profile
+cannot be written, the request is kept (and no longer listed) and writing it is
+tried again at the next pruning. A rejected request takes its profile with it.
+
 A join request is not a Nostr event. NIP-43 defines one, but its events carry
 the protected tag of NIP-70, which a relay may accept only after authenticating
 the client (NIP-42), and its lists are signed by a key of the relay; the node
@@ -1167,7 +1262,8 @@ seconds and after each action. Three item templates, chosen by `data-ss-for`:
   the field `root` (the page URL, the community's name, or the `ref` of the root
   event).
 - `<template data-ss-for="request">`: the profile fields of the requester, plus
-  `message`, `received` and `received-iso`.
+  `message`, `received` and `received-iso`. The profile is the requester's in
+  the graph, else the one sent with the request (2.15).
 - `<template data-ss-for="log">`: a log entry, with the fields `action`,
   `target`, `at`, `at-iso`, `moderator-name` and `moderator-npub`, and
   `restorable` (`true` for a `remove` entry whose comment is still removed).
@@ -1214,6 +1310,13 @@ Parts: `message` (a `<textarea>`), `submit`, `status`, `sign-in`. States:
 
 `submit` sends `POST /api/community/requests`.
 
+The key of the sign-up of the dialog ([2.8](#28-sign-in)) asked to join when it
+was created, so once the node took that request `<ss-join>` no longer offers it
+the form: it is `pending` while the request waits, and `inactive` (nothing)
+otherwise. If the request failed, the key gets the form as above, and its
+request carries the profile kept with the key. People who sign in another way
+get the form as above.
+
 #### In the web client
 
 The settings page gains sections for the owner: discussions (origins, visitor
@@ -1247,6 +1350,12 @@ elsewhere. Therefore:
   never stored. They are not an identity of the viewer.
 - The sign-in dialog SHOULD present the extension and the signer app before the
   local key, and say of the local key that the site's scripts can read it.
+- The sign-up of the dialog ([2.8](#28-sign-in)) creates a local key without
+  these choices, for people who would not make them. It shows the other ways
+  first, behind "Already using Nostr?", and says that the key is kept in this
+  browser; a site SHOULD explain on a page linked with `ss-key-help` that the
+  key is readable by the site's scripts and lost when the browser's data is
+  cleared.
 - A site author SHOULD NOT include scripts from other origins on pages that load
   the library.
 
@@ -1257,7 +1366,9 @@ elsewhere. Therefore:
 - `data-ss-attr-NAME` is ignored for names starting with `on` and for `style`
   and `srcdoc`.
 - For `href`, `src`, `poster` and `action`, a value that is not a relative URL
-  or an absolute `http:` or `https:` URL removes the attribute.
+  or an absolute `http:` or `https:` URL removes the attribute. The one
+  exception: `src` takes a base64 `data:` URL of a PNG, JPEG or WebP image
+  (never SVG), the picture kept with a key of the sign-up ([2.8](#28-sign-in)).
 
 **The sanitizer** works by allowlist: anything not listed is removed, elements
 with their content where marked.

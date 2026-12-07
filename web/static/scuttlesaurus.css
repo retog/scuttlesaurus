@@ -7,6 +7,7 @@
  */
 
 [data-ss-part][hidden],
+.ss-field[hidden],
 .ss-dialog [hidden] {
   display: none !important;
 }
@@ -190,6 +191,12 @@
 }
 
 /* Moderation and community elements (2.16) */
+.ss-field {
+  display: grid;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+}
+
 .ss-request {
   padding: 0.75rem 0;
   border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);

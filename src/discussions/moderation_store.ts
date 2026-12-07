@@ -147,6 +147,10 @@ export class ModerationStore {
           message: entry.message,
           receivedAt: entry.receivedAt,
           ...(typeof entry.client === "string" ? { client: entry.client } : {}),
+          ...(isEvent(entry.profile) && entry.profile.kind === 0 &&
+              entry.profile.pubkey === entry.pubkey
+            ? { profile: entry.profile }
+            : {}),
         });
       }
     }

@@ -22,9 +22,12 @@ import { effect } from "@preact/signals";
 import type { Event, EventTemplate } from "@nostr/tools/core";
 import { verifyEvent } from "@nostr/tools/pure";
 import {
+  localPicture,
+  localProfile,
   session,
   type SessionMode,
   signEvent as sessionSign,
+  storedKeyPubkey,
 } from "../../src/lib/session.ts";
 import { ON_SITE } from "./policy.ts";
 import { nodeRole, nodeStatus, pageNode, relayOf } from "./node.ts";
@@ -276,5 +279,38 @@ export function readViewerProfile(
     hit = (reader ?? readFromNodeRelay)(pubkey).catch(() => undefined);
     profiles.set(pubkey, hit);
   }
-  return hit;
+  return hit.then((read) => {
+    if (!read) return keptProfile(pubkey);
+    // Admitted, the picture not moved yet: the kept one meanwhile.
+    const picture = storedKeyPubkey() === pubkey ? localPicture() : undefined;
+    return picture && !read.picture ? { ...read, picture } : read;
+  });
+}
+
+/**
+ * The profile kept with the browser key (`localProfile`) for `pubkey`: a
+ * person who signed up and is not admitted yet has it only in this browser,
+ * since the node's relay does not take their events.
+ */
+function keptProfile(pubkey: string): ProfileFields | undefined {
+  const kept = localProfile();
+  const profile = kept && kept.pubkey === pubkey && verifyEvent(kept)
+    ? parseProfile(kept.content)
+    : undefined;
+  const picture = storedKeyPubkey() === pubkey ? localPicture() : undefined;
+  if (!picture) return profile;
+  return { ...profile, picture: profile?.picture || picture };
+}
+
+/**
+ * Read the viewer's profile afresh (after it changed) and show it again in
+ * the elements that show the viewer.
+ */
+export function forgetViewerProfile(pubkey: string): void {
+  profiles.delete(pubkey);
+  for (
+    const element of globalThis.document?.querySelectorAll("ss-login") ?? []
+  ) {
+    void (element as unknown as { refresh?: () => Promise<void> }).refresh?.();
+  }
 }

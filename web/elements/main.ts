@@ -15,6 +15,7 @@
 import "./core/policy.ts";
 import { defineElement } from "./core/element.ts";
 import { start } from "./core/viewer.ts";
+import { installProfileMigration } from "./core/admission.ts";
 import { SsLogin } from "./login.ts";
 import {
   installViewerProfileReader,
@@ -47,6 +48,7 @@ export {
 export { registerCommentAction, setViewerRelays } from "./discussion/mod.ts";
 
 start();
+installProfileMigration();
 installViewerProfileReader();
 installCommentActions();
 defineElement("ss-feed", SsFeed);

@@ -9,6 +9,21 @@
  * here creates or stores a secret key (the session refuses it as well, see
  * `web/src/lib/session_policy.ts`).
  *
+ * On-site the dialog leads with the simple way, for people who do not know
+ * Nostr, and keeps the ways above behind a button:
+ *
+ * - Without a key kept in this browser: "Already using Nostr?" with a button
+ *   that reveals them, then the sign-up form (`signup.ts`): an optional name,
+ *   picture, about and website,
+ *   an optional message to the moderators (only when the node's community
+ *   takes join requests), a note that the key is kept in this browser with a
+ *   link to the page's explanation (`<meta name="ss-key-help">` or the
+ *   `key-help` attribute of `<ss-login>`; without one a short explanation),
+ *   and "Sign up".
+ * - With one (the person signed out, or signed up here): "Continue as
+ *   <name>?", "Other ways to sign in", and "Forget this key", which deletes
+ *   it after a warning.
+ *
  * The relay that carries a `nostrconnect://` link is chosen by the person:
  * offered are the page's home relays (`<meta name="ss-relays">`), the node's
  * relay, and a relay they type. Nothing connects before they press "Connect".
@@ -21,13 +36,18 @@
 import { renderSVG } from "uqr";
 import {
   createIdentity,
+  forgetStoredKey,
   hasExtension,
   localKeysAllowed,
+  localProfile,
   loginReadOnly,
   loginWithExtension,
   loginWithRemote,
   loginWithSecretKey,
+  resumeStoredKey,
+  storedKeyPubkey,
 } from "../../src/lib/session.ts";
+import { shortNpub } from "../../src/lib/nostr.ts";
 import {
   chooseRelay,
   connectBunker,
@@ -37,13 +57,36 @@ import {
   SUGGESTED_RELAY,
 } from "../../src/lib/remote_signer.ts";
 import { h } from "./bind.ts";
-import { nodeStatus, pageNode, relayOf } from "./node.ts";
+import { nodeCommunity, nodeStatus, pageNode, relayOf } from "./node.ts";
+import {
+  downscalePicture,
+  MAX_ABOUT,
+  MAX_MESSAGE,
+  MAX_NAME,
+  signUp,
+  takesRequests,
+} from "./signup.ts";
 import { ON_SITE } from "./policy.ts";
+import { displayName } from "./fields.ts";
+import { parseProfile, readViewerProfile } from "./viewer.ts";
 
 /** Why the dialog opens. */
 export interface SignInOptions {
   /** `sign`: an element needs a signature (read-only is then not offered). */
   reason?: "sign" | "login";
+  /**
+   * URL of the page's explanation of a key kept in the browser; defaults to
+   * `<meta name="ss-key-help">`.
+   */
+  keyHelp?: string | null;
+}
+
+/** The URL of `<meta name="ss-key-help">`, if any. */
+export function metaKeyHelp(
+  doc: Document = globalThis.document,
+): string | null {
+  return doc?.querySelector('meta[name="ss-key-help"]')
+    ?.getAttribute("content")?.trim() || null;
 }
 
 let open: Promise<void> | undefined;
@@ -117,7 +160,10 @@ function buildDialog(
 ): HTMLDialogElement {
   const dialog = doc.createElement("dialog");
   dialog.className = "ss-dialog";
-  dialog.setAttribute("aria-label", "Sign in");
+  // Off-site the policy allows no local key (`policy.ts`, 2.17).
+  const simple = localKeysAllowed();
+  const title = simple ? "Sign in / Sign up" : "Sign in";
+  dialog.setAttribute("aria-label", title);
   const status = h(doc, "p", { class: "ss-status", role: "status" });
   const say = (text: string) => status.textContent = text;
   const attempt = (action: () => Promise<unknown> | unknown) => async () => {
@@ -269,6 +315,14 @@ function buildDialog(
         "Sign in with this key",
         attempt(() => loginWithSecretKey(keyInput.value)),
       ),
+      storedKeyPubkey()
+        ? h(
+          doc,
+          "p",
+          { class: "ss-hint" },
+          "A new key replaces the one kept in this browser.",
+        )
+        : null,
       button("Create a new key", () => {
         try {
           const { nsec } = createIdentity();
@@ -317,16 +371,238 @@ function buildDialog(
     ));
   }
 
-  dialog.append(
+  const header = h(
+    doc,
+    "header",
+    { class: "ss-dialog-header" },
+    h(doc, "h2", { class: "ss-dialog-title" }, title),
+    button("Close", done, "ss-dialog-close"),
+  );
+  // Off-site: the ways above only, never a local key (2.17).
+  if (!simple) {
+    dialog.append(header, ...sections, status);
+    return dialog;
+  }
+
+  // On-site the ways above wait behind a button.
+  const others = h(doc, "div", { class: "ss-dialog-others" }, ...sections);
+  others.hidden = true;
+  const reveal = (label: string, extra: string) => {
+    const b = button(label, () => {
+      others.hidden = false;
+      b.setAttribute("aria-expanded", "true");
+      b.hidden = true;
+    }, extra);
+    b.setAttribute("aria-expanded", "false");
+    return b;
+  };
+
+  const stored = storedKeyPubkey();
+  if (!stored) {
+    dialog.append(
+      header,
+      h(
+        doc,
+        "p",
+        { class: "ss-dialog-nostr" },
+        "Already using Nostr? ",
+        reveal("Sign in with Nostr", "ss-dialog-more"),
+      ),
+      others,
+      signupSection(doc, options, say, done),
+      status,
+    );
+    return dialog;
+  }
+
+  // A key kept in this browser: continue with it, or see the other ways.
+  const who = h(doc, "strong", { class: "ss-stored-name" }, shortNpub(stored));
+  const kept = localProfile();
+  const nameOf = (profile: ReturnType<typeof parseProfile>) => {
+    if (profile?.display_name?.trim() || profile?.name?.trim()) {
+      who.textContent = displayName(stored, profile);
+    }
+  };
+  nameOf(kept ? parseProfile(kept.content) : undefined);
+  void readViewerProfile(stored).then(nameOf, () => {});
+  const showOthers = reveal("Other ways to sign in", "ss-dialog-more");
+  const forgetConfirm = h(
+    doc,
+    "div",
+    { class: "ss-forget-confirm", role: "group" },
     h(
       doc,
-      "header",
-      { class: "ss-dialog-header" },
-      h(doc, "h2", { class: "ss-dialog-title" }, "Sign in"),
-      button("Close", done, "ss-dialog-close"),
+      "p",
+      { class: "ss-warning" },
+      "The key will be deleted from this browser. Unless you saved it elsewhere, this identity is lost: nobody can sign in with it again, not even the site's moderators.",
     ),
-    ...sections,
-    status,
+    button("Delete the key", () => {
+      forgetStoredKey();
+      done();
+    }),
+    button("Keep it", () => {
+      forgetConfirm.hidden = true;
+      forget.hidden = false;
+    }),
   );
+  forgetConfirm.hidden = true;
+  const forget = button("Forget this key", () => {
+    forget.hidden = true;
+    forgetConfirm.hidden = false;
+  }, "ss-dialog-forget");
+  const resume = h(
+    doc,
+    "section",
+    { class: "ss-dialog-section ss-dialog-resume" },
+    h(doc, "p", {}, "Continue as ", who, "?"),
+    h(
+      doc,
+      "p",
+      { class: "ss-hint" },
+      "Your key is kept in this browser.",
+    ),
+    button("Continue", attempt(resumeStoredKey)),
+    showOthers,
+    forget,
+    forgetConfirm,
+  );
+  dialog.append(header, resume, others, status);
   return dialog;
+}
+
+/**
+ * The sign-up form of the dialog: name, message (when the node's community
+ * takes join requests), the note on the key, and "Sign up".
+ */
+function signupSection(
+  doc: Document,
+  options: SignInOptions,
+  say: (text: string) => void,
+  done: () => void,
+): HTMLElement {
+  const field = (label: string, control: HTMLElement) =>
+    h(doc, "label", { class: "ss-field" }, label, control);
+  const nameInput = h(doc, "input", {
+    type: "text",
+    class: "ss-input",
+    name: "name",
+    maxlength: String(MAX_NAME),
+    autocomplete: "nickname",
+  }) as HTMLInputElement;
+  const aboutInput = h(doc, "textarea", {
+    class: "ss-input",
+    name: "about",
+    maxlength: String(MAX_ABOUT),
+    rows: "2",
+  }) as HTMLTextAreaElement;
+  // Text, not `url`: "example.org" is taken too (`normalizeWebsite`), and
+  // the browser's validation would silently block the form.
+  const websiteInput = h(doc, "input", {
+    type: "text",
+    class: "ss-input",
+    name: "website",
+    inputmode: "url",
+    autocomplete: "url",
+    placeholder: "https://",
+  }) as HTMLInputElement;
+  const pictureInput = h(doc, "input", {
+    type: "file",
+    class: "ss-input",
+    name: "picture",
+    accept: "image/*",
+  }) as HTMLInputElement;
+  const preview = h(doc, "img", {
+    class: "ss-avatar ss-picture-preview",
+    alt: "",
+  });
+  preview.hidden = true;
+  let picture = "";
+  pictureInput.addEventListener("change", async () => {
+    picture = "";
+    preview.hidden = true;
+    const file = pictureInput.files?.[0];
+    if (!file) return;
+    try {
+      picture = await downscalePicture(file);
+      preview.setAttribute("src", picture);
+      preview.hidden = false;
+      say("");
+    } catch (error) {
+      pictureInput.value = "";
+      say(message(error));
+    }
+  });
+  const messageInput = h(doc, "textarea", {
+    class: "ss-input",
+    name: "message",
+    maxlength: String(MAX_MESSAGE),
+    rows: "3",
+  }) as HTMLTextAreaElement;
+  const messageField = field(
+    "A few words for the moderators (optional)",
+    messageInput,
+  );
+  messageField.hidden = true;
+  const node = pageNode();
+  if (node) {
+    void nodeCommunity(node).then((community) => {
+      messageField.hidden = !takesRequests(community);
+    }, () => {});
+  }
+  const help = options.keyHelp ?? metaKeyHelp(doc);
+  const note = h(
+    doc,
+    "p",
+    { class: "ss-hint ss-key-note" },
+    "A key is created for you and kept in this browser: you stay signed in on this device until you sign out. ",
+    help
+      ? h(doc, "a", { href: help }, "What this means, and other ways")
+      : "It is lost if you clear this browser's data, and the site's scripts can read it. Prefer a Nostr extension or a signer app? Choose \"Sign in with Nostr\" above.",
+  );
+  let retryKey: string | undefined;
+  let busy = false;
+  const submit = h(
+    doc,
+    "button",
+    { type: "submit", class: "ss-button ss-signup-submit" },
+    "Sign up",
+  ) as HTMLButtonElement;
+  const form = h(
+    doc,
+    "form",
+    { class: "ss-dialog-section ss-signup" },
+    field("Your name (optional)", nameInput),
+    field("Your picture (optional)", pictureInput),
+    preview,
+    field("About you (optional)", aboutInput),
+    field("Your website (optional)", websiteInput),
+    messageField,
+    note,
+    submit,
+  );
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    busy = true;
+    submit.disabled = true;
+    say("");
+    try {
+      await signUp(node, {
+        name: nameInput.value,
+        message: messageInput.value,
+        about: aboutInput.value,
+        website: websiteInput.value,
+        picture,
+      }, retryKey);
+      done();
+    } catch (error) {
+      // Signed in with the new key; trying again reuses it.
+      retryKey = storedKeyPubkey() ?? undefined;
+      say(message(error));
+    } finally {
+      busy = false;
+      submit.disabled = false;
+    }
+  });
+  return form;
 }
