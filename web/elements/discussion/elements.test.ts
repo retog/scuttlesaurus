@@ -27,6 +27,7 @@ import { OK_TIMEOUT_MS, type TargetOutcome } from "./publish.ts";
 import { invalidateNode } from "../core/node.ts";
 import { refreshViewer } from "../core/viewer.ts";
 import { clearDetections, languageTags } from "../core/language.ts";
+import { clearTranslations, setTranslator } from "../core/translate.ts";
 
 // linkedom's Event class on globalThis breaks Deno's WebSocket events: keep
 // it for DOM events only and give Deno its own back.
@@ -622,6 +623,101 @@ test("ss-comments: lang from the label, else detected, else absent; set on the c
   } finally {
     delete g.LanguageDetector;
     clearDetections();
+  }
+});
+
+test("ss-comments: Translate only where needed; the translation below the original, toggled", async () => {
+  await reset();
+  const home = relay();
+  const labeled = (content: string, lang: string) =>
+    finalizeEvent({
+      kind: 1111,
+      created_at: ++at,
+      content,
+      tags: [...commentTags(ROOT, ""), ...languageTags(lang)],
+    }, alice);
+  const german = labeled("Die Bohnen sind da", "de");
+  const french = labeled("Les haricots sont là", "fr");
+  const unknown = comment(bob, "Fagioli!");
+  home.events.push(german, french, unknown);
+  const asked: string[] = [];
+  setTranslator({
+    available: () => true,
+    translate: (text, source, target) => {
+      asked.push(`${source ?? "auto"}>${target}`);
+      return Promise.resolve(`(${target}) ${text}`);
+    },
+  });
+  try {
+    // Without a translator: no action at all.
+    setTranslator({
+      available: () => false,
+      translate: () => Promise.reject(new Error("none")),
+    });
+    const none = mount(
+      `<section lang="fr-CH"><ss-comments root="${URL_ROOT}" relays="${home.url}"></ss-comments></section>`,
+    );
+    await settled(none.firstElementChild!, "ready");
+    await wait(100);
+    assertEquals(none.querySelectorAll("[data-ss-action=translate]").length, 0);
+    none.remove();
+
+    setTranslator({
+      available: () => true,
+      translate: (text, source, target) => {
+        asked.push(`${source ?? "auto"}>${target}`);
+        return Promise.resolve(`(${target}) ${text}`);
+      },
+    });
+    const box = mount(
+      `<section lang="fr-CH"><ss-comments root="${URL_ROOT}" relays="${home.url}"></ss-comments></section>`,
+    );
+    const element = box.firstElementChild!;
+    await settled(element, "ready");
+    const article = (id: string) =>
+      element.querySelector(`article[data-ss-id="${id}"]`)!;
+    const button = (id: string) =>
+      article(id).querySelector<HTMLElement>("[data-ss-action=translate]");
+    for (let i = 0; i < 40 && !button(german.id); i++) await wait(25);
+    // German and unknown get it on a French page, French does not.
+    assert(button(german.id));
+    assert(button(unknown.id));
+    assertEquals(button(french.id), null);
+    assertEquals(asked, []);
+    click(button(german.id)!);
+    for (
+      let i = 0;
+      i < 40 && !article(german.id).querySelector(".ss-translation-text");
+      i++
+    ) await wait(10);
+    const translation = article(german.id).querySelector(".ss-translation")!;
+    assertEquals(
+      translation.querySelector(".ss-translation-note")?.textContent,
+      "Machine translation",
+    );
+    const text = translation.querySelector(".ss-translation-text")!;
+    assertEquals(text.getAttribute("lang"), "fr");
+    assertEquals(text.textContent, "(fr) Die Bohnen sind da");
+    // Below the original, which stays.
+    assertEquals(
+      article(german.id).querySelector(".ss-content")?.nextElementSibling,
+      translation,
+    );
+    assertEquals(button(german.id)!.hidden, true);
+    // Show original hides it; translating again uses the cache.
+    click(translation.querySelector("[data-ss-action=show-original]")!);
+    assertEquals(article(german.id).querySelector(".ss-translation"), null);
+    assertEquals(button(german.id)!.hidden, false);
+    click(button(german.id)!);
+    await wait(20);
+    assert(article(german.id).querySelector(".ss-translation-text"));
+    assertEquals(asked, ["de>fr"]);
+    click(button(unknown.id)!);
+    await wait(20);
+    assertEquals(asked, ["de>fr", "auto>fr"]);
+  } finally {
+    setTranslator(undefined);
+    clearTranslations();
   }
 });
 

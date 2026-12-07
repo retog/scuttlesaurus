@@ -28,6 +28,13 @@
  * (`.ss-content`, `data-ss-html="content-html"`, `data-ss="content"`) gets
  * the `lang` attribute.
  *
+ * Translation (2.13): `data-ss-action="translate"` stays in an item only when
+ * a translator can translate the comment into the element's language (the
+ * page's, else the browser's) and the comment's `lang` differs from it (an
+ * unknown one included). Clicking it shows the translation below the content
+ * (`.ss-translation`, with `lang` of the target, the note "Machine
+ * translation" and a "Show original" button); translators: `core/translate.ts`.
+ *
  * Item actions (`data-ss-action` inside an item): `reply` dispatches
  * `ss-reply` on `document` with `{ event }`; `dismiss` removes the viewer's
  * own outbox entry. `remove` and `admit` are moderator actions (2.16): the
@@ -58,7 +65,14 @@ import {
   canDetect,
   detectLanguage,
   labeledLanguage,
+  targetLanguage,
 } from "../core/language.ts";
+import {
+  cachedTranslation,
+  chainTranslator,
+  endpointOf,
+  wantsTranslation,
+} from "../core/translate.ts";
 import { viewerModeratesNode } from "../moderation/actions.ts";
 import {
   askNodeStatus,
@@ -210,6 +224,11 @@ export function commentMarkup(item: Item, doc: Document): Node {
     h(doc, "button", {
       type: "button",
       class: "ss-button",
+      "data-ss-action": "translate",
+    }, "Translate"),
+    h(doc, "button", {
+      type: "button",
+      class: "ss-button",
       "data-ss-action": "dismiss",
     }, "Dismiss"),
     h(doc, "button", {
@@ -277,6 +296,12 @@ export class SsComments extends SsElement {
   #itemOf = new WeakMap<Node, Item>();
   #renderTimer?: ReturnType<typeof setTimeout>;
   #liveDeletions?: () => void;
+  /** The translation endpoint of this load (`core/translate.ts`). */
+  #endpoint?: string;
+  /** Whether a pair `source>target` can be translated; `undefined` while asked. */
+  #pairs = new Map<string, boolean | undefined>();
+  /** Translations asked for, by event id; kept across renders. */
+  #translations = new Map<string, TranslationState>();
   /** Languages the browser detected, by event id (`null`: none found). */
   #detected = new Map<string, string | null>();
 
@@ -331,12 +356,15 @@ export class SsComments extends SsElement {
     this.#moderator = false;
     this.#rendered = false;
     this.#askModerator(isCurrent);
-    const [relays, nodeRelay] = await Promise.all([
+    const [relays, nodeRelay, endpoint] = await Promise.all([
       relaysOf(this),
       this.#nodeRelayOf(),
+      endpointOf(this, this.node),
     ]);
     if (!isCurrent()) return;
     this.#nodeRelay = nodeRelay;
+    if (endpoint !== this.#endpoint) this.#pairs = new Map();
+    this.#endpoint = endpoint;
     const root = await resolveRoot(this.getAttribute("root"), {
       node: this.node,
       location: globalThis.location?.href ?? "",
@@ -698,6 +726,7 @@ export class SsComments extends SsElement {
     const items = this.items();
     this.showItems(items, commentMarkup);
     this.#pruneActions();
+    this.#showTranslations();
     if (this.#more) {
       this.#more.hidden = !this.#cursors ||
         this.#cursors.allExhausted(this.#read) || !!this.#thread?.full;
@@ -724,6 +753,87 @@ export class SsComments extends SsElement {
     }
   }
 
+  /**
+   * Whether an item gets the translate action: its language differs from
+   * the target and a translator takes the pair. The first time a pair is
+   * seen it is asked, and a yes re-renders.
+   */
+  #canTranslate(item: Item): boolean {
+    const target = targetLanguage(this);
+    if (!target || !wantsTranslation(item.lang, target)) return false;
+    const key = `${item.lang ?? ""}>${target}`;
+    if (this.#pairs.has(key)) return this.#pairs.get(key) === true;
+    this.#pairs.set(key, undefined);
+    const pairs = this.#pairs;
+    void Promise.resolve(
+      chainTranslator(this.#endpoint).available(item.lang, target),
+    ).catch(() => false).then((yes) => {
+      pairs.set(key, yes);
+      if (yes && pairs === this.#pairs) this.#scheduleRender();
+    });
+    return false;
+  }
+
+  /** Translate the item's comment, or show or hide its translation. */
+  #toggleTranslation(event: Event, item: Item, show: boolean): void {
+    const id = event.id;
+    const target = targetLanguage(this);
+    if (!target) return;
+    let state = this.#translations.get(id);
+    if (!show) {
+      if (state) state.shown = false;
+      this.#showTranslations();
+      return;
+    }
+    if (!state || state.target !== target || state.error) {
+      // Called from the click: a translator that must download a model may.
+      const asked: TranslationState = { target, shown: true };
+      state = asked;
+      this.#translations.set(id, asked);
+      cachedTranslation(
+        chainTranslator(this.#endpoint),
+        event.content,
+        item.lang,
+        target,
+      ).then((text) => {
+        asked.text = text;
+      }, (error) => {
+        console.error(error);
+        asked.error = true;
+      }).finally(() => this.#showTranslations());
+    }
+    state.shown = true;
+    this.#showTranslations();
+  }
+
+  /** Put the translations shown into the rendered items (2.13). */
+  #showTranslations(): void {
+    const doc = this.ownerDocument;
+    for (const node of this.renderer.insertedNodes()) {
+      if (node.nodeType !== 1) continue;
+      const element = node as Element;
+      const item = this.#itemOf.get(node);
+      const state = item?.id ? this.#translations.get(item.id) : undefined;
+      for (
+        const old of Array.from(element.querySelectorAll(".ss-translation"))
+      ) {
+        old.remove();
+      }
+      const buttons = Array.from(
+        element.querySelectorAll<HTMLElement>('[data-ss-action="translate"]'),
+      );
+      const shown = !!state?.shown;
+      for (const button of buttons) button.hidden = shown;
+      if (shown) element.setAttribute("data-ss-translated", "");
+      else element.removeAttribute("data-ss-translated");
+      if (!state || !shown) continue;
+      const box = translationMarkup(doc, state);
+      const content = contentElements(element)[0];
+      if (content?.parentNode) content.after(box);
+      else element.append(box);
+    }
+  }
+
   /** Remove the controls of actions this viewer may not use (2.16). */
   #pruneActions(): void {
     // The viewer's role on the element's node, which need not be the page's.
@@ -740,7 +850,11 @@ export class SsComments extends SsElement {
         const action = control.getAttribute("data-ss-action") ?? "";
         const inOutbox = this.#outbox.has(item.id ?? "");
         const nodeRelay = this.#nodeDelivered(item.id);
-        if (!actionAllowed(action, item, moderator, inOutbox, nodeRelay)) {
+        if (action === "translate") {
+          if (!this.#canTranslate(item)) control.remove();
+        } else if (
+          !actionAllowed(action, item, moderator, inOutbox, nodeRelay)
+        ) {
           control.remove();
         }
       }
@@ -771,6 +885,10 @@ export class SsComments extends SsElement {
     }
     if (action === "dismiss") {
       removeEntry(entry.event.id);
+      return;
+    }
+    if (action === "translate" || action === "show-original") {
+      this.#toggleTranslation(entry.event, item, action === "translate");
       return;
     }
     const registered = actions.get(action);
@@ -858,6 +976,55 @@ export class SsComments extends SsElement {
   }
 
   #deletionKey = "";
+}
+
+/** A translation asked for (2.13). */
+interface TranslationState {
+  target: string;
+  shown: boolean;
+  text?: string;
+  error?: boolean;
+}
+
+/**
+ * The translation shown below a comment's content: the note, the text in
+ * paragraphs (plain text, never HTML) with `lang` of the target, and the
+ * "Show original" button.
+ */
+export function translationMarkup(
+  doc: Document,
+  state: Pick<TranslationState, "target" | "text" | "error">,
+): HTMLElement {
+  const text = h(doc, "div", {
+    class: "ss-translation-text",
+    lang: state.target,
+  });
+  if (state.text !== undefined) {
+    for (const paragraph of state.text.split(/\n\s*\n/)) {
+      if (paragraph.trim()) text.append(h(doc, "p", {}, paragraph.trim()));
+    }
+  }
+  return h(
+    doc,
+    "div",
+    { class: "ss-translation", "aria-live": "polite" },
+    h(
+      doc,
+      "p",
+      { class: "ss-hint ss-translation-note" },
+      state.error
+        ? "Translation failed."
+        : state.text === undefined
+        ? "Translating…"
+        : "Machine translation",
+    ),
+    state.text !== undefined ? text : null,
+    h(doc, "button", {
+      type: "button",
+      class: "ss-button",
+      "data-ss-action": "show-original",
+    }, "Show original"),
+  );
 }
 
 /** The elements of an item that show its content (they get `lang`, 2.13). */

@@ -84,6 +84,8 @@ export interface NodeStatus {
   discussions?: { origins: string[]; visitors: "off" | "moderated" };
   /** Private messages (`docs/MESSAGES.md`); absent on older nodes. */
   messages?: { enabled: boolean; powBits: number };
+  /** Whether `POST /api/translate` translates (SITES.md 2.15); absent on older nodes. */
+  translate?: boolean;
 }
 
 /** `GET /api/community` (`docs/SITES.md`, 2.15). */

@@ -1022,6 +1022,7 @@ elements of the page at once and dispatches `ss-relays` on `document` with
 | `live`          | Boolean: stay subscribed and insert comments as they arrive        | off      |
 | `relays`        | Home relays ([2.12](#212-relays-of-a-discussion-element))          |          |
 | `viewer-relays` | `on`, `off`                                                        | `on`     |
+| `translate-url` | A LibreTranslate-compatible translation endpoint (see below)       |          |
 
 `root="community"` needs a node; `root` naming an event needs a relay hint in
 the `nevent1…` or `naddr1…`, or a node, to learn the root's kind and author.
@@ -1089,6 +1090,40 @@ after the first render and re-renders the item. In every item, the elements
 showing the content (`.ss-content`, `data-ss-html="content-html"`,
 `data-ss="content"`) that have no `lang` of their own get the attribute `lang`,
 so that screen readers pronounce the text in its language (WCAG 2.2, 3.1.2).
+
+**Translation.** Inside an item, an element with `data-ss-action="translate"` is
+removed unless the comment can be translated into the element's language (that
+of [2.14](#214-publishing): the nearest `lang`, else `<html lang>`; without one,
+the browser's language) and its `lang` differs from it. A comment of unknown
+language keeps the action when a translator takes an unknown source. The default
+markup has it in the footer, labelled "Translate". Nothing is translated before
+it is activated. Activating it shows, immediately after the element showing the
+content, `<div class="ss-translation">` with a note "Machine translation"
+(`p.ss-translation-note`), the translated text as paragraphs of plain text in
+`<div class="ss-translation-text" lang="TARGET">`, and a button
+`data-ss-action="show-original"` labelled "Show original", which removes the
+translation again; while it is shown the action is hidden and the item has
+`data-ss-translated`. Translations are cached per text, source and target. The
+library's strings are English; a site translates them with its own script.
+
+The translator is the first of these that takes the pair of languages:
+
+1. A translator the page registered with
+   `setTranslator({ available, translate })` (exported by the library). If one
+   is registered, the others are not used.
+2. The browser's built-in Translator API (`Translator.availability()` and
+   `Translator.create()`, on the device), for a known source language. A pair
+   that is `downloadable` is offered; the model is downloaded when the viewer
+   activates the action.
+3. A translation endpoint with a LibreTranslate-compatible API:
+   `POST /translate` with
+   `{ "q", "source": "<code>" | "auto", "target", "format": "text" }`, answering
+   `{ "translatedText" }`. It is the element's `translate-url` attribute (a URL;
+   `/translate` is appended unless the path ends in it), else the content of
+   `<meta name="ss-translate">`, else the node's `POST /api/translate` when
+   `GET /api/status` has `translate: true` ([2.15](#215-api)).
+
+Without any of them no item has the action.
 
 Top-level comments are ordered by `order`; replies follow their parent, oldest
 first. In the default markup an item carries `data-ss-source` and
@@ -1413,6 +1448,17 @@ with their content where marked.
 - In items with `source` = `external`, `img`, `video`, `audio` and `source` are
   replaced by a link to their URL, so that content no home relay accepted is not
   loaded without an action of the viewer.
+
+**Translation.** Activating "Translate" on a comment sends the text of that
+comment, its language and the target language to the translator: with the
+browser's Translator API nothing leaves the device; with an endpoint named by
+`translate-url` or `<meta name="ss-translate">` the text goes to that service,
+and the request shows it the viewer's address; with the node's `/api/translate`
+it goes to the node, which forwards it to its upstream (`TRANSLATE_URL`,
+[2.15](#215-api)) without the viewer's address. Nothing is sent before the
+viewer activates the action. A site that names a third-party endpoint SHOULD say
+so in its privacy notice, and its `connect-src`, if it sets one, must allow that
+origin; the node's endpoint needs only `'self'`.
 
 **Relays.** Events from every relay are verified before use
 ([2.13](#213-reading-a-discussion)). Connecting to a relay shows it the viewer's

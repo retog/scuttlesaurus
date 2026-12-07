@@ -43,6 +43,7 @@ export {
   renderItems,
   sanitizeHtml,
   setProfileReader,
+  setTranslator,
   signEvent,
 } from "./core/mod.ts";
 export { registerCommentAction, setViewerRelays } from "./discussion/mod.ts";
