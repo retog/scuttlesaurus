@@ -5,7 +5,12 @@
  *
  * Attributes: `root` (as for `<ss-comments>`: the event is a comment of that
  * discussion), `reply-to` (a `note1…` or `nevent1…`: a NIP-10 reply, for
- * kind 1 only), `relays`, `placeholder`, `node`.
+ * kind 1 only), `relays`, `placeholder`, `node`, `lang` (the language of
+ * the comments written here; default: the nearest `lang` of the page).
+ *
+ * Language (2.14): a comment carries the NIP-32 labels
+ * `["L","ISO-639-1"]`, `["l","<code>","ISO-639-1"]` of the element's
+ * language ({@link elementLanguage}), none when no language is known.
  *
  * Parts: `text` (a `<textarea>`), `submit`, `status`, `sign-in` (shown
  * instead of the form without a viewer who can sign), `replying-to`
@@ -41,6 +46,7 @@ import {
   targetsOf,
 } from "./publish.ts";
 import { type ElementRelays, readProfiles, relaysOf } from "./reading.ts";
+import { elementLanguage, languageTags } from "./language.ts";
 import { onViewerRelays } from "./relays.ts";
 import {
   commentTags,
@@ -113,7 +119,8 @@ export const STATUS_MESSAGES: Record<PublishStatus, string> = {
 /**
  * The tags and kind of a new event (2.9, 2.14): a comment of `root`
  * (replying to `parent` if given), else a kind 1 note, a NIP-10 reply to
- * `replyTo` if given. Hashtags and mentions of a note become tags.
+ * `replyTo` if given. Hashtags and mentions of a note become tags. A
+ * comment gets the language labels of `lang` (ISO 639-1), if given.
  */
 export function buildTemplate(
   content: string,
@@ -123,6 +130,7 @@ export function buildTemplate(
     replyTo?: Pick<Event, "id" | "pubkey" | "tags">;
     hint: string;
     createdAt?: number;
+    lang?: string;
   },
 ): EventTemplate {
   const created_at = options.createdAt ?? Math.floor(Date.now() / 1000);
@@ -131,7 +139,10 @@ export function buildTemplate(
       kind: 1111,
       created_at,
       content,
-      tags: commentTags(options.root, options.hint, options.parent),
+      tags: [
+        ...commentTags(options.root, options.hint, options.parent),
+        ...languageTags(options.lang),
+      ],
     };
   }
   const tags = options.replyTo ? replyTags(options.replyTo) : [];
@@ -377,6 +388,7 @@ export class SsCompose extends SsElement {
         parent: this.#replyTo,
         replyTo: replyTo?.pubkey ? replyTo : undefined,
         hint: relayHint(relays.home, relays.viewer.write),
+        lang: elementLanguage(this),
       });
       if (replyTo && !replyTo.pubkey) {
         template.tags.unshift(["e", replyTo.id, "", "root"]);

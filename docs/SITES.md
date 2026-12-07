@@ -1105,6 +1105,7 @@ admits it ([2.11](#211-admission-and-removal)).
 | `reply-to`    | A `note1…` or `nevent1…`: the event is a reply to it              |
 | `relays`      | Home relays ([2.12](#212-relays-of-a-discussion-element))         |
 | `placeholder` | Placeholder of the text part                                      |
+| `lang`        | Language of the comments written here; overrides the page's       |
 
 Without `root` the element publishes a kind 1 note (a NIP-10 reply with
 `reply-to`). With `root` it publishes a comment; an `ss-reply` event for a
@@ -1114,6 +1115,21 @@ and cleared by the part `cancel`.
 Parts: `text` (a `<textarea>`), `submit`, `status` (receives a message),
 `sign-in` (shown instead of the form without a viewer), `replying-to`, `cancel`,
 `retry`.
+
+**Language.** A comment carries the language it was written in as NIP-32 labels:
+
+```json
+["L", "ISO-639-1"],
+["l", "de", "ISO-639-1"]
+```
+
+The language is the element's `lang` attribute, else that of the nearest
+ancestor with one, else `<html lang>`, reduced to its primary subtag in lower
+case (`de-CH` becomes `de`). Only a two-letter ISO 639-1 code counts: with none
+(no `lang`, an empty one, or a code such as `gsw`) the labels are left out. The
+language of the page is the language people write in: a forum shown on a German
+and a French page gets both, and each post says which it is
+([2.13](#213-reading-a-discussion)).
 
 **Targets.** The event is signed once. The targets are the home relays, unless
 the viewer has set `home` to false, and the viewer write relays. Without a

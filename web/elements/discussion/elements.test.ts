@@ -342,6 +342,9 @@ test("ss-compose: a held comment with proof of work, ss-relay and ss-publish, th
     ["K", "web"],
     ["i", URL_ROOT],
     ["k", "web"],
+    // The page's language (`<html lang="en">` in the test DOM), 2.14.
+    ["L", "ISO-639-1"],
+    ["l", "en", "ISO-639-1"],
   ]);
   assertEquals(home.published.map((e) => e.id), [event.id]);
   assertEquals(mine.published.map((e) => e.id), [event.id]);
@@ -430,6 +433,8 @@ test("ss-compose: refused everywhere is failed, the text is kept, retry; replies
     ["e", parent.id, home.url, parent.pubkey],
     ["k", "1111"],
     ["p", parent.pubkey],
+    ["L", "ISO-639-1"],
+    ["l", "en", "ISO-639-1"],
   ]);
   assertEquals(loadOutbox()[0].status, "failed");
   // Cancel clears the reply target.
@@ -515,6 +520,55 @@ test("ss-comments: a relative canonical link is resolved against the document ba
   } finally {
     document.head.replaceChildren();
   }
+});
+
+test("ss-compose: the language label follows the nearest lang, the attribute overrides it", async () => {
+  await reset();
+  const home = relay();
+  await loginWithExtension();
+  const publish = async (html: string) => {
+    const box = mount(html);
+    const compose = box.localName === "ss-compose"
+      ? box
+      : box.querySelector("ss-compose")!;
+    await settled(compose, "ready");
+    compose.querySelector<HTMLTextAreaElement>("[data-ss-part=text]")!.value =
+      "Bonjour";
+    const published = new Promise<Event>((resolve) =>
+      compose.addEventListener(
+        "ss-publish",
+        (e) => resolve((e as CustomEvent).detail.event),
+        { once: true },
+      )
+    );
+    click(compose.querySelector("[data-ss-part=submit]")!);
+    const event = await published;
+    box.remove();
+    return event.tags.filter((t) => t[0] === "L" || t[0] === "l");
+  };
+  const labels = (code: string) => [
+    ["L", "ISO-639-1"],
+    ["l", code, "ISO-639-1"],
+  ];
+  assertEquals(
+    await publish(
+      `<section lang="fr-CH"><ss-compose root="${URL_ROOT}" relays="${home.url}"></ss-compose></section>`,
+    ),
+    labels("fr"),
+  );
+  assertEquals(
+    await publish(
+      `<section lang="fr"><ss-compose lang="de-CH" root="${URL_ROOT}" relays="${home.url}"></ss-compose></section>`,
+    ),
+    labels("de"),
+  );
+  // An empty lang means "unknown": no label.
+  assertEquals(
+    await publish(
+      `<ss-compose lang="" root="${URL_ROOT}" relays="${home.url}"></ss-compose>`,
+    ),
+    [],
+  );
 });
 
 test("ss-compose without root: a kind 1 note to the home relays", async () => {
