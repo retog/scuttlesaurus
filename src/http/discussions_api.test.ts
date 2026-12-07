@@ -497,6 +497,7 @@ Deno.test("api: a join request may carry the caller's profile", () =>
       profileOf(visitor, "not json"),
       profileOf(visitor, JSON.stringify({ about: "x".repeat(9000) })),
       "Lena",
+      null,
     ];
     for (const profile of refusals) {
       const refused = await ask(visitor, profile);

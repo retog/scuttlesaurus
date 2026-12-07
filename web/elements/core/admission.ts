@@ -76,10 +76,18 @@ async function currentProfile(
     .sort((a, b) => b.created_at - a.created_at)[0];
 }
 
+/** Whether the node's status says it takes uploads (Blossom). */
+async function takesUploads(node: string): Promise<boolean> {
+  const status = await nodeStatus(node);
+  return (status as { blossom?: { enabled?: boolean } } | undefined)?.blossom
+    ?.enabled === true;
+}
+
 const NODE_IO: MigrateIo = {
   upload: uploadToNode,
   publish: publishToNode,
   current: currentProfile,
+  uploads: takesUploads,
 };
 
 function admitted(viewer: Viewer): boolean {

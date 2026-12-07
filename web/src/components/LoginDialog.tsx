@@ -36,6 +36,7 @@ import {
   createIdentity,
   forgetStoredKey,
   hasExtension,
+  localProfile,
   loginReadOnly,
   loginWithExtension,
   loginWithRemote,
@@ -627,6 +628,22 @@ export function SecretKeyReveal(
  * The key kept in this browser (signing out keeps it): continue with it, or
  * forget it. Renders nothing without one.
  */
+/** The name in the profile kept with the browser key of `pubkey`, if any. */
+function keptName(pubkey: string): string | undefined {
+  const kept = localProfile();
+  if (kept?.pubkey !== pubkey) return undefined;
+  try {
+    const content = JSON.parse(kept.content) as Record<string, unknown>;
+    for (const field of ["display_name", "name"]) {
+      const value = content[field];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+  } catch {
+    // not JSON: no name
+  }
+  return undefined;
+}
+
 export function StoredKeyOption(
   { pubkey, onLogin, onForget }: {
     pubkey: string;
@@ -635,6 +652,10 @@ export function StoredKeyOption(
   },
 ) {
   const profile = useProfile(pubkey);
+  // A sign-up's profile may be on no relay yet: the one kept with the key
+  // names the person meanwhile.
+  const name = profile.displayName?.trim() || profile.name?.trim() ||
+    keptName(pubkey) || displayNameOf(undefined, pubkey);
   return (
     <div class="login__stored">
       <button
@@ -647,7 +668,7 @@ export function StoredKeyOption(
       >
         <LogIn size={22} aria-hidden="true" />
         <span>
-          <strong>Continue as {displayNameOf(profile, pubkey)}</strong>
+          <strong>Continue as {name}</strong>
           <small>With the key kept in this browser.</small>
         </span>
       </button>

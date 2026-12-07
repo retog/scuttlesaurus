@@ -314,7 +314,8 @@ function requestProfile(
   value: unknown,
   caller: string,
 ): NostrEvent | undefined {
-  if (value === undefined || value === null) return undefined;
+  // Absent means no profile; `null` is not a profile and is refused.
+  if (value === undefined) return undefined;
   const fail = (why: string) => {
     throw new HttpError(400, `profile ${why}`);
   };

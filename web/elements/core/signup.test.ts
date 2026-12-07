@@ -30,6 +30,7 @@ import {
   localPicture,
 } from "../../src/lib/session.ts";
 import {
+  MIGRATE_RETRY_MS,
   migrateProfile,
   normalizeWebsite,
   profileFields,
@@ -489,6 +490,56 @@ Deno.test({
         })
       );
       assertEquals(localPicture(), PNG);
+      // ... but not on every page load: the next try waits an hour.
+      const failedAt = Date.now();
+      let asked = 0;
+      const counting = {
+        ...io,
+        upload: (node: string, blob: Blob) => {
+          asked++;
+          return io.upload(node, blob);
+        },
+      };
+      assertFalse(
+        await migrateProfile("https://n.example", {
+          ...counting,
+          now: () => failedAt + 1000,
+        }),
+      );
+      assertEquals(asked, 0);
+      // A node without Blossom is not asked at all.
+      assertFalse(
+        await migrateProfile("https://n.example", {
+          ...counting,
+          now: () => failedAt + MIGRATE_RETRY_MS + 1000,
+          uploads: () => Promise.resolve(false),
+        }),
+      );
+      assertEquals(asked, 0);
+      assertEquals(localPicture(), PNG);
+      // A status that cannot be read is a failure: it waits as well.
+      await assertRejects(() =>
+        migrateProfile("https://n.example", {
+          ...counting,
+          now: () => failedAt + MIGRATE_RETRY_MS + 1000,
+          uploads: () => Promise.reject(new Error("offline")),
+        })
+      );
+      assertFalse(
+        await migrateProfile("https://n.example", {
+          ...counting,
+          now: () => failedAt + MIGRATE_RETRY_MS + 2000,
+        }),
+      );
+      assertEquals(asked, 0);
+      // After the wait (now two hours) it is tried again.
+      assert(
+        await migrateProfile("https://n.example", {
+          ...counting,
+          now: () => failedAt + 4 * MIGRATE_RETRY_MS,
+        }),
+      );
+      assertEquals(asked, 1);
     } finally {
       logout();
       forgetStoredKey();
