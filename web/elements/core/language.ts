@@ -16,7 +16,7 @@
  *
  * @module
  */
-import type { EventLike } from "../core/fields.ts";
+import type { EventLike } from "./fields.ts";
 
 /** The NIP-32 namespace of language labels. */
 export const LANGUAGE_NAMESPACE = "ISO-639-1";

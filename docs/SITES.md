@@ -500,6 +500,7 @@ fields.
 | `author-picture`            | Profile picture URL                                                                                                       |
 | `author-url`                | `profile-url` pattern of the element; else, with a node, `/app/p/<npub>` on it                                            |
 | `title`, `summary`, `image` | The NIP-23 tags, kind 30023 only                                                                                          |
+| `lang`                      | Language of the content, ISO 639-1: the event's NIP-32 label `["l", "<code>", "ISO-639-1"]` ([2.14](#214-publishing))     |
 
 Site content elements add `reply-count`, `reaction-count` and `repost-count`
 (counts of events not deleted). Discussion elements add the fields of
@@ -527,12 +528,12 @@ Default markup of an event item:
     </a>
   </header>
   <h3 class="ss-title">TITLE</h3>
-  <div class="ss-content">CONTENT-HTML</div>
+  <div class="ss-content" lang="LANG">CONTENT-HTML</div>
 </article>
 ```
 
-`img.ss-avatar` is omitted without a picture, `h3.ss-title` without a title, and
-an `<a>` without a URL becomes a `<span>`.
+`img.ss-avatar` is omitted without a picture, `h3.ss-title` without a title,
+`lang` without a language, and an `<a>` without a URL becomes a `<span>`.
 
 ### 2.7 Site content elements
 
@@ -1078,6 +1079,16 @@ applied by that node's relay, not by the library.
 | `orphan`      | `true` for a reply shown without its parent                          |
 | `reply-count` | The number of loaded replies below the item                          |
 | `status`      | For the viewer's own comments: the status of [2.14](#214-publishing) |
+
+**Languages.** `lang` is the comment's ISO 639-1 label
+([2.14](#214-publishing)). Without one, the library asks the browser's language
+detector (`LanguageDetector`) when it is available without a download, and takes
+its answer, reduced to ISO 639-1, when its confidence is at least 0.5 and the
+content at least 12 characters long; else `lang` is absent. A detection arrives
+after the first render and re-renders the item. In every item, the elements
+showing the content (`.ss-content`, `data-ss-html="content-html"`,
+`data-ss="content"`) that have no `lang` of their own get the attribute `lang`,
+so that screen readers pronounce the text in its language (WCAG 2.2, 3.1.2).
 
 Top-level comments are ordered by `order`; replies follow their parent, oldest
 first. In the default markup an item carries `data-ss-source` and

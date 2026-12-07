@@ -26,6 +26,7 @@ import type { SsComments } from "./comments.ts";
 import { OK_TIMEOUT_MS, type TargetOutcome } from "./publish.ts";
 import { invalidateNode } from "../core/node.ts";
 import { refreshViewer } from "../core/viewer.ts";
+import { clearDetections, languageTags } from "../core/language.ts";
 
 // linkedom's Event class on globalThis breaks Deno's WebSocket events: keep
 // it for DOM events only and give Deno its own back.
@@ -569,6 +570,59 @@ test("ss-compose: the language label follows the nearest lang, the attribute ove
     ),
     [],
   );
+});
+
+test("ss-comments: lang from the label, else detected, else absent; set on the content", async () => {
+  await reset();
+  const home = relay();
+  const labeled = finalizeEvent({
+    kind: 1111,
+    created_at: ++at,
+    content: "Die Bohnen sind da",
+    tags: [...commentTags(ROOT, ""), ...languageTags("de")],
+  }, alice);
+  const unlabeled = comment(bob, "Les haricots sont là aussi");
+  const short = comment(bob, "ok");
+  home.events.push(labeled, unlabeled, short);
+  const g = globalThis as Record<string, unknown>;
+  clearDetections();
+  g.LanguageDetector = {
+    availability: () => Promise.resolve("available"),
+    create: () =>
+      Promise.resolve({
+        detect: () =>
+          Promise.resolve([{ detectedLanguage: "fr", confidence: 0.95 }]),
+      }),
+  };
+  try {
+    const element = mount(
+      `<ss-comments root="${URL_ROOT}" relays="${home.url}"></ss-comments>`,
+    );
+    await settled(element, "ready");
+    const langOf = (id: string) =>
+      element.querySelector(`[data-ss-id="${id}"] .ss-content`)
+        ?.getAttribute("lang") ?? null;
+    assertEquals(langOf(labeled.id), "de");
+    // The detection answers after the first render.
+    for (let i = 0; i < 40 && langOf(unlabeled.id) !== "fr"; i++) {
+      await wait(25);
+    }
+    assertEquals(langOf(unlabeled.id), "fr");
+    assertEquals(langOf(short.id), null);
+    // A template gets lang on its content element too, and as a field.
+    const templated = mount(
+      `<ss-comments root="${URL_ROOT}" relays="${home.url}"><template><div class="t"><p data-ss-html="content-html"></p><i data-ss="lang"></i></div></template></ss-comments>`,
+    );
+    await settled(templated, "ready");
+    const first = Array.from(templated.querySelectorAll("div.t")).find((d) =>
+      d.querySelector("p")?.textContent === "Die Bohnen sind da"
+    )!;
+    assertEquals(first.querySelector("p")?.getAttribute("lang"), "de");
+    assertEquals(first.querySelector("i")?.textContent, "de");
+  } finally {
+    delete g.LanguageDetector;
+    clearDetections();
+  }
 });
 
 test("ss-compose without root: a kind 1 note to the home relays", async () => {

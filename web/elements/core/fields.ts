@@ -20,6 +20,7 @@ import {
 import type { Item } from "./bind.ts";
 import { h } from "./bind.ts";
 import { type ContentLinks, NO_LINKS, renderContentHtml } from "./content.ts";
+import { labeledLanguage } from "./language.ts";
 import { isHttpUrl, isRasterDataUrl } from "./sanitize.ts";
 
 /** An event as the library handles it (signature not needed). */
@@ -258,6 +259,7 @@ export function eventItem(event: EventLike, context: ItemContext = {}): Item {
     title: long ? tag("title") : undefined,
     summary: long ? tag("summary") : undefined,
     image: long ? httpOrUndefined(tag("image")) : undefined,
+    lang: labeledLanguage(event),
   };
 }
 
@@ -306,7 +308,7 @@ export function eventMarkup(
       alt: "",
     })
     : null;
-  const content = h(doc, "div", { class: "ss-content" });
+  const content = h(doc, "div", { class: "ss-content", lang: item.lang });
   content.append(
     sanitize(item["content-html"] ?? "", item.source === "external"),
   );

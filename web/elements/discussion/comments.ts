@@ -22,6 +22,12 @@
  * `orphan`, `reply-count` and, for the viewer's own comments, `status`.
  * Every top-level node of an item gets `data-ss-source` and `data-ss-depth`.
  *
+ * Language (2.13): `lang` is the comment's ISO 639-1 label, else what the
+ * browser's `LanguageDetector` finds (asked once per comment, re-rendering
+ * when it answers), else absent. The element showing the content
+ * (`.ss-content`, `data-ss-html="content-html"`, `data-ss="content"`) gets
+ * the `lang` attribute.
+ *
  * Item actions (`data-ss-action` inside an item): `reply` dispatches
  * `ss-reply` on `document` with `{ event }`; `dismiss` removes the viewer's
  * own outbox entry. `remove` and `admit` are moderator actions (2.16): the
@@ -48,6 +54,11 @@ import {
 import { sanitizeHtml } from "../core/sanitize.ts";
 import { nodeStatus, relayOf } from "../core/node.ts";
 import { getViewer } from "../core/viewer.ts";
+import {
+  canDetect,
+  detectLanguage,
+  labeledLanguage,
+} from "../core/language.ts";
 import { viewerModeratesNode } from "../moderation/actions.ts";
 import {
   askNodeStatus,
@@ -266,6 +277,8 @@ export class SsComments extends SsElement {
   #itemOf = new WeakMap<Node, Item>();
   #renderTimer?: ReturnType<typeof setTimeout>;
   #liveDeletions?: () => void;
+  /** Languages the browser detected, by event id (`null`: none found). */
+  #detected = new Map<string, string | null>();
 
   /** The root, once resolved. */
   get root(): Root | undefined {
@@ -298,6 +311,13 @@ export class SsComments extends SsElement {
       const element = node as Element;
       element.setAttribute("data-ss-source", item.source ?? "external");
       element.setAttribute("data-ss-depth", item.depth ?? "0");
+      if (item.lang) {
+        for (const content of contentElements(element)) {
+          if (!content.hasAttribute("lang")) {
+            content.setAttribute("lang", item.lang);
+          }
+        }
+      }
     };
     this.addEventListener("click", (event) => this.#onClick(event));
   }
@@ -667,12 +687,14 @@ export class SsComments extends SsElement {
         if (viewer && entry.event.pubkey === viewer) {
           item.status = ownStatus(entry, this.#outbox.get(entry.event.id));
         }
+        item.lang ??= this.#detected.get(entry.event.id) ?? undefined;
         return item;
       },
     );
   }
 
   #render(): void {
+    this.#detectLanguages();
     const items = this.items();
     this.showItems(items, commentMarkup);
     this.#pruneActions();
@@ -681,6 +703,25 @@ export class SsComments extends SsElement {
         this.#cursors.allExhausted(this.#read) || !!this.#thread?.full;
     }
     if (this.flag("live")) this.#followDeletions(this.#isCurrent);
+  }
+
+  /**
+   * Ask the browser for the language of comments without a label, once per
+   * comment; a found language re-renders (2.13).
+   */
+  #detectLanguages(): void {
+    if (!this.#thread || !canDetect()) return;
+    const isCurrent = this.#isCurrent;
+    for (const entry of this.#thread.entries()) {
+      const event = entry.event;
+      if (this.#detected.has(event.id) || labeledLanguage(event)) continue;
+      this.#detected.set(event.id, null);
+      void detectLanguage(event).then((lang) => {
+        if (!lang) return;
+        this.#detected.set(event.id, lang);
+        if (isCurrent()) this.#scheduleRender();
+      });
+    }
   }
 
   /** Remove the controls of actions this viewer may not use (2.16). */
@@ -817,6 +858,16 @@ export class SsComments extends SsElement {
   }
 
   #deletionKey = "";
+}
+
+/** The elements of an item that show its content (they get `lang`, 2.13). */
+export function contentElements(root: Element): Element[] {
+  const selector =
+    '.ss-content, [data-ss-html="content-html"], [data-ss="content"]';
+  return [
+    ...(root.matches(selector) ? [root] : []),
+    ...Array.from(root.querySelectorAll(selector)),
+  ];
 }
 
 function now(): number {

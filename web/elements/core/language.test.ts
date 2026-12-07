@@ -9,7 +9,7 @@ import {
   languageTags,
   primaryLanguage,
 } from "./language.ts";
-import { buildTemplate } from "./compose.ts";
+import { buildTemplate } from "../discussion/compose.ts";
 
 Deno.test("primaryLanguage: ISO 639-1 primary subtags only", () => {
   assertEquals(primaryLanguage("de-CH"), "de");

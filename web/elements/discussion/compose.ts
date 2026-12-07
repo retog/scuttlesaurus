@@ -46,7 +46,7 @@ import {
   targetsOf,
 } from "./publish.ts";
 import { type ElementRelays, readProfiles, relaysOf } from "./reading.ts";
-import { elementLanguage, languageTags } from "./language.ts";
+import { elementLanguage, languageTags } from "../core/language.ts";
 import { onViewerRelays } from "./relays.ts";
 import {
   commentTags,
