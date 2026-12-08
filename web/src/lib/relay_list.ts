@@ -1,8 +1,8 @@
 /**
  * The signed-in person's relay list (NIP-65, kind 10002): reading it, turning
  * it into editable entries and back into tags, publishing a new one, and
- * finding the relays where their events were seen but which the list does not
- * name.
+ * finding relays the list does not name: where their events were seen, and
+ * what the people in their network write to.
  *
  * A new kind 10002 replaces the old one entirely, so a save always starts
  * from the list it was edited from, keeps the tags this editor does not know,
@@ -15,9 +15,16 @@
  */
 import type { Event, EventTemplate } from "@nostr/tools/core";
 import { normalizeURL } from "@nostr/tools/utils";
+import type { RelayStatus } from "../../../src/types.ts";
 import { fetchEvents } from "./relay.ts";
 import { publish, session } from "./session.ts";
-import { notDeleted, PREFIXES, pubkeyTerm, select } from "./sparql.ts";
+import {
+  notDeleted,
+  notSuperseded,
+  PREFIXES,
+  pubkeyTerm,
+  select,
+} from "./sparql.ts";
 
 /** Kind of a NIP-65 relay list. */
 export const RELAY_LIST_KIND = 10002;
@@ -312,4 +319,137 @@ export async function fetchSeenRelays(pubkey: string): Promise<SeenRelay[]> {
   return rows.flatMap((row) =>
     row.relay && row.n ? [{ url: row.relay, events: Number(row.n) }] : []
   );
+}
+
+// --- Suggestions from the network --------------------------------------------------
+
+/** A relay that people in the network write to, with how many of them. */
+export interface NetworkRelay {
+  url: string;
+  /** People the person follows directly whose relay list names it for writing. */
+  follows: number;
+  /** Everybody whose current relay list the node holds and names it for writing. */
+  network: number;
+}
+
+/** How many relays {@link fetchNetworkRelays} returns at most. */
+const NETWORK_LIMIT = 40;
+
+/**
+ * The SPARQL query behind {@link fetchNetworkRelays}: the write relays of the
+ * current relay lists the node holds, counted over everybody and over the
+ * people `pubkey`'s current follow list names. The node keeps relay lists of
+ * the authors it replicates, so "everybody" is the replicated neighbourhood.
+ * Direct follows weigh first, then the wider network.
+ */
+export function networkRelaysQuery(pubkey: string): string {
+  return `${PREFIXES}
+    SELECT ?relay (COUNT(DISTINCT ?follow) AS ?follows)
+      (COUNT(DISTINCT ?author) AS ?network) WHERE {
+      ?list nostr:kind ${RELAY_LIST_KIND} ;
+        nostr:author ?author ;
+        nostr:writeRelay ?relay .
+      ${notSuperseded("?list")}
+      ${notDeleted("?list")}
+      OPTIONAL {
+        ?contacts nostr:author ${pubkeyTerm(pubkey)} ;
+          nostr:kind 3 ;
+          nostr:follows ?author .
+        ${notSuperseded("?contacts")}
+        ${notDeleted("?contacts")}
+        BIND(?author AS ?follow)
+      }
+    }
+    GROUP BY ?relay
+    ORDER BY DESC(?follows) DESC(?network) ?relay
+    LIMIT ${NETWORK_LIMIT}`;
+}
+
+/**
+ * The relays most used for writing in the network of `pubkey`, direct
+ * follows first (see {@link networkRelaysQuery}).
+ */
+export async function fetchNetworkRelays(
+  pubkey: string,
+): Promise<NetworkRelay[]> {
+  const rows = await select(networkRelaysQuery(pubkey));
+  return rows.flatMap((row) =>
+    row.relay && row.network
+      ? [{
+        url: row.relay,
+        follows: Number(row.follows ?? 0),
+        network: Number(row.network),
+      }]
+      : []
+  );
+}
+
+/** How many network suggestions {@link networkSuggestions} keeps. */
+export const NETWORK_SUGGESTIONS = 8;
+
+/**
+ * The relays of `network` worth suggesting: `wss://` relays with a public
+ * looking host name (relay lists are written by strangers, see
+ * {@link isSuggestableRelayUrl}) that `entries` does not name as a write
+ * relay and that are not in `exclude` (such as the node's own relay and the
+ * relays already suggested because the person's events were seen there). The
+ * order of `network` is kept; at most `limit` are returned.
+ */
+export function networkSuggestions(
+  network: readonly NetworkRelay[],
+  entries: readonly RelayEntry[],
+  exclude: readonly string[] = [],
+  limit = NETWORK_SUGGESTIONS,
+): NetworkRelay[] {
+  const named = new Set(
+    entries.filter((e) => e.write).map((e) => normalizeRelayUrl(e.url)),
+  );
+  for (const url of exclude) named.add(normalizeRelayUrl(url));
+  const out: NetworkRelay[] = [];
+  for (const relay of network) {
+    const url = normalizeRelayUrl(relay.url);
+    if (!url || named.has(url)) continue;
+    if (!isSuggestableRelayUrl(url)) continue;
+    named.add(url);
+    out.push({ ...relay, url });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * Whether a relay from somebody else's relay list may be suggested: `wss://`
+ * with a host name and no credentials. IP literals, `localhost` and local-only names are left
+ * out (the replicator resolves names before connecting; the browser cannot).
+ */
+export function isSuggestableRelayUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "wss:") return false;
+  // Credentials in the URL would be published in the owner's relay list.
+  if (parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host.includes(".") || host.startsWith("[")) return false;
+  if (/^[0-9.]+$/.test(host)) return false;
+  return !/\.(localhost|local|lan|home|internal|home\.arpa)$/.test(host);
+}
+
+/**
+ * The relays of `relays` (the replicator's view, `/api/status`) the node
+ * currently fails to reach, by normalized URL, with the last error if any.
+ */
+export function unreachableRelays(
+  relays: readonly Pick<RelayStatus, "url" | "state" | "lastError">[],
+): Map<string, string | undefined> {
+  const out = new Map<string, string | undefined>();
+  for (const relay of relays) {
+    if (relay.state !== "backoff" && relay.state !== "closed") continue;
+    const url = normalizeRelayUrl(relay.url);
+    if (url) out.set(url, relay.lastError);
+  }
+  return out;
 }
