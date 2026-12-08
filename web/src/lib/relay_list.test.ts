@@ -3,11 +3,18 @@
 import { assertEquals, assertInstanceOf, assertRejects } from "@std/assert";
 import type { Event, EventTemplate } from "@nostr/tools/core";
 import { createEventStore } from "../../../src/store/event_store.ts";
-import { config, identities, sign } from "../../../src/store/test_util.ts";
+import {
+  config,
+  identities,
+  type Identity,
+  sign,
+} from "../../../src/store/test_util.ts";
 import { MemoryTripleStore } from "../../../src/testing/mod.ts";
 import {
   IdentityChangedError,
   missingSeenRelays,
+  networkRelaysQuery,
+  networkSuggestions,
   nextCreatedAt,
   normalizeRelayUrl,
   parseRelayList,
@@ -17,6 +24,7 @@ import {
   saveRelayList,
   type SaveRelayListDeps,
   seenRelaysQuery,
+  unreachableRelays,
   withRelayListLock,
 } from "./relay_list.ts";
 
@@ -323,4 +331,88 @@ Deno.test("relay list save: nothing is published for an identity that changed", 
     IdentityChangedError,
   );
   assertEquals(node.published, []);
+});
+
+// --- Suggestions from the network --------------------------------------------------
+
+Deno.test("relay list: network suggestions skip listed, excluded and private relays", () => {
+  const network = [
+    { url: "wss://relay.damus.io", follows: 21, network: 841 },
+    { url: "wss://nos.lol/", follows: 19, network: 873 },
+    { url: "wss://relay.primal.net/", follows: 19, network: 687 },
+    { url: "ws://plain.example/", follows: 9, network: 40 },
+    { url: "wss://127.0.0.1:7777/", follows: 5, network: 30 },
+    { url: "wss://localhost/", follows: 4, network: 20 },
+    { url: "wss://printer.local/", follows: 4, network: 20 },
+    { url: "wss://[::1]/", follows: 4, network: 20 },
+    { url: "wss://relay.ditto.pub/", follows: 4, network: 126 },
+    { url: "wss://Relay.Damus.io/", follows: 1, network: 2 }, // again
+    { url: "wss://nostr.mom/", follows: 3, network: 235 },
+    { url: "wss://pyramid.fiatjaf.com/", follows: 3, network: 85 },
+  ];
+  const entries = [
+    { url: "wss://nos.lol/", read: true, write: true },
+    { url: "wss://relay.primal.net/", read: true, write: false }, // read only
+  ];
+  assertEquals(
+    networkSuggestions(network, entries, ["wss://relay.ditto.pub"], 3),
+    [
+      { url: "wss://relay.damus.io/", follows: 21, network: 841 },
+      { url: "wss://relay.primal.net/", follows: 19, network: 687 },
+      { url: "wss://nostr.mom/", follows: 3, network: 235 },
+    ],
+  );
+});
+
+Deno.test("relay list: unreachable relays are those in backoff or closed", () => {
+  const map = unreachableRelays([
+    { url: "wss://nos.lol/", state: "connected" },
+    { url: "wss://Down.Example", state: "backoff", lastError: "503" },
+    { url: "wss://gone.example/", state: "closed" },
+    { url: "wss://slow.example/", state: "connecting" },
+  ]);
+  assertEquals([...map], [
+    ["wss://down.example/", "503"],
+    ["wss://gone.example/", undefined],
+  ]);
+});
+
+Deno.test("relay list: network relays count current lists, follows first", async () => {
+  const [me, bob, carol, dave] = identities(4);
+  const memory = new MemoryTripleStore();
+  const store = await createEventStore(memory, config());
+  const t = Math.floor(Date.now() / 1000) - 1000;
+  const list = (who: Identity, at: number, relays: string[]) =>
+    sign(who, 10002, { created_at: at, tags: relays.map((r) => ["r", r]) });
+  try {
+    // My follow list: an old version names dave, the current one bob only.
+    await store.add(sign(me, 3, { created_at: t, tags: [["p", dave.pubkey]] }));
+    await store.add(
+      sign(me, 3, { created_at: t + 10, tags: [["p", bob.pubkey]] }),
+    );
+    // Bob's old list named old.example; only the current one counts.
+    await store.add(list(bob, t, ["wss://old.example/"]));
+    await store.add(list(bob, t + 10, ["wss://a.example/"]));
+    await store.add(list(carol, t, ["wss://a.example/", "wss://b.example/"]));
+    await store.add(
+      sign(dave, 10002, {
+        created_at: t,
+        tags: [["r", "wss://b.example/"], ["r", "wss://read.example/", "read"]],
+      }),
+    );
+    const rows = await memory.select(networkRelaysQuery(me.pubkey));
+    assertEquals(
+      rows.map((row) => [
+        row.relay.value,
+        Number(row.follows.value),
+        Number(row.network.value),
+      ]),
+      [
+        ["wss://a.example/", 1, 2],
+        ["wss://b.example/", 0, 2],
+      ],
+    );
+  } finally {
+    await store.close();
+  }
 });

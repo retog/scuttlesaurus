@@ -781,9 +781,10 @@ Correct the value and start again.
 owner's history from the write relays of their relay list (NIP-65). If the list
 does not name the relays that hold the notes, they are not found. In the
 settings page, under "Your relays", add those relays as write relays: the page
-suggests the relays the node has received the owner's events from, and the
-node's own relay. The editor starts from the current list, so publishing drops
-only what you removed.
+suggests the relays the node has received the owner's events from, the node's
+own relay, and the relays most used for writing in the owner's network (people
+they follow first), marking those the node cannot reach at the moment. The
+editor starts from the current list, so publishing drops only what you removed.
 
 **A configuration value cannot be changed in the settings page.** It is set by
 an environment variable, which takes precedence over `config.json`. Remove the

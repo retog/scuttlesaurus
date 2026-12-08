@@ -4,9 +4,11 @@
  * publishing the result as a new kind 10002.
  *
  * Outbox clients, and this node's replicator, fetch a person's notes from the
- * write relays of their list. So two kinds of relays are suggested when the
- * list does not name them as write relays: the node's own relay, and the
- * relays the node has actually received the person's events from.
+ * write relays of their list. So three kinds of relays are suggested when the
+ * list does not name them as write relays: the node's own relay, the relays
+ * the node has actually received the person's events from, and the relays the
+ * people in their network write to (direct follows first). Suggested relays
+ * the node currently fails to reach are marked.
  *
  * @module
  */
@@ -17,15 +19,18 @@ import { formatCount } from "../lib/format.ts";
 import { useAsync } from "../lib/hooks.ts";
 import { status } from "../lib/node.ts";
 import {
+  fetchNetworkRelays,
   fetchSeenRelays,
   loadRelayList,
   missingSeenRelays,
+  networkSuggestions,
   normalizeRelayUrl,
   parseRelayList,
   type RelayEntry,
   RelayListChangedError,
   sameRelayList,
   saveRelayList,
+  unreachableRelays,
 } from "../lib/relay_list.ts";
 import { Button, IconButton } from "./Button.tsx";
 import { EmptyState } from "./EmptyState.tsx";
@@ -101,6 +106,7 @@ function Editor(
   const [failure, setFailure] = useState<string>();
   const [changedElsewhere, setChangedElsewhere] = useState(false);
   const seen = useAsync(() => fetchSeenRelays(pubkey), [pubkey]);
+  const network = useAsync(() => fetchNetworkRelays(pubkey), [pubkey]);
 
   const dirty = !sameRelayList(draft, saved);
   const nodeRelay = status.value?.relayUrl
@@ -113,6 +119,13 @@ function Editor(
     seen.data ?? [],
     draft,
     nodeRelay ? [nodeRelay] : [],
+  );
+  const popular = networkSuggestions(network.data ?? [], draft, [
+    ...(nodeRelay ? [nodeRelay] : []),
+    ...suggestions.map((relay) => relay.url),
+  ]);
+  const unreachable = unreachableRelays(
+    status.value?.replication?.relays ?? [],
   );
   const hasWrite = draft.some((e) => e.write);
 
@@ -300,6 +313,43 @@ function Editor(
                   {formatCount(relay.events)}{" "}
                   {relay.events === 1 ? "event" : "events"}
                 </small>
+                <Unreachable url={relay.url} unreachable={unreachable} />
+              </div>
+              <Button
+                variant="ghost"
+                icon={<Plus size={16} />}
+                onClick={() =>
+                  addRelay(relay.url, { read: false, write: true })}
+              >
+                Add as write relay
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {popular.length > 0 && (
+        <div class="settings-list">
+          <span class="field__label">Popular in your network</span>
+          <p class="muted">
+            The relays the people in your network write to, those you follow
+            directly first. Their clients look for notes there too.
+          </p>
+          {popular.map((relay) => (
+            <div class="relay-suggestion" key={relay.url}>
+              <div>
+                <span class="mono">{relay.url}</span>{" "}
+                <small class="muted">
+                  {relay.follows > 0 && (
+                    <>
+                      {formatCount(relay.follows)}{" "}
+                      {relay.follows === 1 ? "person" : "people"} you follow
+                      {" · "}
+                    </>
+                  )}
+                  {formatCount(relay.network)} in your network
+                </small>
+                <Unreachable url={relay.url} unreachable={unreachable} />
               </div>
               <Button
                 variant="ghost"
@@ -350,5 +400,21 @@ function Editor(
         </Button>
       </div>
     </form>
+  );
+}
+
+/** A note on a suggested relay that the node currently fails to reach. */
+function Unreachable(
+  { url, unreachable }: {
+    url: string;
+    unreachable: ReadonlyMap<string, string | undefined>;
+  },
+) {
+  if (!unreachable.has(url)) return null;
+  const error = unreachable.get(url);
+  return (
+    <p class="form-note">
+      This node cannot reach it at the moment{error ? ` (${error})` : ""}.
+    </p>
   );
 }
