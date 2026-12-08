@@ -500,6 +500,7 @@ fields.
 | `author-picture`            | Profile picture URL                                                                                                       |
 | `author-url`                | `profile-url` pattern of the element; else, with a node, `/app/p/<npub>` on it                                            |
 | `title`, `summary`, `image` | The NIP-23 tags, kind 30023 only                                                                                          |
+| `lang`                      | Language of the content, ISO 639-1: the event's NIP-32 label `["l", "<code>", "ISO-639-1"]` ([2.14](#214-publishing))     |
 
 Site content elements add `reply-count`, `reaction-count` and `repost-count`
 (counts of events not deleted). Discussion elements add the fields of
@@ -527,12 +528,12 @@ Default markup of an event item:
     </a>
   </header>
   <h3 class="ss-title">TITLE</h3>
-  <div class="ss-content">CONTENT-HTML</div>
+  <div class="ss-content" lang="LANG">CONTENT-HTML</div>
 </article>
 ```
 
-`img.ss-avatar` is omitted without a picture, `h3.ss-title` without a title, and
-an `<a>` without a URL becomes a `<span>`.
+`img.ss-avatar` is omitted without a picture, `h3.ss-title` without a title,
+`lang` without a language, and an `<a>` without a URL becomes a `<span>`.
 
 ### 2.7 Site content elements
 
@@ -1021,6 +1022,7 @@ elements of the page at once and dispatches `ss-relays` on `document` with
 | `live`          | Boolean: stay subscribed and insert comments as they arrive        | off      |
 | `relays`        | Home relays ([2.12](#212-relays-of-a-discussion-element))          |          |
 | `viewer-relays` | `on`, `off`                                                        | `on`     |
+| `translate-url` | A LibreTranslate-compatible translation endpoint (see below)       |          |
 
 `root="community"` needs a node; `root` naming an event needs a relay hint in
 the `nevent1…` or `naddr1…`, or a node, to learn the root's kind and author.
@@ -1079,6 +1081,54 @@ applied by that node's relay, not by the library.
 | `reply-count` | The number of loaded replies below the item                          |
 | `status`      | For the viewer's own comments: the status of [2.14](#214-publishing) |
 
+**Languages.** `lang` is the comment's ISO 639-1 label
+([2.14](#214-publishing)). Without one, the library asks the browser's language
+detector (`LanguageDetector`) when it is available without a download, and takes
+its answer, reduced to ISO 639-1, when its confidence is at least 0.5 and the
+content at least 12 characters long; else `lang` is absent. A detection arrives
+after the first render and re-renders the item. In every item, the elements
+showing the content (`.ss-content`, `data-ss-html="content-html"`,
+`data-ss="content"`) that have no `lang` of their own get the attribute `lang`,
+so that screen readers pronounce the text in its language (WCAG 2.2, 3.1.2).
+
+**Translation.** Inside an item, an element with `data-ss-action="translate"` is
+removed unless the comment can be translated into the element's language (that
+of [2.14](#214-publishing): the nearest `lang`, else `<html lang>`; without one,
+the browser's language) and its `lang` differs from it. A comment of unknown
+language keeps the action when a translator takes an unknown source. The default
+markup has it in the footer, labelled "Translate". Nothing is translated before
+it is activated. Activating it shows, immediately after the element showing the
+content, `<div class="ss-translation">` with a note "Machine translation"
+(`p.ss-translation-note`), the translated text as paragraphs of plain text in
+`<div class="ss-translation-text" lang="TARGET">`, and a button
+`data-ss-action="show-original"` labelled "Show original", which removes the
+translation again; while it is shown the action is hidden and the item has
+`data-ss-translated`. Once the translated text is there, the elements showing
+the content are `hidden` (and carry `data-ss-translation-hidden`), so that the
+translation takes their place; while it is being made, and when it failed, the
+content stays visible. "Show original" shows them again. Translations are cached
+per text, source and target. The library's strings are English; a site
+translates them with its own script.
+
+The translator is the first of these that takes the pair of languages:
+
+1. A translator the page registered with
+   `setTranslator({ available, translate })` (exported by the library). If one
+   is registered, the others are not used.
+2. The browser's built-in Translator API (`Translator.availability()` and
+   `Translator.create()`, on the device), for a known source language. A pair
+   that is `downloadable` is offered; the model is downloaded when the viewer
+   activates the action.
+3. A translation endpoint with a LibreTranslate-compatible API:
+   `POST /translate` with
+   `{ "q", "source": "<code>" | "auto", "target", "format": "text" }`, answering
+   `{ "translatedText" }`. It is the element's `translate-url` attribute (a URL;
+   `/translate` is appended unless the path ends in it), else the content of
+   `<meta name="ss-translate">`, else the node's `POST /api/translate` when
+   `GET /api/status` has `translate: true` ([2.15](#215-api)).
+
+Without any of them no item has the action.
+
 Top-level comments are ordered by `order`; replies follow their parent, oldest
 first. In the default markup an item carries `data-ss-source` and
 `data-ss-depth`; with a template, every top-level element of the clone gets
@@ -1105,6 +1155,7 @@ admits it ([2.11](#211-admission-and-removal)).
 | `reply-to`    | A `note1…` or `nevent1…`: the event is a reply to it              |
 | `relays`      | Home relays ([2.12](#212-relays-of-a-discussion-element))         |
 | `placeholder` | Placeholder of the text part                                      |
+| `lang`        | Language of the comments written here; overrides the page's       |
 
 Without `root` the element publishes a kind 1 note (a NIP-10 reply with
 `reply-to`). With `root` it publishes a comment; an `ss-reply` event for a
@@ -1114,6 +1165,21 @@ and cleared by the part `cancel`.
 Parts: `text` (a `<textarea>`), `submit`, `status` (receives a message),
 `sign-in` (shown instead of the form without a viewer), `replying-to`, `cancel`,
 `retry`.
+
+**Language.** A comment carries the language it was written in as NIP-32 labels:
+
+```json
+["L", "ISO-639-1"],
+["l", "de", "ISO-639-1"]
+```
+
+The language is the element's `lang` attribute, else that of the nearest
+ancestor with one, else `<html lang>`, reduced to its primary subtag in lower
+case (`de-CH` becomes `de`). Only a two-letter ISO 639-1 code counts: with none
+(no `lang`, an empty one, or a code such as `gsw`) the labels are left out. The
+language of the page is the language people write in: a forum shown on a German
+and a French page gets both, and each post says which it is
+([2.13](#213-reading-a-discussion)).
 
 **Targets.** The event is signed once. The targets are the home relays, unless
 the viewer has set `home` to false, and the viewer write relays. Without a
@@ -1195,6 +1261,7 @@ requests with a body the `payload` tag is REQUIRED, and the node MUST verify it.
 | `POST /api/community/requests`            | caller    | Body `{ "message": string, "profile"?: NostrEvent }`, message at most 500 characters                   |
 | `GET /api/community/requests`             | moderator | `{ "requests": [{ pubkey, message, receivedAt, profile? }] }`                                          |
 | `DELETE /api/community/requests/<pubkey>` | moderator | `204`; rejects a join request                                                                          |
+| `POST /api/translate`                     | none      | Body `{ q, source, target, format? }`; `{ translatedText }`, `404` without `TRANSLATE_URL`             |
 
 ```ts
 interface Community {
@@ -1236,6 +1303,31 @@ the graph like any event (an older one than the graph has changes nothing),
 checking its signature again, before it erases the request. If the profile
 cannot be written, the request is kept (and no longer listed) and writing it is
 tried again at the next pruning. A rejected request takes its profile with it.
+
+**Translation.** `POST /api/translate` forwards a request in the API of
+LibreTranslate to the service named by `TRANSLATE_URL` (its `/translate`, with
+`TRANSLATE_API_KEY` as `api_key` if set), so that a page translates without
+naming a third-party origin and a `connect-src 'self'` policy is enough. The
+body is `{ "q", "source", "target", "format" }`: `q` a non-empty string of at
+most 16 KiB of UTF-8 (the size of a comment held for moderation), `source` a
+language code or `auto`, `target` a language code (a code is two or three
+lower-case letters, optionally followed by a hyphen and a subtag of 2 to 8
+letters or digits, such as `pt-BR`), `format` `text` (default) or `html`. The
+answer is `{ "translatedText" }`, with `detectedLanguage` when the service
+reports one. Answers:
+
+| Status | When                                                                                       |
+| ------ | ------------------------------------------------------------------------------------------ |
+| `200`  | Translated                                                                                 |
+| `400`  | The body is not as above, or the service refused the request (an unsupported language)     |
+| `404`  | `TRANSLATE_URL` is not set                                                                 |
+| `413`  | `q` is larger than 16 KiB                                                                  |
+| `429`  | More than 20 requests from this client address in the last minute, or 200 in the last hour |
+| `502`  | The service did not answer within 30 seconds, or failed                                    |
+| `503`  | Four translations are under way already, for all clients                                   |
+
+`GET /api/status` has `translate: true` when `TRANSLATE_URL` is set. The node
+forwards neither the client's address nor its headers.
 
 A join request is not a Nostr event. NIP-43 defines one, but its events carry
 the protected tag of NIP-70, which a relay may accept only after authenticating
@@ -1386,6 +1478,17 @@ with their content where marked.
 - In items with `source` = `external`, `img`, `video`, `audio` and `source` are
   replaced by a link to their URL, so that content no home relay accepted is not
   loaded without an action of the viewer.
+
+**Translation.** Activating "Translate" on a comment sends the text of that
+comment, its language and the target language to the translator: with the
+browser's Translator API nothing leaves the device; with an endpoint named by
+`translate-url` or `<meta name="ss-translate">` the text goes to that service,
+and the request shows it the viewer's address; with the node's `/api/translate`
+it goes to the node, which forwards it to its upstream (`TRANSLATE_URL`,
+[2.15](#215-api)) without the viewer's address. Nothing is sent before the
+viewer activates the action. A site that names a third-party endpoint SHOULD say
+so in its privacy notice, and its `connect-src`, if it sets one, must allow that
+origin; the node's endpoint needs only `'self'`.
 
 **Relays.** Events from every relay are verified before use
 ([2.13](#213-reading-a-discussion)). Connecting to a relay shows it the viewer's

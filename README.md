@@ -162,6 +162,7 @@ is locked in the settings page. These are the settings most people change:
 | `DATA_DIR`              | `./data`              | Where the graph, blobs and configuration are kept.                          |
 | `SPARQL_ENDPOINT_QUERY` | none (embedded store) | The URL of an external SPARQL 1.1 endpoint, which then holds the graph.     |
 | `SITE_DIR`              | none                  | A folder of your own files, served at `/`; the web client moves to `/app/`. |
+| `TRANSLATE_URL`         | none                  | A LibreTranslate server; posts in discussions get a Translate button.       |
 
 The full table, with every variable, is in
 [ARCHITECTURE.md](docs/ARCHITECTURE.md#configuration-srcconfigts). To keep the
@@ -171,7 +172,11 @@ QLever server next to the node, see
 [INSTALL.md](docs/INSTALL.md#use-a-plain-qlever-server). To serve a website of
 your own, set `SITE_DIR`; see [INSTALL.md](docs/INSTALL.md#serve-a-website). The
 settings of discussions and the community are in
-[SITES.md](docs/SITES.md#22-configuration).
+[SITES.md](docs/SITES.md#22-configuration). To let visitors translate posts in
+discussions, run a LibreTranslate server next to the node and set
+`TRANSLATE_URL` (and `TRANSLATE_API_KEY` if it asks for one); see
+[SITES.md](docs/SITES.md#215-api) and the commented service in
+`docker-compose.yml`.
 
 ## Documentation
 

@@ -198,6 +198,8 @@ const ENV_SETTINGS: readonly EnvSetting[] = [
   { variable: "MAX_LIMIT", key: "maxLimit", parse: parseInteger },
   { variable: "SITE_DIR", key: "site.dir", parse: parseText },
   { variable: "SITE_CSP", key: "site.csp", parse: parseCsp },
+  { variable: "TRANSLATE_URL", key: "translate.url", parse: parseText },
+  { variable: "TRANSLATE_API_KEY", key: "translate.apiKey", parse: parseText },
   {
     variable: "DISCUSSION_ORIGINS",
     key: "discussions.origins",
@@ -274,6 +276,8 @@ const CHECKS: Record<string, Check> = {
   maxLimit: checkRange(1, Number.MAX_SAFE_INTEGER),
   "site.dir": checkNonEmptyText,
   "site.csp": checkCsp,
+  "translate.url": checkHttpUrl,
+  "translate.apiKey": checkNonEmptyText,
   "discussions.origins": checkOrigins,
   "discussions.visitors": checkOneOf(["off", "moderated"]),
   "discussions.powBits": checkRange(0, 32),
@@ -468,6 +472,11 @@ function readEnvironment(
       }
     }
   }
+  if (
+    env.TRANSLATE_API_KEY?.trim() && getIn(layer, "translate.url") === undefined
+  ) {
+    throw new Error("TRANSLATE_API_KEY is set without TRANSLATE_URL");
+  }
   return { layer, lockedBy };
 }
 
@@ -541,6 +550,10 @@ function assemble(dataDir: string, file: Raw, env: Raw): Config {
     site: {
       dir: at<string | undefined>("site.dir"),
       csp: at<string | null>("site.csp"),
+    },
+    translate: {
+      url: at<string | undefined>("translate.url"),
+      apiKey: at<string | undefined>("translate.apiKey"),
     },
     discussions: {
       origins: at("discussions.origins"),

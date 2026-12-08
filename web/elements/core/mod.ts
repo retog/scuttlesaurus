@@ -71,6 +71,10 @@
  * - **Viewer profile** (2.8): {@link setProfileReader} installs how the
  *   viewer's profile is read; the discussion workstream installs a reader of
  *   the relays of 2.12. Without one, on-site, the node's relay is read.
+ * - **Languages and translation** (2.13, 2.14): `core/language.ts` resolves
+ *   the language of an element and reads NIP-32 labels; `core/translate.ts`
+ *   holds the translators. {@link setTranslator} registers a page's own,
+ *   used instead of the browser's Translator API and the endpoint.
  * - **Relays**: {@link RelaySocket} / {@link relaySocket} is a small NIP-01
  *   connection (subscribe, fetch until EOSE). It does not verify events.
  *   {@link metaRelays} reads `<meta name="ss-relays">`.
@@ -157,6 +161,13 @@ export {
   nodeRequest,
 } from "./nip98.ts";
 export { RelaySocket, relaySocket } from "./socket.ts";
+export {
+  elementLanguage,
+  labeledLanguage,
+  languageTags,
+  primaryLanguage,
+} from "./language.ts";
+export { setTranslator, type Translator } from "./translate.ts";
 export { SparqlClient, SparqlError, sparqlFor } from "./sparql.ts";
 export {
   getViewer,

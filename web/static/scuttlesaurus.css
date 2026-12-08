@@ -8,7 +8,8 @@
 
 [data-ss-part][hidden],
 .ss-field[hidden],
-.ss-dialog [hidden] {
+.ss-dialog [hidden],
+[data-ss-translation-hidden][hidden] {
   display: none !important;
 }
 
@@ -70,6 +71,17 @@
 }
 .ss-content pre {
   overflow-x: auto;
+}
+.ss-translation {
+  margin-top: 0.4rem;
+  padding-left: 0.75rem;
+  border-left: 3px solid color-mix(in srgb, currentColor 25%, transparent);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.ss-translation-note {
+  margin: 0;
+  font-size: 0.85em;
 }
 [data-ss-depth="1"] {
   margin-left: 1.25rem;

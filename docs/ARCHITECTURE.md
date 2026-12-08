@@ -489,13 +489,13 @@ answered for CORS preflight.
 
 ### Node API
 
-| Endpoint          | Auth          | Purpose                                                                                                                                                                               |
-| ----------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/status` | none          | `{ name, description, version, owner, setupRequired, relayUrl, publicUrl, hops, publicSparql, blossom, stats, authorsByHop, replication, connections, site, community, discussions }` |
-| `GET /api/graph`  | none          | `{ owner, hops, distances: { <pubkey>: <hops> } }`                                                                                                                                    |
-| `POST /api/setup` | none, once    | `{ owner: <npub or hex> }`; only while the node has no owner                                                                                                                          |
-| `GET /api/config` | owner, NIP-98 | The changeable settings and which are locked by environment variables                                                                                                                 |
-| `PUT /api/config` | owner, NIP-98 | A `ConfigPatch`                                                                                                                                                                       |
+| Endpoint          | Auth          | Purpose                                                                                                                                                                                                    |
+| ----------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/status` | none          | `{ name, description, version, owner, setupRequired, relayUrl, publicUrl, hops, publicSparql, blossom, stats, authorsByHop, replication, connections, site, community, discussions, messages, translate }` |
+| `GET /api/graph`  | none          | `{ owner, hops, distances: { <pubkey>: <hops> } }`                                                                                                                                                         |
+| `POST /api/setup` | none, once    | `{ owner: <npub or hex> }`; only while the node has no owner                                                                                                                                               |
+| `GET /api/config` | owner, NIP-98 | The changeable settings and which are locked by environment variables                                                                                                                                      |
+| `PUT /api/config` | owner, NIP-98 | A `ConfigPatch`                                                                                                                                                                                            |
 
 `owner` is the hex public key, or `null`. NIP-98 authorization is a kind 27235
 event in the `Authorization: Nostr <base64>` header, signed by the owner.
@@ -518,12 +518,13 @@ signed by a moderator; requests with a body need the `payload` tag.
 | `DELETE /api/discussions/log`                                                | owner           |
 | `GET /api/community`, `GET /api/community/role/<pubkey hex>`                 | none            |
 | `POST /api/community/requests`                                               | anybody, NIP-98 |
+| `POST /api/translate`                                                        | none            |
 | `GET /api/community/requests`, `DELETE /api/community/requests/<pubkey hex>` | moderator       |
 
 ### Client addresses
 
 The per-client limits (SPARQL budget, relay connections, Nostr Connect, held
-comments and join requests) need to know who a request comes from
+comments, join requests and translations) need to know who a request comes from
 (`src/client_address.ts`). The client is the TCP peer, unless the peer is on
 this machine or a private network and `TRUSTED_PROXIES` says that proxies sit in
 front of the node: with `n` hops (`auto` means 1) the client is the `n`-th
@@ -563,53 +564,55 @@ Defaults, overlaid by `<dataDir>/config.json` (written by the setup screen and
 the settings page), overlaid by environment variables. A setting given through
 the environment is locked: the settings page shows it but cannot change it.
 
-| Environment variable          | Setting                                         | Default                                                                                     |
-| ----------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `OWNER`                       | `owner` (npub or hex)                           | none: the web client asks on first run                                                      |
-| `PORT`                        | `port`                                          | `7777`                                                                                      |
-| `HOSTNAME`                    | `hostname`                                      | `127.0.0.1`                                                                                 |
-| `DATA_DIR`                    | `dataDir`                                       | `./data`                                                                                    |
-| `PUBLIC_URL`                  | `publicUrl`                                     | derived from each request                                                                   |
-| `RELAY_NAME`                  | `name`                                          | `Scuttlesaurus`                                                                             |
-| `RELAY_DESCRIPTION`           | `description`                                   | a short default                                                                             |
-| `HOPS`                        | `replication.hops`                              | `2`                                                                                         |
-| `MAX_AUTHORS`                 | `replication.maxAuthors`                        | `1500`                                                                                      |
-| `HORIZON_DAYS`                | `replication.horizonDays`                       | `0,90,14`                                                                                   |
-| `BOOTSTRAP_RELAYS`            | `replication.bootstrapRelays` (comma separated) | `wss://relay.damus.io/`, `wss://nos.lol/`, `wss://relay.primal.net/`, `wss://purplepag.es/` |
-| `MAX_RELAYS`                  | `replication.maxRelays`                         | `12`                                                                                        |
-| `FORWARD`                     | `replication.forward`                           | `all`                                                                                       |
-| `REPLICATION`                 | `replication.enabled` (`off` disables)          | on                                                                                          |
-| `ALLOW_PRIVATE_RELAYS`        | `replication.allowPrivateRelays`                | off                                                                                         |
-| `SPARQL_ENDPOINT_QUERY`       | `store.queryUrl`; selects the endpoint store    | embedded store                                                                              |
-| `SPARQL_ENDPOINT_UPDATE`      | `store.updateUrl`                               | the query URL                                                                               |
-| `SPARQL_ENDPOINT_CREDENTIALS` | `store.credentials`                             | none                                                                                        |
-| `QLEVER_DIR_URL`              | `store.qleverUrl`; selects the QLever store     | embedded store                                                                              |
-| `QLEVER_DIR_GRAPH_DIR`        | `store.qleverGraphDir`                          | `<DATA_DIR>/graph`                                                                          |
-| `QLEVER_DIR_BASE_URI`         | `store.qleverBaseUri`                           | `https://example.org/data/`                                                                 |
-| `SPARQL_PUBLIC`               | `publicSparql`                                  | `true`                                                                                      |
-| `SPARQL_TIMEOUT_SECONDS`      | `sparqlTimeoutMs` (given in seconds)            | `10`                                                                                        |
-| `SPARQL_WORKERS`              | `sparqlWorkers` (1 to 4)                        | `1`                                                                                         |
-| `TRUSTED_PROXIES`             | `trustedProxies` (`auto`, or 0 to 5 proxy hops) | `auto`                                                                                      |
-| `NOSTR_CONNECT`               | `nostrConnect` (`off` disables)                 | on                                                                                          |
-| `BLOSSOM`                     | `blossom.enabled` (`off` disables)              | on                                                                                          |
-| `BLOSSOM_MAX_SIZE_MB`         | `blossom.maxBlobSize`                           | `50`                                                                                        |
-| `MAX_LIMIT`                   | `maxLimit`                                      | `500`                                                                                       |
-| `SITE_DIR`                    | `site.dir`                                      | none: no site, the web client at `/`                                                        |
-| `SITE_CSP`                    | `site.csp` (`off` sends none)                   | `script-src 'self'; object-src 'none'; base-uri 'self'`                                     |
-| `DISCUSSION_ORIGINS`          | `discussions.origins` (comma separated)         | none besides the own origin                                                                 |
-| `DISCUSSION_VISITORS`         | `discussions.visitors` (`off`, `moderated`)     | `off`                                                                                       |
-| `DISCUSSION_POW_BITS`         | `discussions.powBits` (0 to 32)                 | `0`                                                                                         |
-| `DISCUSSION_PENDING_DAYS`     | `discussions.pendingDays` (1 to 90)             | `14`                                                                                        |
-| `DISCUSSION_LOG_DAYS`         | `discussions.logDays` (0 to 3650; 0 keeps none) | `365`                                                                                       |
-| `MESSAGES`                    | `messages.enabled` (`off` disables)             | on                                                                                          |
-| `MESSAGE_POW_BITS`            | `messages.powBits` (0 to 32; strangers only)    | `16`                                                                                        |
-| `COMMUNITY`                   | `community.id`                                  | none: no community                                                                          |
-| `COMMUNITY_JOIN_REQUESTS`     | `community.joinRequests` (`off`, `moderated`)   | `off`                                                                                       |
-| `COMMUNITY_VISITOR_POSTS`     | `community.visitorPosts` (`off`, `moderated`)   | `off`                                                                                       |
+| Environment variable          | Setting                                                                        | Default                                                                                     |
+| ----------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `OWNER`                       | `owner` (npub or hex)                                                          | none: the web client asks on first run                                                      |
+| `PORT`                        | `port`                                                                         | `7777`                                                                                      |
+| `HOSTNAME`                    | `hostname`                                                                     | `127.0.0.1`                                                                                 |
+| `DATA_DIR`                    | `dataDir`                                                                      | `./data`                                                                                    |
+| `PUBLIC_URL`                  | `publicUrl`                                                                    | derived from each request                                                                   |
+| `RELAY_NAME`                  | `name`                                                                         | `Scuttlesaurus`                                                                             |
+| `RELAY_DESCRIPTION`           | `description`                                                                  | a short default                                                                             |
+| `HOPS`                        | `replication.hops`                                                             | `2`                                                                                         |
+| `MAX_AUTHORS`                 | `replication.maxAuthors`                                                       | `1500`                                                                                      |
+| `HORIZON_DAYS`                | `replication.horizonDays`                                                      | `0,90,14`                                                                                   |
+| `BOOTSTRAP_RELAYS`            | `replication.bootstrapRelays` (comma separated)                                | `wss://relay.damus.io/`, `wss://nos.lol/`, `wss://relay.primal.net/`, `wss://purplepag.es/` |
+| `MAX_RELAYS`                  | `replication.maxRelays`                                                        | `12`                                                                                        |
+| `FORWARD`                     | `replication.forward`                                                          | `all`                                                                                       |
+| `REPLICATION`                 | `replication.enabled` (`off` disables)                                         | on                                                                                          |
+| `ALLOW_PRIVATE_RELAYS`        | `replication.allowPrivateRelays`                                               | off                                                                                         |
+| `SPARQL_ENDPOINT_QUERY`       | `store.queryUrl`; selects the endpoint store                                   | embedded store                                                                              |
+| `SPARQL_ENDPOINT_UPDATE`      | `store.updateUrl`                                                              | the query URL                                                                               |
+| `SPARQL_ENDPOINT_CREDENTIALS` | `store.credentials`                                                            | none                                                                                        |
+| `QLEVER_DIR_URL`              | `store.qleverUrl`; selects the QLever store                                    | embedded store                                                                              |
+| `QLEVER_DIR_GRAPH_DIR`        | `store.qleverGraphDir`                                                         | `<DATA_DIR>/graph`                                                                          |
+| `QLEVER_DIR_BASE_URI`         | `store.qleverBaseUri`                                                          | `https://example.org/data/`                                                                 |
+| `SPARQL_PUBLIC`               | `publicSparql`                                                                 | `true`                                                                                      |
+| `SPARQL_TIMEOUT_SECONDS`      | `sparqlTimeoutMs` (given in seconds)                                           | `10`                                                                                        |
+| `SPARQL_WORKERS`              | `sparqlWorkers` (1 to 4)                                                       | `1`                                                                                         |
+| `TRUSTED_PROXIES`             | `trustedProxies` (`auto`, or 0 to 5 proxy hops)                                | `auto`                                                                                      |
+| `NOSTR_CONNECT`               | `nostrConnect` (`off` disables)                                                | on                                                                                          |
+| `BLOSSOM`                     | `blossom.enabled` (`off` disables)                                             | on                                                                                          |
+| `BLOSSOM_MAX_SIZE_MB`         | `blossom.maxBlobSize`                                                          | `50`                                                                                        |
+| `MAX_LIMIT`                   | `maxLimit`                                                                     | `500`                                                                                       |
+| `SITE_DIR`                    | `site.dir`                                                                     | none: no site, the web client at `/`                                                        |
+| `SITE_CSP`                    | `site.csp` (`off` sends none)                                                  | `script-src 'self'; object-src 'none'; base-uri 'self'`                                     |
+| `TRANSLATE_URL`               | `translate.url`: a LibreTranslate-compatible service for `POST /api/translate` | none: no translation                                                                        |
+| `TRANSLATE_API_KEY`           | `translate.apiKey`: its `api_key`, if it asks for one                          | none                                                                                        |
+| `DISCUSSION_ORIGINS`          | `discussions.origins` (comma separated)                                        | none besides the own origin                                                                 |
+| `DISCUSSION_VISITORS`         | `discussions.visitors` (`off`, `moderated`)                                    | `off`                                                                                       |
+| `DISCUSSION_POW_BITS`         | `discussions.powBits` (0 to 32)                                                | `0`                                                                                         |
+| `DISCUSSION_PENDING_DAYS`     | `discussions.pendingDays` (1 to 90)                                            | `14`                                                                                        |
+| `DISCUSSION_LOG_DAYS`         | `discussions.logDays` (0 to 3650; 0 keeps none)                                | `365`                                                                                       |
+| `MESSAGES`                    | `messages.enabled` (`off` disables)                                            | on                                                                                          |
+| `MESSAGE_POW_BITS`            | `messages.powBits` (0 to 32; strangers only)                                   | `16`                                                                                        |
+| `COMMUNITY`                   | `community.id`                                                                 | none: no community                                                                          |
+| `COMMUNITY_JOIN_REQUESTS`     | `community.joinRequests` (`off`, `moderated`)                                  | `off`                                                                                       |
+| `COMMUNITY_VISITOR_POSTS`     | `community.visitorPosts` (`off`, `moderated`)                                  | `off`                                                                                       |
 
-The `site.*` settings come from the environment only. The `discussions.*`,
-`community.*` and `messages.*` settings can also be changed through
-`PUT /api/config` and the settings page. A community identifier matches
+The `site.*` and `translate.*` settings come from the environment only. The
+`discussions.*`, `community.*` and `messages.*` settings can also be changed
+through `PUT /api/config` and the settings page. A community identifier matches
 `^[a-z0-9-]{1,32}$` and does not end in `-moderators`.
 
 Files in `dataDir`: `graph.nt` (the graph of the embedded store), `blobs/`,

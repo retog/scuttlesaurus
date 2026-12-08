@@ -31,6 +31,10 @@ services:
     #   SPARQL_ENDPOINT_QUERY: http://oxigraph:7878/query
     #   SPARQL_ENDPOINT_UPDATE: http://oxigraph:7878/update
     #   SPARQL_ENDPOINT_CREDENTIALS: user:password  # only if the endpoint needs it
+    #
+    # With the translate profile below, let visitors translate posts in
+    # discussions (docs/SITES.md, 2.15):
+    #   TRANSLATE_URL: http://libretranslate:5000
     restart: unless-stopped
 
   # Optional: `docker compose --profile oxigraph up -d` also starts an Oxigraph
@@ -44,6 +48,24 @@ services:
       - oxigraph-data:/data
     restart: unless-stopped
 
+  # Optional: `docker compose --profile translate up -d` also starts a
+  # LibreTranslate server with the languages listed in LT_LOAD_ONLY, for
+  # TRANSLATE_URL above. Its port is not published to the host. The models are
+  # downloaded at the first start into the volume (about 1 GB for de, fr, en
+  # and it); it needs about 2 GB of memory with them loaded.
+  libretranslate:
+    profiles: ["translate"]
+    image: libretranslate/libretranslate:latest
+    environment:
+      LT_LOAD_ONLY: en,de,fr,it
+      LT_UPDATE_MODELS: "true"
+      LT_DISABLE_WEB_UI: "true"
+      LT_THREADS: "2"
+    volumes:
+      - libretranslate-models:/home/libretranslate/.local
+    restart: unless-stopped
+
 volumes:
   scuttlesaurus-data:
   oxigraph-data:
+  libretranslate-models:
