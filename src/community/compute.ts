@@ -1,27 +1,36 @@
 /**
  * Computing the roles of a node from the store: the moderators from the
- * owner's moderator set, the members from the member sets of the moderators,
- * minus the owner's mute list. A pure read of the store; the object that keeps
- * the result is in `roles.ts`. Contract: `docs/SITES.md`, 2.9 and 2.10.
+ * owner's community definition (kind 34550), the members from the member
+ * sets of the moderators, minus the owner's mute list. A pure read of the
+ * store; the object that keeps the result is in `roles.ts`. Contract:
+ * `docs/SITES.md`, 2.9 and 2.10.
  * @module
  */
 import type { EventStore, NostrEvent } from "../types.ts";
 
-/** NIP-51 follow set: the kind of member sets and of the moderator set. */
+/** NIP-51 follow set: the kind of member sets. */
 export const FOLLOW_SET = 30000;
 /** NIP-51 public mute list. */
 export const MUTE_LIST = 10000;
+/**
+ * The kind of the community definition, as NIP-72 defines it; NIP-72's
+ * approvals are not used (`docs/SITES.md`, 2.9).
+ */
+export const COMMUNITY_DEFINITION = 34550;
 
 const HEX_PUBKEY = /^[0-9a-f]{64}$/;
 
-/** The `d` of the owner's moderator set for a community identifier. */
-export function moderatorSetId(communityId: string): string {
+/**
+ * The `d` of the owner's moderator set of earlier versions (kind 30000). Read
+ * only while the owner has no community definition (`docs/SITES.md`, 2.9).
+ */
+export function legacyModeratorSetId(communityId: string): string {
   return `${communityId}-moderators`;
 }
 
-/** The community address (`docs/SITES.md`, 2.1). */
+/** The community address (`docs/SITES.md`, 2.1): that of the definition. */
 export function communityAddress(owner: string, communityId: string): string {
-  return `${FOLLOW_SET}:${owner}:${communityId}`;
+  return `${COMMUNITY_DEFINITION}:${owner}:${communityId}`;
 }
 
 /** Everything the roles are read from at one moment. */
@@ -30,13 +39,16 @@ export interface RoleSnapshot {
   owner?: string;
   /** The community identifier the snapshot was computed for. */
   communityId?: string;
-  /** Owner first, then the moderators of the moderator set in tag order. */
+  /**
+   * Owner first, then the moderators of the definition in tag order (of the
+   * owner's old moderator set while there is no definition).
+   */
   moderators: readonly string[];
   /** Moderators and the listed, unmuted members. */
   members: ReadonlySet<string>;
   /** The owner's public mute list. */
   muted: ReadonlySet<string>;
-  /** `title`, `description` and `image` of the owner's member set. */
+  /** `name`, `description` and `image` of the community definition. */
   name?: string;
   description?: string;
   image?: string;
@@ -52,12 +64,17 @@ export function ownerOnlySnapshot(owner: string | undefined): RoleSnapshot {
   };
 }
 
-/** The valid pubkeys of the `p` tags of a set, in order, without repeats. */
-function listed(set: NostrEvent | undefined): string[] {
-  if (!set) return [];
+/**
+ * The valid pubkeys of the `p` tags of an event, in order, without repeats;
+ * with `marker`, only the tags whose fourth element is that marker (NIP-72:
+ * `["p", <pubkey>, <relay>, "moderator"]`).
+ */
+function listed(event: NostrEvent | undefined, marker?: string): string[] {
+  if (!event) return [];
   const pubkeys = new Set<string>();
-  for (const tag of set.tags) {
-    if (tag[0] === "p" && HEX_PUBKEY.test(tag[1] ?? "")) pubkeys.add(tag[1]);
+  for (const tag of event.tags) {
+    if (tag[0] !== "p" || !HEX_PUBKEY.test(tag[1] ?? "")) continue;
+    if (marker === undefined || tag[3] === marker) pubkeys.add(tag[1]);
   }
   return [...pubkeys];
 }
@@ -73,10 +90,10 @@ function tagValue(event: NostrEvent | undefined, name: string) {
  * store returns current events only and newest first; should two versions of
  * one set count as current (an unrepaired insert), the newest wins.
  */
-function newestByAuthor(events: NostrEvent[], d: string) {
+function newestByAuthor(events: NostrEvent[], kind: number, d: string) {
   const sets = new Map<string, NostrEvent>();
   for (const event of events) {
-    if (event.kind !== FOLLOW_SET || tagValue(event, "d") !== d) continue;
+    if (event.kind !== kind || tagValue(event, "d") !== d) continue;
     const known = sets.get(event.pubkey);
     if (!known || event.created_at > known.created_at) {
       sets.set(event.pubkey, event);
@@ -89,7 +106,7 @@ function newestByAuthor(events: NostrEvent[], d: string) {
  * Read the roles from the store (`docs/SITES.md`, 2.10). Without an owner
  * nobody has a role; without a community the owner is the only moderator and
  * member. Moderators are members even when the owner has muted them: the
- * owner listed them by name, and the mute list still refuses their comments
+ * owner named them in the definition, and the mute list still refuses their comments
  * (`docs/SITES.md`, 2.11).
  */
 export async function computeRoles(
@@ -103,16 +120,34 @@ export async function computeRoles(
     return { ...ownerOnlySnapshot(owner), muted };
   }
 
-  const moderatorsId = moderatorSetId(communityId);
-  const ownerSets = await events.query([{
-    kinds: [FOLLOW_SET],
-    authors: [owner],
-    "#d": [communityId, moderatorsId],
-  }]);
-  const moderatorSet = newestByAuthor(ownerSets, moderatorsId).get(owner);
+  const legacyId = legacyModeratorSetId(communityId);
+  const ownerEvents = await events.query([
+    { kinds: [COMMUNITY_DEFINITION], authors: [owner], "#d": [communityId] },
+    { kinds: [FOLLOW_SET], authors: [owner], "#d": [communityId, legacyId] },
+  ]);
+  const definition = newestByAuthor(
+    ownerEvents,
+    COMMUNITY_DEFINITION,
+    communityId,
+  ).get(owner);
+  // Until the owner publishes a definition, a community of an earlier
+  // version keeps its moderators and name from the owner's old sets, so that
+  // an upgrade does not leave it with the owner alone. Once a definition
+  // exists, the old sets are not read.
+  const legacyModerators = definition
+    ? undefined
+    : newestByAuthor(ownerEvents, FOLLOW_SET, legacyId).get(owner);
+  const legacyMembers = definition
+    ? undefined
+    : newestByAuthor(ownerEvents, FOLLOW_SET, communityId).get(owner);
   const moderators = [owner];
-  for (const pubkey of listed(moderatorSet)) {
-    if (pubkey !== owner) moderators.push(pubkey);
+  const named = definition
+    ? listed(definition, "moderator")
+    : listed(legacyModerators);
+  for (const pubkey of named) {
+    if (pubkey !== owner && !moderators.includes(pubkey)) {
+      moderators.push(pubkey);
+    }
   }
 
   const memberSets = newestByAuthor(
@@ -121,6 +156,7 @@ export async function computeRoles(
       authors: moderators,
       "#d": [communityId],
     }]),
+    FOLLOW_SET,
     communityId,
   );
   const members = new Set(moderators);
@@ -130,16 +166,17 @@ export async function computeRoles(
     }
   }
 
-  const ownerSet = memberSets.get(owner);
   return {
     owner,
     communityId,
     moderators,
     members,
     muted,
-    name: tagValue(ownerSet, "title"),
-    description: tagValue(ownerSet, "description"),
-    image: tagValue(ownerSet, "image"),
+    name: definition
+      ? tagValue(definition, "name")
+      : tagValue(legacyMembers, "title"),
+    description: tagValue(definition ?? legacyMembers, "description"),
+    image: tagValue(definition ?? legacyMembers, "image"),
   };
 }
 

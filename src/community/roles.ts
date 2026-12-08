@@ -14,10 +14,11 @@ import type {
   Role,
 } from "../types.ts";
 import {
+  COMMUNITY_DEFINITION,
   communityAddress,
   computeRoles,
   FOLLOW_SET,
-  moderatorSetId,
+  legacyModeratorSetId,
   MUTE_LIST,
   ownerOnlySnapshot,
   type RoleSnapshot,
@@ -161,9 +162,11 @@ export class StoreCommunityRoles implements CommunityRoles {
   }
 
   /**
-   * Whether a stored event can change a role: the owner's moderator set or
-   * member set, a moderator's member set, the owner's mute list, or a deletion
-   * by the owner or a moderator that may retract one of them.
+   * Whether a stored event can change a role: the owner's community
+   * definition, the owner's old moderator set (read while there is no
+   * definition), a moderator's member set (the owner's included), the owner's
+   * mute list, or a deletion by the owner or a moderator that may retract one
+   * of them.
    *
    * While a recomputation is running or due, the moderators are not known
    * yet: a member set or deletion stored then by an author who is about to
@@ -183,11 +186,17 @@ export class StoreCommunityRoles implements CommunityRoles {
     switch (event.kind) {
       case MUTE_LIST:
         return byOwner;
+      case COMMUNITY_DEFINITION:
       case FOLLOW_SET: {
         if (id === undefined) return false;
         const d = event.tags.find((tag) => tag[0] === "d")?.[1];
-        if (d === id) return mayBeModerator;
-        return byOwner && d === moderatorSetId(id);
+        // The owner's old moderator set is read while there is no
+        // definition (`compute.ts`); a recomputation without one is cheap.
+        if (event.kind === FOLLOW_SET && d === legacyModeratorSetId(id)) {
+          return byOwner;
+        }
+        if (d !== id) return false;
+        return event.kind === COMMUNITY_DEFINITION ? byOwner : mayBeModerator;
       }
       case DELETION:
         // NIP-09: an `e` tag does not say what it points at, so any deletion
@@ -197,7 +206,7 @@ export class StoreCommunityRoles implements CommunityRoles {
         return event.tags.some((tag) =>
           tag[0] === "e" ||
           (tag[0] === "a" && typeof tag[1] === "string" &&
-            /^(30000|10000):/.test(tag[1]))
+            /^(30000|10000|34550):/.test(tag[1]))
         );
       default:
         return false;

@@ -49,7 +49,7 @@ async function publish(
 }
 
 const page = (harness: RelayHarness) => `${harness.origin}/beans/`;
-const community = (owner: TestKey) => `30000:${owner.pubkey}:garden`;
+const community = (owner: TestKey) => `34550:${owner.pubkey}:garden`;
 
 Deno.test("relay: a visitor's comment is refused while visitor comments are off", () =>
   withDiscussionRelay(async (harness) => {

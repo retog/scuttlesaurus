@@ -126,7 +126,10 @@ export interface DiscussionsConfig {
 
 /** The node's community (`docs/SITES.md`, 2.2 and 2.9). */
 export interface CommunityConfig {
-  /** The `d` of the owner's member set; undefined: no community. */
+  /**
+   * The `d` of the owner's community definition and of the member sets;
+   * undefined: no community.
+   */
   id?: string;
   joinRequests: Lane;
   visitorPosts: Lane;
@@ -478,14 +481,14 @@ export type Role = "owner" | "moderator" | "member" | "visitor";
 /** The community as `GET /api/community` describes it (`docs/SITES.md`, 2.15). */
 export interface CommunityInfo {
   id: string;
-  /** `30000:<owner hex>:<id>`. */
+  /** `34550:<owner hex>:<id>`, the address of the community definition. */
   address: string;
   owner: string;
   /** Hex, owner first. */
   moderators: string[];
   /** Number of members, moderators included. */
   members: number;
-  /** The `title` tag of the owner's member set, else the id. */
+  /** The `name` tag of the community definition, else the id. */
   name: string;
   description?: string;
   image?: string;
@@ -494,8 +497,9 @@ export interface CommunityInfo {
 }
 
 /**
- * Who is owner, moderator, member or visitor, computed from the owner's sets
- * (NIP-51 kind 30000) and mute list (`docs/SITES.md`, 2.10). Without a
+ * Who is owner, moderator, member or visitor, computed from the owner's
+ * community definition (kind 34550), the moderators' member sets (NIP-51 kind
+ * 30000) and the owner's mute list (`docs/SITES.md`, 2.10). Without a
  * community (or without an owner) the owner is the only moderator and member.
  */
 export interface CommunityRoles {
@@ -504,7 +508,7 @@ export interface CommunityRoles {
   role(pubkey: string): Role;
   /** Owner, moderators and listed members not muted by the owner. */
   isMember(pubkey: string): boolean;
-  /** The owner and the moderators of the owner's moderator set. */
+  /** The owner and the moderators named in the community definition. */
   isModerator(pubkey: string): boolean;
   /** Whether the pubkey is on the owner's public mute list (kind 10000). */
   isMuted(pubkey: string): boolean;

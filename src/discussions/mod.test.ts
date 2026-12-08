@@ -112,7 +112,7 @@ function callBy(key: TestKey, body: unknown = null): ModeratorCall {
 }
 
 const fromRelay = { origin: ORIGIN, client: "198.51.100.1" };
-const community = `30000:${owner.pubkey}:garden`;
+const community = `34550:${owner.pubkey}:garden`;
 
 Deno.test("submit: not a comment, or not hosted: the usual policy applies", () =>
   withDiscussions(async ({ discussions }) => {
@@ -461,7 +461,7 @@ Deno.test("remove: a malformed stored comment naming a hosted root is removable"
     // Stored before malformed comments were refused: a second root tag.
     const twoRoots = signedEvent(friend, {
       kind: 1111,
-      tags: [["I", "x"], ["A", community], ["K", "30000"]],
+      tags: [["I", "x"], ["A", community], ["K", "34550"]],
     });
     // No k tag, on the own page.
     const noK = signedEvent(friend, {
@@ -530,7 +530,7 @@ Deno.test("a malformed comment naming a hosted root is refused over the relay an
     // The hosted root in the second root tag, and no k tag.
     const second = signedEvent(friend, {
       kind: 1111,
-      tags: [["I", "x"], ["A", community], ["K", "30000"]],
+      tags: [["I", "x"], ["A", community], ["K", "34550"]],
     });
     assertEquals(await discussions.gate(second, relay), "drop");
     const noK = signedEvent(keyPair(), {

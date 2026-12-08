@@ -72,7 +72,7 @@ src/http/               routing, /sparql, /api, NIP-98, the web client, the libr
 web/src/                the web client (Preact)
 web/elements/           the element library, bundled to /scuttlesaurus.js
 web/static/             index.html, styles, icons, scuttlesaurus.css (copied to web/dist by the build)
-scripts/                build.ts, dev.ts, seed.ts
+scripts/                build.ts, dev.ts, seed.ts, publish-community.ts
 vocab/nostr.ttl         the vocabulary as RDF
 docs/                   this documentation
 ```
@@ -269,16 +269,22 @@ their follow lists do not extend it.
 
 `CommunityRoles` holds who is owner, moderator, member or visitor
 ([SITES.md](SITES.md#210-roles)). The moderators are the owner and the pubkeys
-of the owner's kind 30000 set with `d` = `<community.id>-moderators`. The
-members are the moderators and the pubkeys of every moderator's kind 30000 set
-with `d` = `community.id`, except those on the owner's mute list. A moderator
-the owner has muted stays a moderator and a member. Without a community, or
-without an owner, the owner is the only moderator and member.
+of the `p` tags with the marker `moderator` in the owner's community definition
+(kind 34550, `d` = `community.id`, the concept of NIP-72 without its approvals),
+which also names the community (`name`, `description`, `image`). The members are
+the moderators and the pubkeys of every moderator's kind 30000 set with `d` =
+`community.id`, except those on the owner's mute list. A moderator the owner has
+muted stays a moderator and a member. Without a community, or without an owner,
+the owner is the only moderator and member. While the owner has no definition (a
+community of an earlier version), the moderators come from the owner's old kind
+30000 set with `d` = `<community.id>-moderators`, and the name from the `title`
+of the owner's member set, until a definition is published.
 
-The roles are recomputed, debounced by two seconds, when one of these sets, the
-owner's mute list or a deletion request of a moderator is stored, and after a
-bookkeeping repair; and at once when the configuration changes. A change of
-roles changes nothing already stored.
+The roles are recomputed, debounced by two seconds, when the definition, one of
+these sets, the owner's old moderator set, the owner's mute list or a deletion
+request of a moderator is stored, and after a bookkeeping repair; and at once
+when the configuration changes. A change of roles changes nothing already
+stored.
 
 ## Discussions (`src/discussions/`)
 
@@ -350,7 +356,9 @@ relays they name must be public `wss://` hosts unless
 **Community.** Members of the community who are not in the graph are replicated
 as authors at distance 1: the kinds and horizon of that row, without a distance
 in the graph. For moderators the node also fetches kind 30000, the sets that
-hold the members.
+hold the members. The owner's community definition (kind 34550) comes with the
+owner's events, which include every kind, and with the owner's discovery from
+bootstrap relays.
 
 **Admission.** Every new event from a relay is verified and then offered to the
 admission gate of hosted discussions before it is stored. A comment the gate
@@ -501,9 +509,9 @@ answered for CORS preflight.
 event in the `Authorization: Nostr <base64>` header, signed by the owner.
 
 In the status, `site` says whether the node serves a site, `community` is the
-community address `30000:<owner hex>:<id>` or `null`, and `discussions` is
-`{ origins, visitors }`, where `origins` starts with the own origin (that of
-`publicUrl`, else of the request).
+community address `34550:<owner hex>:<id>` (the address of the owner's community
+definition) or `null`, and `discussions` is `{ origins, visitors }`, where
+`origins` starts with the own origin (that of `publicUrl`, else of the request).
 
 The endpoints of discussions and the community are specified in
 [SITES.md](SITES.md#215-api) (`src/http/discussions_api.ts`). Most need NIP-98
@@ -728,6 +736,12 @@ exchanges NIP-44-encrypted kind 24133 events with the signer over a relay.
   60 seconds (5 minutes after an `auth_url`, which is shown as a link) and the
   errors say whether the signer refused, did not answer, or the relay could not
   be reached.
+- `scripts/publish-community.ts` publishes the owner's community definition
+  (kind 34550) for a running node from its status and the owner's earlier sets:
+  `NSEC=nsec1… deno run -A scripts/publish-community.ts --url <node>`
+  (`--dry-run` only prints it). Nodes whose community was defined by the owner's
+  kind 30000 sets alone need it once, unless the owner saves the community
+  settings of the web client.
 - `scripts/fake_signer.ts` stands in for a signer app in development; see
   [DEVELOPMENT.md](DEVELOPMENT.md#testing-remote-signing).
 

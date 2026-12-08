@@ -359,13 +359,13 @@ Deno.test("NIP-98: the header and the request carry the same body", async () => 
 });
 
 Deno.test("fields: root of a comment", () => {
-  const community = { address: `30000:${A}:garden`, name: "Mara's garden" };
+  const community = { address: `34550:${A}:garden`, name: "Mara's garden" };
   assertEquals(
     rootOf({ tags: [["K", "web"], ["I", "https://x.example/beans/"]] }, null),
     "https://x.example/beans/",
   );
   assertEquals(
-    rootOf({ tags: [["A", `30000:${A}:garden`]] }, community),
+    rootOf({ tags: [["A", `34550:${A}:garden`]] }, community),
     "Mara's garden",
   );
   assertEquals(

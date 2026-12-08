@@ -373,7 +373,7 @@ Deno.test("api: the community and roles", () =>
       200,
     ) as Record<string, unknown>;
     assertEquals(info.id, "garden");
-    assertEquals(info.address, `30000:${owner.pubkey}:garden`);
+    assertEquals(info.address, `34550:${owner.pubkey}:garden`);
     assertEquals(info.moderators, [owner.pubkey, moderator.pubkey]);
     assertEquals(info.joinRequests, "moderated");
 
