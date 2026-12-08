@@ -118,7 +118,7 @@ export function fixedRoles(
     );
   const address = () =>
     roles.id !== undefined && owner() !== undefined
-      ? `30000:${owner()}:${roles.id}`
+      ? `34550:${owner()}:${roles.id}`
       : undefined;
   const role = (pubkey: string): Role =>
     pubkey === owner()

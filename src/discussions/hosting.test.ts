@@ -45,7 +45,7 @@ Deno.test("ownOrigin: the public URL's origin, else the request's", () => {
 Deno.test("hosting: the community address, members trusted, lane visitorPosts", async () => {
   const { context, config } = setup();
   config.community.visitorPosts = "moderated";
-  const address = `30000:${owner.pubkey}:garden`;
+  const address = `34550:${owner.pubkey}:garden`;
   const hosting = await hostingOf(
     context,
     addressComment(outsider, address),
@@ -57,6 +57,17 @@ Deno.test("hosting: the community address, members trusted, lane visitorPosts", 
   assert(hosting?.trusted(owner.pubkey));
   assertFalse(hosting?.trusted(friend.pubkey), "a graph author is no member");
   assertFalse(hosting?.trusted(outsider.pubkey));
+});
+
+Deno.test("hosting: the old member-set address (kind 30000) is not the community", async () => {
+  const { context, config } = setup();
+  config.community.visitorPosts = "moderated";
+  const hosting = await hostingOf(
+    context,
+    addressComment(member, `30000:${owner.pubkey}:garden`),
+    undefined,
+  );
+  assertFalse(hosting?.row === "community");
 });
 
 Deno.test("hosting: pages of the own origin and of the discussion origins", async () => {
@@ -190,7 +201,7 @@ Deno.test("hosting: without a community its address is an ordinary address", asy
   assertEquals(
     await hostingOf(
       context,
-      addressComment(member, `30000:${owner.pubkey}:garden`),
+      addressComment(member, `34550:${owner.pubkey}:garden`),
       undefined,
     ),
     undefined,

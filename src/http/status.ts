@@ -37,7 +37,7 @@ export interface StatusDocument {
   /** Whether the node serves a site (`site.dir` is set). */
   site: boolean;
   /**
-   * The community address `30000:<owner hex>:<id>`, or null when
+   * The community address `34550:<owner hex>:<id>`, or null when
    * `community.id` is unset or the node has no owner.
    */
   community: string | null;
@@ -129,7 +129,7 @@ export async function statusDocument(
 export function communityAddress(config: Config): string | null {
   const { id } = config.community;
   if (id === undefined || config.owner === undefined) return null;
-  return `30000:${config.owner}:${id}`;
+  return `34550:${config.owner}:${id}`;
 }
 
 /**

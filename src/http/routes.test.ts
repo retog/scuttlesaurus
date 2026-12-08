@@ -69,7 +69,7 @@ Deno.test("GET /api/status reports the site, the community and the origins", asy
     const response = await fixture.handler(new Request(`${BASE}/api/status`));
     const status = JSON.parse(await body(response));
     assertEquals(status.site, true);
-    assertEquals(status.community, `30000:${owner.pubkey}:gardeners`);
+    assertEquals(status.community, `34550:${owner.pubkey}:gardeners`);
     assertEquals(status.discussions, {
       origins: ["https://garden.example.org", "https://blog.example.org"],
       visitors: "moderated",

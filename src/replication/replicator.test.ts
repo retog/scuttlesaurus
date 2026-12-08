@@ -831,8 +831,8 @@ Deno.test("community members are replicated with distance-1 kinds, moderators' s
     const upstream = await startUpstream();
     cleanup(() => upstream.close());
 
-    const moderatorSet = sign(owner, 30000, {
-      tags: [["d", "garden-moderators"], ["p", moderator.pubkey]],
+    const definition = sign(owner, 34550, {
+      tags: [["d", "garden"], ["p", moderator.pubkey, "", "moderator"]],
     });
     const memberSet = sign(moderator, 30000, {
       tags: [["d", "garden"], ["p", member.pubkey]],
@@ -854,7 +854,7 @@ Deno.test("community members are replicated with distance-1 kinds, moderators' s
       sign(stranger, 1, { content: "stranger" }),
     ];
     await upstream.add(
-      moderatorSet,
+      definition,
       memberSet,
       ...wanted,
       ...unwanted,
@@ -869,7 +869,7 @@ Deno.test("community members are replicated with distance-1 kinds, moderators' s
       () => held(node.events, wanted).length === wanted.length,
       "the members' events to arrive",
     );
-    assert(node.events.has(moderatorSet.id), "the owner's moderator set");
+    assert(node.events.has(definition.id), "the owner's community definition");
     assert(node.events.has(memberSet.id), "the moderator's member set");
     assert(node.community?.isMember(member.pubkey));
     await waitIdle(node);
@@ -892,8 +892,8 @@ Deno.test("a member added by a moderator later is replicated after a replan", as
     const upstream = await startUpstream();
     cleanup(() => upstream.close());
     await upstream.add(
-      sign(owner, 30000, {
-        tags: [["d", "garden-moderators"], ["p", moderator.pubkey]],
+      sign(owner, 34550, {
+        tags: [["d", "garden"], ["p", moderator.pubkey, "", "moderator"]],
       }),
     );
     const note = sign(newcomer, 1, { content: "hello garden" });

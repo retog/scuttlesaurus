@@ -12,8 +12,12 @@ const SECONDS_PER_DAY = 86400;
 
 /** Kinds every node needs of everybody in range to discover the graph. */
 const DISCOVERY = [0, 3, 10002];
-/** The owner's own lists are discovered too: mute list and Blossom servers. */
-const OWNER_DISCOVERY = [0, 3, 10000, 10002, 10063];
+/**
+ * The owner's own lists are discovered too: mute list, Blossom servers and
+ * community definitions (`docs/SITES.md`, 2.9). The owner's full recipe asks
+ * for every kind anyway.
+ */
+const OWNER_DISCOVERY = [0, 3, 10000, 10002, 10063, 34550];
 
 const NEAR_REPLACEABLE = [0, 3, 10000, 10002, 10050, 10063, 30023];
 const NEAR_REGULAR = [1, 5, 6, 7, 16, 1111];

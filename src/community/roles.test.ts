@@ -1,5 +1,6 @@
 /**
- * Tests of the community roles (`docs/SITES.md`, 2.10): moderators, member
+ * Tests of the community roles (`docs/SITES.md`, 2.10): moderators from the
+ * community definition (kind 34550), member
  * sets by moderators only, mutes, superseded and deleted sets, nodes without
  * community or owner, automatic recomputation and change notification, on a
  * real event store.
@@ -64,6 +65,28 @@ async function set(
   return event;
 }
 
+/**
+ * Publish a community definition (kind 34550) of `who` with `d` = `d`, naming
+ * `moderators` in `p` tags with the marker `moderator`.
+ */
+async function definition(
+  f: Fixture,
+  who: Identity,
+  moderators: Identity[],
+  options: { d?: string; created_at?: number; extra?: string[][] } = {},
+) {
+  const event = sign(who, 34550, {
+    tags: [
+      ["d", options.d ?? ID],
+      ...(options.extra ?? []),
+      ...moderators.map((p) => ["p", p.pubkey, "", "moderator"]),
+    ],
+    created_at: options.created_at ?? NOW,
+  });
+  await f.events.add(event);
+  return event;
+}
+
 async function mute(f: Fixture, who: Identity, muted: Identity[]) {
   await f.events.add(
     sign(who, 10000, { tags: muted.map((m) => ["p", m.pubkey]) }),
@@ -81,13 +104,18 @@ async function until(condition: () => boolean, what: string) {
 const sorted = (values: Iterable<string>) => [...values].sort();
 const keys = (people: Identity[]) => sorted(people.map((p) => p.pubkey));
 
-Deno.test("moderators are the owner and the moderator set, owner first", async () => {
-  const f = await fixture(4);
-  const [owner, mod1, mod2, other] = f.people;
+Deno.test("moderators are the owner and the definition's moderators, owner first", async () => {
+  const f = await fixture(5);
+  const [owner, mod1, mod2, other, plain] = f.people;
   try {
-    await set(f, owner, `${ID}-moderators`, [mod1, owner, mod2]);
+    await definition(f, owner, [mod1, owner, mod2], {
+      // A p tag without the moderator marker names no moderator.
+      extra: [["p", plain.pubkey]],
+    });
     // Same d, but not the owner's: ignored.
-    await set(f, other, `${ID}-moderators`, [other]);
+    await definition(f, other, [other]);
+    // The old moderator set (kind 30000) does not count any more.
+    await set(f, owner, `${ID}-moderators`, [plain]);
     await f.roles.recompute();
     assertEquals(f.roles.moderators(), [
       owner.pubkey,
@@ -99,6 +127,7 @@ Deno.test("moderators are the owner and the moderator set, owner first", async (
     assertEquals(f.roles.role(other.pubkey), "visitor");
     assert(f.roles.isModerator(mod2.pubkey));
     assert(!f.roles.isModerator(other.pubkey));
+    assert(!f.roles.isModerator(plain.pubkey));
     assertEquals(sorted(f.roles.members()), keys([owner, mod1, mod2]));
   } finally {
     await close(f);
@@ -109,7 +138,7 @@ Deno.test("member sets count only when a moderator signed them", async () => {
   const f = await fixture(6);
   const [owner, mod, a, b, c, stranger] = f.people;
   try {
-    await set(f, owner, `${ID}-moderators`, [mod]);
+    await definition(f, owner, [mod]);
     await set(f, owner, ID, [a]);
     await set(f, mod, ID, [b]);
     await set(f, stranger, ID, [c]);
@@ -142,7 +171,7 @@ Deno.test("the owner's mute list removes members and is known without a communit
   const f = await fixture(4);
   const [owner, mod, a, b] = f.people;
   try {
-    await set(f, owner, `${ID}-moderators`, [mod]);
+    await definition(f, owner, [mod]);
     await set(f, owner, ID, [a, b]);
     await mute(f, owner, [b]);
     await f.roles.recompute();
@@ -163,7 +192,7 @@ Deno.test("superseded and deleted sets are ignored", async () => {
   const f = await fixture(5);
   const [owner, mod, a, b, c] = f.people;
   try {
-    await set(f, owner, `${ID}-moderators`, [mod], { created_at: NOW - 10 });
+    await definition(f, owner, [mod], { created_at: NOW - 10 });
     await set(f, owner, ID, [a], { created_at: NOW - 10 });
     await set(f, owner, ID, [b], { created_at: NOW });
     const modSet = await set(f, mod, ID, [c]);
@@ -172,9 +201,9 @@ Deno.test("superseded and deleted sets are ignored", async () => {
 
     // The moderator retracts their member set.
     await f.events.add(sign(mod, 5, { tags: [["e", modSet.id]] }));
-    // The owner retracts the moderator set by address.
+    // The owner retracts the community definition by address.
     await f.events.add(sign(owner, 5, {
-      tags: [["a", `30000:${owner.pubkey}:${ID}-moderators`]],
+      tags: [["a", `34550:${owner.pubkey}:${ID}`]],
     }));
     await f.roles.recompute();
     assertEquals(f.roles.moderators(), [owner.pubkey]);
@@ -188,7 +217,7 @@ Deno.test("without a community the owner is the only member and moderator", asyn
   const f = await fixture(3, { community: null });
   const [owner, mod, a] = f.people;
   try {
-    await set(f, owner, `${ID}-moderators`, [mod]);
+    await definition(f, owner, [mod]);
     await set(f, owner, ID, [a]);
     await f.roles.recompute();
     assertEquals(f.roles.moderators(), [owner.pubkey]);
@@ -216,14 +245,14 @@ Deno.test("without an owner nobody has a role", async () => {
   }
 });
 
-Deno.test("info describes the community from the owner's set and the config", async () => {
+Deno.test("info describes the community from the definition and the config", async () => {
   const f = await fixture(3);
   const [owner, mod, a] = f.people;
   try {
     await f.roles.recompute();
     assertEquals(f.roles.info(), {
       id: ID,
-      address: `30000:${owner.pubkey}:${ID}`,
+      address: `34550:${owner.pubkey}:${ID}`,
       owner: owner.pubkey,
       moderators: [owner.pubkey],
       members: 1,
@@ -232,20 +261,21 @@ Deno.test("info describes the community from the owner's set and the config", as
       visitorPosts: "off",
     });
 
-    await set(f, owner, `${ID}-moderators`, [mod]);
-    await set(f, owner, ID, [a], {
+    await definition(f, owner, [mod], {
       extra: [
-        ["title", "Mara's garden"],
+        ["name", "Mara's garden"],
         ["description", "Beans, bees and compost."],
         ["image", "https://example.com/garden.png"],
       ],
     });
+    // The title of the owner's member set no longer names the community.
+    await set(f, owner, ID, [a], { extra: [["title", "Old title"]] });
     f.config.community.joinRequests = "moderated";
     await f.roles.recompute();
-    assertEquals(f.roles.address(), `30000:${owner.pubkey}:${ID}`);
+    assertEquals(f.roles.address(), `34550:${owner.pubkey}:${ID}`);
     assertEquals(f.roles.info(), {
       id: ID,
-      address: `30000:${owner.pubkey}:${ID}`,
+      address: `34550:${owner.pubkey}:${ID}`,
       owner: owner.pubkey,
       moderators: [owner.pubkey, mod.pubkey],
       members: 3,
@@ -269,7 +299,7 @@ Deno.test("roles recompute by themselves when a set or the mute list is stored",
     await f.roles.recompute();
     assertEquals(changes, 1, "the first read finds the community");
 
-    await set(f, owner, `${ID}-moderators`, [mod]);
+    await definition(f, owner, [mod]);
     await until(() => f.roles.isModerator(mod.pubkey), "the new moderator");
 
     await set(f, mod, ID, [a, b]);
@@ -326,7 +356,7 @@ Deno.test("a member set stored while the recompute that makes its author a moder
     interleave = async () => {
       await set(f, mod, ID, [a]);
     };
-    await set(f, owner, `${ID}-moderators`, [mod]);
+    await definition(f, owner, [mod]);
     await until(() => roles.isModerator(mod.pubkey), "the new moderator");
     assertEquals(interleave, undefined, "the set was stored during the run");
     await until(() => roles.isMember(a.pubkey), "the new moderator's members");
@@ -351,7 +381,7 @@ Deno.test("a configuration change takes effect on recompute and is notified", as
     await f.roles.recompute();
     assert(!f.roles.isMember(a.pubkey));
     assert(f.roles.isMember(b.pubkey));
-    assertEquals(f.roles.address(), `30000:${owner.pubkey}:orchard`);
+    assertEquals(f.roles.address(), `34550:${owner.pubkey}:orchard`);
     assertEquals(changes, before + 1);
 
     await f.roles.recompute();
