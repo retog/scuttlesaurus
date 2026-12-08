@@ -26,6 +26,7 @@ import {
   readBody,
 } from "./body.ts";
 import { cachedStats, graphDocument, statusDocument } from "./status.ts";
+import { TranslateProxy } from "./translate.ts";
 import {
   errorResponse,
   HttpError,
@@ -41,6 +42,8 @@ export interface ApiContext {
   stats: () => Promise<StoreStats>;
   /** Runs tasks one after another; used so that setup happens once. */
   serialize: <T>(task: () => Promise<T>) => Promise<T>;
+  /** The translation proxy and its limits (`docs/SITES.md`, 2.15). */
+  translate: TranslateProxy;
 }
 
 /** An endpoint: the handler for one path and method. */
@@ -52,13 +55,18 @@ const ENDPOINTS = new Map<string, Partial<Record<string, Endpoint>>>([
   ["/api/graph", { GET: getGraph }],
   ["/api/setup", { POST: postSetup }],
   ["/api/config", { GET: getConfig, PUT: putConfig }],
+  ["/api/translate", { POST: postTranslate }],
 ]);
 
 /** Create the shared state of the API for a node. */
-export function createApiContext(node: Node): ApiContext {
+export function createApiContext(
+  node: Node,
+  translate: TranslateProxy = new TranslateProxy(),
+): ApiContext {
   let queue: Promise<unknown> = Promise.resolve();
   return {
     node,
+    translate,
     stats: cachedStats(node.events),
     serialize<T>(task: () => Promise<T>): Promise<T> {
       const run = queue.then(task);
@@ -98,6 +106,20 @@ async function getStatus(
 ): Promise<Response> {
   return jsonResponse(
     await statusDocument(context.node, request, context.stats),
+  );
+}
+
+/**
+ * `POST /api/translate`: forwarded to `TRANSLATE_URL`; 404 without it
+ * (`docs/SITES.md`, 2.15).
+ */
+function postTranslate(
+  context: ApiContext,
+  request: Request,
+): Promise<Response> {
+  return context.translate.handle(
+    context.node.configManager.config.translate,
+    request,
   );
 }
 

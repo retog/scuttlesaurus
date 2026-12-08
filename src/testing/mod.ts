@@ -88,6 +88,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     nostrConnect: true,
     maxLimit: 500,
     site: { csp: "script-src 'self'; object-src 'none'; base-uri 'self'" },
+    translate: {},
     discussions: {
       origins: [],
       visitors: "off",

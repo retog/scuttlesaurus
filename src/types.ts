@@ -99,6 +99,17 @@ export interface SiteConfig {
   csp: string | null;
 }
 
+/**
+ * The translation proxy `POST /api/translate` (`docs/SITES.md`, 2.15).
+ * Environment only.
+ */
+export interface TranslateConfig {
+  /** A LibreTranslate-compatible base URL. Undefined: no translation. */
+  url?: string;
+  /** The `api_key` sent upstream, if the service asks for one. */
+  apiKey?: string;
+}
+
 /** Discussions hosted by the node (`docs/SITES.md`, 2.2 and 2.11). */
 export interface DiscussionsConfig {
   /** Origins besides the own origin whose pages' discussions are hosted. */
@@ -181,6 +192,7 @@ export interface Config {
   /** Largest number of events returned for a single filter. */
   maxLimit: number;
   site: SiteConfig;
+  translate: TranslateConfig;
   discussions: DiscussionsConfig;
   community: CommunityConfig;
   messages: MessagesConfig;

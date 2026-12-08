@@ -1257,6 +1257,7 @@ requests with a body the `payload` tag is REQUIRED, and the node MUST verify it.
 | `POST /api/community/requests`            | caller    | Body `{ "message": string, "profile"?: NostrEvent }`, message at most 500 characters                   |
 | `GET /api/community/requests`             | moderator | `{ "requests": [{ pubkey, message, receivedAt, profile? }] }`                                          |
 | `DELETE /api/community/requests/<pubkey>` | moderator | `204`; rejects a join request                                                                          |
+| `POST /api/translate`                     | none      | Body `{ q, source, target, format? }`; `{ translatedText }`, `404` without `TRANSLATE_URL`             |
 
 ```ts
 interface Community {
@@ -1298,6 +1299,31 @@ the graph like any event (an older one than the graph has changes nothing),
 checking its signature again, before it erases the request. If the profile
 cannot be written, the request is kept (and no longer listed) and writing it is
 tried again at the next pruning. A rejected request takes its profile with it.
+
+**Translation.** `POST /api/translate` forwards a request in the API of
+LibreTranslate to the service named by `TRANSLATE_URL` (its `/translate`, with
+`TRANSLATE_API_KEY` as `api_key` if set), so that a page translates without
+naming a third-party origin and a `connect-src 'self'` policy is enough. The
+body is `{ "q", "source", "target", "format" }`: `q` a non-empty string of at
+most 16 KiB of UTF-8 (the size of a comment held for moderation), `source` a
+language code or `auto`, `target` a language code (a code is two or three
+lower-case letters, optionally followed by a hyphen and a subtag of 2 to 8
+letters or digits, such as `pt-BR`), `format` `text` (default) or `html`. The
+answer is `{ "translatedText" }`, with `detectedLanguage` when the service
+reports one. Answers:
+
+| Status | When                                                                                       |
+| ------ | ------------------------------------------------------------------------------------------ |
+| `200`  | Translated                                                                                 |
+| `400`  | The body is not as above, or the service refused the request (an unsupported language)     |
+| `404`  | `TRANSLATE_URL` is not set                                                                 |
+| `413`  | `q` is larger than 16 KiB                                                                  |
+| `429`  | More than 20 requests from this client address in the last minute, or 200 in the last hour |
+| `502`  | The service did not answer within 30 seconds, or failed                                    |
+| `503`  | Four translations are under way already, for all clients                                   |
+
+`GET /api/status` has `translate: true` when `TRANSLATE_URL` is set. The node
+forwards neither the client's address nor its headers.
 
 A join request is not a Nostr event. NIP-43 defines one, but its events carry
 the protected tag of NIP-70, which a relay may accept only after authenticating

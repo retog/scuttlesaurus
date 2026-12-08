@@ -54,6 +54,8 @@ export interface StatusDocument {
     /** Proof of work asked of gift wraps from unauthenticated senders. */
     powBits: number;
   };
+  /** Whether `POST /api/translate` translates (`TRANSLATE_URL` is set). */
+  translate: boolean;
 }
 
 /** How long store statistics are reused, in milliseconds. */
@@ -116,6 +118,7 @@ export async function statusDocument(
       enabled: config.messages.enabled,
       powBits: config.messages.powBits,
     },
+    translate: config.translate.url !== undefined,
   };
 }
 
