@@ -137,9 +137,10 @@ events become triples.
 | NIP-45         | `COUNT` requests on the relay.                                                                                                                                                   |
 | NIP-46         | Nostr Connect: the relay carries kind 24133 events from any author, unstored, and the web client signs through a signer app. `NOSTR_CONNECT=off` disables it.                    |
 | NIP-50         | Search, as a case-insensitive substring match.                                                                                                                                   |
-| NIP-51         | Follow sets (kind 30000) define a community's members and moderators; the owner's mute list (kind 10000) keeps people out of the social graph and refuses their comments.        |
+| NIP-51         | Follow sets (kind 30000) list a community's members; the owner's mute list (kind 10000) keeps people out of the social graph and refuses their comments.                         |
 | NIP-59         | Gift wraps (kind 1059), never stored in the graph; seals (kind 13) and chat messages (kind 14) are refused there too.                                                            |
 | NIP-65         | Relay lists (kind 10002). They tell the replicator where each author publishes.                                                                                                  |
+| NIP-72         | Only the community definition (kind 34550): it names a community and its moderators, and comments on the community use its address. Approvals (kind 4550) are not used.          |
 | NIP-73         | Web pages as the roots of comment threads (`I` and `i` tags with the page URL).                                                                                                  |
 | NIP-05, NIP-98 | Not on the list above, but used: the owner's NIP-05 identity at `/.well-known/nostr.json`, and NIP-98 authorization for the API of the owner, the moderators and the mailboxes.  |
 | BUD-01         | Fetching blobs by hash: `GET` and `HEAD` on `/<sha256>`.                                                                                                                         |

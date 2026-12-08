@@ -320,7 +320,8 @@ share of your mailbox, never push out your members' messages.
 - **Comment**: a kind 1111 event (NIP-22). **Discussion**: the comments that
   share a root ([2.9](#29-discussions)).
 - **Own origin**: the origin of `publicUrl`, else of the request at hand.
-- **Community address**: `30000:<owner hex>:<community.id>`.
+- **Community address**: `34550:<owner hex>:<community.id>`, the address of the
+  owner's community definition ([2.9](#29-discussions)).
 - **Moderator**, **member**, **visitor**: defined in [2.10](#210-roles).
 
 ### 2.2 Configuration
@@ -698,7 +699,7 @@ is defined.
 | Page      | `["I", "<page URL>"]`, `["K", "web"]`                                             | `["i", "<page URL>"]`, `["k", "web"]` |
 | Event     | `["E", "<id>", "<relay>", "<author>"]`, `["K", "<kind>"]`, `["P", "<author>"]`    | the same in lower case                |
 | Address   | `["A", "<kind>:<pubkey>:<d>", "<relay>"]`, `["K", "<kind>"]`, `["P", "<pubkey>"]` | the same in lower case                |
-| Community | An address root with the community address and `K` = `30000`                      | the same in lower case                |
+| Community | An address root with the community address and `K` = `34550`                      | the same in lower case                |
 
 A reply has the root tags and its parent in lower case:
 
@@ -717,12 +718,12 @@ A top-level post in a community, complete:
 {
   "kind": 1111,
   "tags": [
-    ["A", "30000:<owner hex>:garden", "wss://your.host/"],
-    ["a", "30000:<owner hex>:garden", "wss://your.host/"],
+    ["A", "34550:<owner hex>:garden", "wss://your.host/"],
+    ["a", "34550:<owner hex>:garden", "wss://your.host/"],
     ["P", "<owner hex>"],
     ["p", "<owner hex>"],
-    ["K", "30000"],
-    ["k", "30000"]
+    ["K", "34550"],
+    ["k", "34550"]
   ],
   "content": "The first runner beans are up."
 }
@@ -751,39 +752,53 @@ names an origin it hosts but is not written in this form, such as
 stored and served, but never shown. A root of an origin the node does not host
 is not checked.
 
-**The community** is defined by two NIP-51 follow sets (kind 30000) signed by
-the owner. The first, with `d` = `community.id`, names the community and is the
-owner's member set; its address is the community address:
+**The community** is defined by the owner's **community definition**: an
+addressable event of kind 34550 with `d` = `community.id`, whose address is the
+community address. Its tags are those NIP-72 gives a community definition:
+`name`, `description` and `image`, and a `p` tag with the marker `moderator` for
+each moderator. A `relay` tag names the node's relay (its public URL), so that
+other clients know where the posts live:
 
 ```json
 {
-  "kind": 30000,
+  "kind": 34550,
   "tags": [
     ["d", "garden"],
-    ["title", "Mara's garden"],
+    ["name", "Mara's garden"],
     ["description", "Beans, bees and compost."],
     ["image", "https://your.host/<sha256>.png"],
-    ["p", "<member pubkey hex>"]
+    ["relay", "wss://your.host/"],
+    ["p", "<moderator pubkey hex>", "", "moderator"]
   ],
   "content": ""
 }
 ```
 
-The second, with `d` = `<community.id>-moderators`, lists the moderators in `p`
-tags. Either may be missing: the community then has the identifier as its name,
+The members are listed in NIP-51 follow sets (kind 30000) with `d` =
+`community.id`, one per moderator, the owner's included ([2.10](#210-roles)).
+The definition may be missing: the community then has the identifier as its name
 and the owner as its only moderator. The community address identifies the
-discussion whether or not the first set exists.
+discussion whether or not the definition exists.
 
-NIP-72 (kind 34550 communities and kind 4550 approvals) is not used: it is
-marked `unrecommended` in favour of NIP-29, which needs a relay that signs and
-enforces group state. Admission is the node's own record
-([2.11](#211-admission-and-removal)).
+The concept of a NIP-72 community definition is used, but not NIP-72's approvals
+(kind 4550): a node does not publish or read them, and a post needs none.
+Admission is the node's own record ([2.11](#211-admission-and-removal)), decided
+when a comment arrives; NIP-72 is marked `unrecommended` in favour of NIP-29,
+which needs a relay that signs and enforces group state.
+
+Earlier versions used the owner's member set (kind 30000) as the community
+address, with the name in its `title` tag and the moderators in a set with `d` =
+`<community.id>-moderators`. Neither is read any more, and comments whose root
+is the old `30000:<owner hex>:<community.id>` address are not hosted any more
+(no row of [2.11](#211-admission-and-removal) matches them). A running node gets
+its definition when the owner saves the community settings of the web client, or
+with `scripts/publish-community.ts` ([ARCHITECTURE.md](ARCHITECTURE.md)).
 
 ### 2.10 Roles
 
 - The **moderators** are the owner and, with a community, every valid pubkey in
-  a `p` tag of the owner's current kind 30000 set with `d` =
-  `<community.id>-moderators`.
+  a `p` tag with the marker `moderator` (its fourth element) of the owner's
+  current community definition (kind 34550, `d` = `community.id`).
 - A **member set** is a current (not superseded, not deleted) kind 30000 event
   (NIP-51 follow set) whose author is a moderator and whose `d` tag equals
   `community.id`.
@@ -794,14 +809,14 @@ enforces group state. Admission is the node's own record
 
 Note: the mute list does not apply to moderators. A moderator the owner has
 muted stays a moderator and a member, because the owner named them in the
-moderator set; their comments are still refused by the first step of
+community definition; their comments are still refused by the first step of
 [2.11](#211-admission-and-removal).
 
 A moderator adds a member by publishing a new version of their own member set
 with one more `p` tag, and removes one by publishing a version without it. A
 pubkey is a member as long as any member set lists it.
 
-Roles are recomputed when the moderator set of the owner, a member set of a
+Roles are recomputed when the owner's community definition, a member set of a
 moderator, or the owner's mute list is stored, and when the configuration
 changes. **A change of roles has no effect on events already stored**: what a
 member posted and what a moderator admitted stays as it is.
@@ -812,7 +827,8 @@ Effects on the node:
   for uploads.
 - A member who is not a graph author is replicated with the kinds of an author
   at distance 1, has no distance, and does not extend the graph.
-- For moderators the node additionally fetches kind 30000.
+- For moderators the node additionally fetches kind 30000. The owner's community
+  definition is fetched with the owner's events, which include every kind.
 
 ### 2.11 Admission and removal
 
@@ -1266,11 +1282,11 @@ requests with a body the `payload` tag is REQUIRED, and the node MUST verify it.
 ```ts
 interface Community {
   id: string;
-  address: string; // "30000:<owner hex>:<id>"
+  address: string; // "34550:<owner hex>:<id>"
   owner: string; // hex
   moderators: string[]; // hex, owner first
   members: number;
-  name: string; // the title tag of the owner's set, else id
+  name: string; // the name tag of the community definition, else id
   joinRequests: "off" | "moderated";
   visitorPosts: "off" | "moderated";
 }
@@ -1413,8 +1429,10 @@ get the form as above.
 
 The settings page gains sections for the owner: discussions (origins, visitor
 comments, proof of work, how long the log is kept, erasing the log) and
-community (the `community.*` settings and the two sets that define the
-community: identifier, name, description, image, moderators). A profile page
+community (the `community.*` settings and the community definition: identifier,
+name, description, image, moderators; the definition gets the node's relay in
+its `relay` tag, and a community without a definition gets one on the first
+save, starting from the old sets of [2.9](#29-discussions)). A profile page
 shows moderators a control that adds the person to, or removes them from, the
 viewer's member set, under the rule on keeping tags above (and starting from the
 version the client published last when the node still returns an older one; the
