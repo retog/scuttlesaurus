@@ -1,9 +1,10 @@
 /**
- * Reading and publishing the sets that define the node's community, through
- * the node's relay: the owner's community and moderator sets (from the
- * settings page) and a moderator's own member set (from a profile page).
+ * Reading and publishing the events that define the node's community, through
+ * the node's relay: the owner's community definition (kind 34550, from the
+ * settings page) and a moderator's own member set (kind 30000, from a profile
+ * page).
  *
- * Every write reads the current version of the set from the node first and
+ * Every write reads the current version of the event from the node first and
  * keeps all its tags (`community_sets.ts`), then signs and publishes the new
  * version as the signed-in person, like every other event of the client.
  * Writes run one after the other. The relay may answer `OK true` before its
@@ -16,11 +17,12 @@
  * @module
  */
 import {
-  type CommunitySetsEdit,
-  communitySetsWith,
+  COMMUNITY_DEFINITION_KIND,
+  communityDefinitionWith,
+  type CommunityEdit,
   FOLLOW_SET_KIND,
+  legacyModeratorSetId,
   memberSetWith,
-  moderatorSetId,
 } from "./community_sets.ts";
 import type { EventTemplate } from "@nostr/tools/core";
 import { type Event, fetchEvents, type Filter } from "./relay.ts";
@@ -55,7 +57,7 @@ export function replaces(
     (a.created_at === b.created_at && a.id <= b.id);
 }
 
-/** The last set published through each io, by author and `d`. */
+/** The last event published through each io, by kind, author and `d`. */
 const lastPublished = new WeakMap<CommunityIo, Map<string, Event>>();
 
 function publishedSets(io: CommunityIo): Map<string, Event> {
@@ -77,43 +79,59 @@ async function publishSet(
   const event = await io.publish(template);
   const d = dOf(event);
   if (d !== undefined) {
-    publishedSets(io).set(JSON.stringify([event.pubkey, d]), event);
+    publishedSets(io).set(
+      JSON.stringify([event.kind, event.pubkey, d]),
+      event,
+    );
   }
   return event;
 }
 
 /**
- * The version of the set `d` of `author` a write starts from: the one on the
- * node, or the one published last through `io` when that replaces it.
+ * The version of the event `kind`/`d` of `author` a write starts from: the
+ * one on the node, or the one published last through `io` when that
+ * replaces it.
  */
-async function latestOwnSet(
+async function latestOwn(
+  kind: number,
   author: string,
   d: string,
   io: CommunityIo,
 ): Promise<Event | undefined> {
-  const read = await fetchOwnSet(author, d, io);
-  const published = publishedSets(io).get(JSON.stringify([author, d]));
+  const read = await fetchOwn(kind, author, d, io);
+  const published = publishedSets(io).get(JSON.stringify([kind, author, d]));
   return published && (!read || replaces(published, read)) ? published : read;
 }
 
+/** {@link latestOwn} for a member set. */
+function latestOwnSet(
+  author: string,
+  d: string,
+  io: CommunityIo,
+): Promise<Event | undefined> {
+  return latestOwn(FOLLOW_SET_KIND, author, d, io);
+}
+
 /**
- * The current version of the set `d` of `author` on the node, or `undefined`
- * when there is none. Rejects when the relay does not answer, so that a set
- * is never rewritten from nothing because it could not be read.
+ * The current version of the addressable event `kind`/`d` of `author` on the
+ * node, or `undefined` when there is none. Rejects when the relay does not
+ * answer, so that an event is never rewritten from nothing because it could
+ * not be read.
  */
-export async function fetchOwnSet(
+export async function fetchOwn(
+  kind: number,
   author: string,
   d: string,
   io: CommunityIo = nodeIo,
 ): Promise<Event | undefined> {
   const events = await io.fetch([{
-    kinds: [FOLLOW_SET_KIND],
+    kinds: [kind],
     authors: [author],
     "#d": [d],
   }]);
   return events
     .filter((event) =>
-      event.pubkey === author &&
+      event.kind === kind && event.pubkey === author &&
       event.tags.some((tag) => tag[0] === "d" && tag[1] === d)
     )
     .toSorted((a, b) =>
@@ -121,20 +139,35 @@ export async function fetchOwnSet(
     )[0];
 }
 
+/** What defines community `id` of an owner, as {@link fetchCommunity} reads it. */
+export interface CommunityEvents {
+  /** The owner's community definition (kind 34550), if published. */
+  definition?: Event;
+  /**
+   * Without a definition: the owner's member set and moderator set
+   * (`<id>-moderators`) of an earlier version of the community, which named
+   * it and its moderators, so that the form starts from what they said.
+   */
+  legacy?: { members?: Event; moderators?: Event };
+}
+
 /**
- * The owner's two sets of community `id`: the versions on the node, or the
- * ones this client published last when the node still returns older ones.
+ * The owner's community definition of community `id`: the version on the
+ * node, or the one this client published last when the node still returns
+ * an older one. Without one, the sets that defined the community before.
  */
-export async function fetchCommunitySets(
+export async function fetchCommunity(
   owner: string,
   id: string,
   io: CommunityIo = nodeIo,
-): Promise<{ community?: Event; moderators?: Event }> {
-  const [community, moderators] = await Promise.all([
+): Promise<CommunityEvents> {
+  const definition = await latestOwn(COMMUNITY_DEFINITION_KIND, owner, id, io);
+  if (definition) return { definition };
+  const [members, moderators] = await Promise.all([
     latestOwnSet(owner, id, io),
-    latestOwnSet(owner, moderatorSetId(id), io),
+    latestOwnSet(owner, legacyModeratorSetId(id), io),
   ]);
-  return { community, moderators };
+  return members || moderators ? { legacy: { members, moderators } } : {};
 }
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -147,24 +180,30 @@ function serial<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Apply `edit` to the current versions of the owner's community set (name,
- * description, image) and moderator set of community `id`, read from the
- * node just before, and publish those that change. What the edit does not
- * name (a moderator added elsewhere meanwhile) is kept. Resolves with the
- * number of sets published.
+ * Apply `edit` to the current version of the owner's community definition
+ * of community `id`, read from the node just before, and publish it when it
+ * changes; without a definition, one is published. What the edit does not
+ * name (a moderator added elsewhere meanwhile) is kept. `relay` is the
+ * node's relay URL, for the definition's `relay` tag. Resolves with whether
+ * a new version was published.
  */
-export function saveCommunitySets(
+export function saveCommunity(
   id: string,
-  edit: CommunitySetsEdit,
+  edit: CommunityEdit,
+  relay: string | undefined,
   io: CommunityIo = nodeIo,
-): Promise<number> {
+): Promise<boolean> {
   const me = io.pubkey();
   if (!me) return Promise.reject(new Error("Sign in as the owner first"));
   return serial(async () => {
-    const current = await fetchCommunitySets(me, id, io);
-    const next = communitySetsWith(current, id, edit, me);
-    for (const template of next) await publishSet(io, template);
-    return next.length;
+    const current = await latestOwn(COMMUNITY_DEFINITION_KIND, me, id, io);
+    const next = communityDefinitionWith(current, id, edit, {
+      owner: me,
+      relay,
+    });
+    if (!next) return false;
+    await publishSet(io, next);
+    return true;
   });
 }
 

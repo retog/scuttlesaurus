@@ -117,8 +117,8 @@ const PING_WAIT_MS = 10_000;
  * a signer can remember an approval per kind: profile (0), note (1), follow
  * list (3), deletion (5), repost (6), reaction (7), comment (1111), relay list
  * (10002), Blossom authorization (24242), NIP-98 HTTP authorization (27235),
- * follow set (30000, a community's member set), article (30023) and draft
- * (30024).
+ * follow set (30000, a community's member set), article (30023), draft
+ * (30024) and community definition (34550).
  */
 export const SIGNED_KINDS: readonly number[] = [
   0,
@@ -137,6 +137,7 @@ export const SIGNED_KINDS: readonly number[] = [
   30000,
   30023,
   30024,
+  34550,
 ];
 
 /**
@@ -167,6 +168,7 @@ const KIND_NAMES: Record<number, string> = {
   30000: "a member list",
   30023: "an article",
   30024: "a draft",
+  34550: "a community definition",
 };
 
 /** Signatures waiting for the signer. Empty when nothing is outstanding. */

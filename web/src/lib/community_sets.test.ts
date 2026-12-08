@@ -3,14 +3,14 @@ import { assertEquals } from "@std/assert";
 import type { Event } from "@nostr/tools/core";
 import {
   communityAddress,
+  communityDefinitionWith,
+  communityEdit,
   communityFieldsOf,
-  communitySetsEdit,
-  communitySetsWith,
-  communitySetWith,
+  legacyFieldsOf,
+  legacyModeratorSetId,
   listedPubkeys,
   memberSetWith,
-  moderatorSetId,
-  moderatorSetWith,
+  moderatorsOf,
   nextCreatedAt,
 } from "./community_sets.ts";
 
@@ -34,8 +34,8 @@ function set(tags: string[][], extra: Partial<Event> = {}): Event {
 }
 
 Deno.test("addresses and ids", () => {
-  assertEquals(communityAddress(OWNER, "garden"), `30000:${OWNER}:garden`);
-  assertEquals(moderatorSetId("garden"), "garden-moderators");
+  assertEquals(communityAddress(OWNER, "garden"), `34550:${OWNER}:garden`);
+  assertEquals(legacyModeratorSetId("garden"), "garden-moderators");
 });
 
 Deno.test("nextCreatedAt replaces the previous version", () => {
@@ -118,27 +118,58 @@ Deno.test("memberSetWith changes nothing when nothing changes", () => {
   );
 });
 
-Deno.test("communitySetWith sets the descriptive tags and keeps members", () => {
-  const current = set([
-    ["d", "garden"],
-    ["title", "Old"],
-    ["p", A],
-    ["image", "https://old/", "800x600"],
-    ["p", B],
-    ["x", "kept"],
-  ]);
-  const next = communitySetWith(current, "garden", {
-    name: "Mara's garden",
-    description: "Beans, bees and compost.",
-    image: "https://new/img.png",
-  }, NOW);
+const RELAY = "wss://your.host/";
+const NO_EDIT = { fields: {}, addModerators: [], removeModerators: [] };
+
+function definition(tags: string[][], extra: Partial<Event> = {}): Event {
+  return set(tags, { kind: 34550, ...extra });
+}
+
+Deno.test("communityDefinitionWith creates the definition from the form", () => {
+  const next = communityDefinitionWith(
+    undefined,
+    "garden",
+    {
+      fields: {
+        name: " Mara's garden ",
+        description: "Beans, bees and compost.",
+        image: "https://your.host/img.png",
+      },
+      addModerators: [A, OWNER, "bad", A],
+      removeModerators: [],
+    },
+    { owner: OWNER, relay: RELAY },
+    NOW,
+  );
+  assertEquals(next?.kind, 34550);
+  assertEquals(next?.created_at, NOW);
   assertEquals(next?.tags, [
     ["d", "garden"],
-    ["title", "Mara's garden"],
+    ["name", "Mara's garden"],
     ["description", "Beans, bees and compost."],
-    ["p", A],
-    ["image", "https://new/img.png", "800x600"],
-    ["p", B],
+    ["image", "https://your.host/img.png"],
+    ["relay", RELAY],
+    ["p", A, "", "moderator"],
+  ]);
+  // An empty edit still publishes a definition where there is none.
+  assertEquals(
+    communityDefinitionWith(undefined, "garden", NO_EDIT, {
+      owner: OWNER,
+      relay: RELAY,
+    }, NOW)?.tags,
+    [["d", "garden"], ["relay", RELAY]],
+  );
+});
+
+Deno.test("communityDefinitionWith keeps what it does not change", () => {
+  const current = definition([
+    ["d", "garden"],
+    ["name", "Old"],
+    ["image", "https://old/", "800x600"],
+    ["relay", "wss://elsewhere/"],
+    ["p", A, "wss://hint/", "moderator"],
+    ["p", C],
+    ["p", B, "", "moderator"],
     ["x", "kept"],
   ]);
   assertEquals(communityFieldsOf(current), {
@@ -146,69 +177,96 @@ Deno.test("communitySetWith sets the descriptive tags and keeps members", () => 
     description: "",
     image: "https://old/",
   });
-});
-
-Deno.test("communitySetWith removes emptied tags and skips no-ops", () => {
-  const current = set([["d", "garden"], ["title", "T"], ["image", "u"]]);
-  assertEquals(
-    communitySetWith(current, "garden", {
-      name: "T",
-      description: "",
-      image: "",
-    }, NOW)?.tags,
-    [["d", "garden"], ["title", "T"]],
-  );
-  assertEquals(
-    communitySetWith(current, "garden", {
-      name: "T",
-      description: "",
-      image: "u",
-    }, NOW),
-    null,
-  );
-  assertEquals(
-    communitySetWith(undefined, "garden", {
-      name: "",
-      description: "",
-      image: "",
-    }, NOW),
-    null,
-  );
-  assertEquals(
-    communitySetWith(undefined, "garden", {
-      name: " Garden ",
-      description: "",
-      image: "",
-    }, NOW)?.tags,
-    [["d", "garden"], ["title", "Garden"]],
-  );
-});
-
-Deno.test("moderatorSetWith lists exactly the moderators, keeping the rest", () => {
-  const current = set([
-    ["d", "garden-moderators"],
-    ["title", "Moderators"],
-    ["p", A, "wss://hint/", "ada"],
-    ["p", B],
-  ]);
-  const next = moderatorSetWith(
+  assertEquals(moderatorsOf(current), [A, B]);
+  const next = communityDefinitionWith(
     current,
     "garden",
-    [A, C, OWNER, "bad"],
-    OWNER,
+    {
+      fields: { name: "Garden", image: "https://new/" },
+      addModerators: [C],
+      removeModerators: [B],
+    },
+    { owner: OWNER, relay: RELAY },
     NOW,
   );
   assertEquals(next?.tags, [
-    ["d", "garden-moderators"],
-    ["title", "Moderators"],
-    ["p", A, "wss://hint/", "ada"],
+    ["d", "garden"],
+    ["name", "Garden"],
+    ["image", "https://new/", "800x600"],
+    ["relay", "wss://elsewhere/"],
+    ["relay", RELAY],
+    ["p", A, "wss://hint/", "moderator"],
     ["p", C],
+    ["x", "kept"],
+    ["p", C, "", "moderator"],
   ]);
-  assertEquals(moderatorSetWith(current, "garden", [A, B], OWNER, NOW), null);
-  assertEquals(moderatorSetWith(undefined, "garden", [], OWNER, NOW), null);
+});
+
+Deno.test("communityDefinitionWith skips no-ops and keeps changes made elsewhere", () => {
+  const current = definition([
+    ["d", "garden"],
+    ["name", "Garden"],
+    ["description", "Set elsewhere"],
+    ["relay", RELAY],
+    ["p", A, "", "moderator"],
+    ["p", B, "", "moderator"],
+  ]);
   assertEquals(
-    moderatorSetWith(undefined, "garden", [B], OWNER, NOW)?.tags,
-    [["d", "garden-moderators"], ["p", B]],
+    communityDefinitionWith(
+      current,
+      "garden",
+      {
+        fields: { name: "Garden" },
+        addModerators: [B],
+        removeModerators: [],
+      },
+      { owner: OWNER, relay: RELAY },
+      NOW,
+    ),
+    null,
+  );
+  // Loaded with moderators [A]; meanwhile B was added elsewhere.
+  const next = communityDefinitionWith(
+    current,
+    "garden",
+    {
+      fields: {},
+      addModerators: [C],
+      removeModerators: [A],
+    },
+    { owner: OWNER, relay: RELAY },
+    NOW,
+  );
+  assertEquals(next?.tags, [
+    ["d", "garden"],
+    ["name", "Garden"],
+    ["description", "Set elsewhere"],
+    ["relay", RELAY],
+    ["p", B, "", "moderator"],
+    ["p", C, "", "moderator"],
+  ]);
+  assertEquals(next?.created_at, NOW);
+  // Emptied fields are removed.
+  assertEquals(
+    communityDefinitionWith(
+      current,
+      "garden",
+      {
+        fields: { description: " " },
+        addModerators: [],
+        removeModerators: [],
+      },
+      { owner: OWNER },
+      NOW,
+    )?.tags.some((t) => t[0] === "description"),
+    false,
+  );
+});
+
+Deno.test("legacyFieldsOf reads the title of the old member set", () => {
+  assertEquals(
+    legacyFieldsOf(set([["d", "garden"], ["title", "T"], ["image", "u"]])),
+    { name: "T", description: "", image: "u" },
   );
 });
 
@@ -220,20 +278,20 @@ Deno.test("listedPubkeys takes valid p tags once", () => {
   assertEquals(listedPubkeys(undefined), []);
 });
 
-Deno.test("communitySetsEdit names only what the form changed", () => {
+Deno.test("communityEdit names only what the form changed", () => {
   const before = {
     name: "Garden",
     description: "Old",
     image: "",
     moderators: [A, B],
   };
-  assertEquals(communitySetsEdit(before, before), {
+  assertEquals(communityEdit(before, before), {
     fields: {},
     addModerators: [],
     removeModerators: [],
   });
   assertEquals(
-    communitySetsEdit(before, {
+    communityEdit(before, {
       ...before,
       description: "New",
       moderators: [B, C],
@@ -243,68 +301,5 @@ Deno.test("communitySetsEdit names only what the form changed", () => {
       addModerators: [C],
       removeModerators: [A],
     },
-  );
-});
-
-Deno.test("communitySetsWith keeps what changed elsewhere meanwhile", () => {
-  // Loaded with moderators [A] and name "Garden"; meanwhile B was added as a
-  // moderator and the description was set elsewhere.
-  const current = {
-    community: set([
-      ["d", "garden"],
-      ["title", "Garden"],
-      ["description", "Set elsewhere"],
-      ["p", A],
-    ]),
-    moderators: set([["d", "garden-moderators"], ["p", A], ["p", B]]),
-  };
-  // Only the name was edited: the moderator set is not republished.
-  const renamed = communitySetsWith(
-    current,
-    "garden",
-    {
-      fields: { name: "Rose garden" },
-      addModerators: [],
-      removeModerators: [],
-    },
-    OWNER,
-    NOW,
-  );
-  assertEquals(renamed.map((t) => t.tags), [[
-    ["d", "garden"],
-    ["title", "Rose garden"],
-    ["description", "Set elsewhere"],
-    ["p", A],
-  ]]);
-  // C added and A removed in the form: B stays.
-  const moderated = communitySetsWith(
-    current,
-    "garden",
-    {
-      fields: {},
-      addModerators: [C],
-      removeModerators: [A],
-    },
-    OWNER,
-    NOW,
-  );
-  assertEquals(moderated.map((t) => t.tags), [[
-    ["d", "garden-moderators"],
-    ["p", B],
-    ["p", C],
-  ]]);
-  assertEquals(
-    communitySetsWith(
-      current,
-      "garden",
-      {
-        fields: { name: "Garden" },
-        addModerators: [B],
-        removeModerators: [],
-      },
-      OWNER,
-      NOW,
-    ),
-    [],
   );
 });

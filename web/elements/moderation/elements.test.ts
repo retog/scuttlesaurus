@@ -29,7 +29,7 @@ const VIEWER = getPublicKey(SECRET);
 const OTHER = "b".repeat(64);
 const COMMUNITY = {
   id: "garden",
-  address: `30000:${OWNER}:garden`,
+  address: `34550:${OWNER}:garden`,
   owner: OWNER,
   moderators: [OWNER, VIEWER],
   members: 3,

@@ -43,7 +43,7 @@ const NODE = "https://n.example";
 const OWNER = "a".repeat(64);
 const COMMUNITY = {
   id: "garden",
-  address: `30000:${OWNER}:garden`,
+  address: `34550:${OWNER}:garden`,
   owner: OWNER,
   moderators: [OWNER],
   members: 3,

@@ -53,7 +53,7 @@ export interface NodeStatus {
   /** Whether the node serves a site at `/` (the client is then at `/app/`). */
   site: boolean;
   /**
-   * The community address `30000:<owner hex>:<id>`, or `null` when the node
+   * The community address `34550:<owner hex>:<id>`, or `null` when the node
    * has no community (docs/SITES.md, 2.2).
    */
   community: string | null;

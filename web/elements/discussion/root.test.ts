@@ -316,8 +316,8 @@ const page: Root = { type: "page", url: "https://h.example/beans/" };
 const event: Root = { type: "event", id: ID, kind: 1, author: A };
 const community: Root = {
   type: "address",
-  address: `30000:${A}:garden`,
-  kind: 30000,
+  address: `34550:${A}:garden`,
+  kind: 34550,
   pubkey: A,
   community: true,
 };
@@ -339,11 +339,11 @@ Deno.test("comment tags: top-level for each kind of root", () => {
   ]);
   // The complete community post of 2.9.
   assertEquals(commentTags(community, "wss://your.host/"), [
-    ["A", `30000:${A}:garden`, "wss://your.host/"],
-    ["K", "30000"],
+    ["A", `34550:${A}:garden`, "wss://your.host/"],
+    ["K", "34550"],
     ["P", A],
-    ["a", `30000:${A}:garden`, "wss://your.host/"],
-    ["k", "30000"],
+    ["a", `34550:${A}:garden`, "wss://your.host/"],
+    ["k", "34550"],
     ["p", A],
   ]);
 });
@@ -393,7 +393,7 @@ Deno.test("well-formed comments of a root, parents, filter and key", () => {
   });
   assertEquals(rootFilter(community), {
     kinds: [1111],
-    "#A": [`30000:${A}:garden`],
+    "#A": [`34550:${A}:garden`],
   });
   assertEquals(rootKey(event), `E:${ID}`);
 });

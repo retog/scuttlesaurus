@@ -1,16 +1,18 @@
 /**
- * The NIP-51 follow sets (kind 30000) that define a community, as pure
- * functions from the current version of a set to the next one.
+ * The events that define a community, as pure functions from the current
+ * version of an event to the next one.
  *
- * - The owner's set with `d` = the community id names the community (`title`,
- *   `description`, `image`) and lists the owner's members in `p` tags.
- * - The owner's set with `d` = `<id>-moderators` lists the moderators.
- * - Every moderator has a member set with `d` = the community id.
+ * - The owner's community definition (kind 34550, the concept of NIP-72,
+ *   with `d` = the community id) names the community (`name`,
+ *   `description`, `image`), the node's relay (`relay`) and the moderators
+ *   (`p` tags with the marker `moderator`).
+ * - Every moderator, the owner included, has a member set (NIP-51 follow
+ *   set, kind 30000) with `d` = the community id.
  *
  * A new version always starts from the current one and keeps every tag and
- * the content it does not mean to change (a set may carry tags and private,
- * encrypted items this client knows nothing about). Each function returns
- * `null` when nothing would change, so that nothing is published.
+ * the content it does not mean to change (an event may carry tags and
+ * private, encrypted items this client knows nothing about). Each function
+ * returns `null` when nothing would change, so that nothing is published.
  *
  * Contract: docs/SITES.md, 2.9 (the community), 2.10 (roles) and 2.16 (the
  * rule on keeping tags; in the web client).
@@ -19,17 +21,24 @@
  */
 import type { Event as NostrEvent, EventTemplate } from "@nostr/tools/core";
 
-/** Kind of a NIP-51 follow set. */
+/** Kind of a NIP-51 follow set: a moderator's member set. */
 export const FOLLOW_SET_KIND = 30000;
 
-/** The `d` of the owner's moderator set for a community id. */
-export function moderatorSetId(id: string): string {
+/** Kind of the community definition (NIP-72's, without its approvals). */
+export const COMMUNITY_DEFINITION_KIND = 34550;
+
+/**
+ * The `d` of the owner's moderator set of an earlier version of the
+ * community: read only to fill the form of a community whose definition is
+ * not published yet.
+ */
+export function legacyModeratorSetId(id: string): string {
   return `${id}-moderators`;
 }
 
-/** The community address, `30000:<owner hex>:<id>`. */
+/** The community address, `34550:<owner hex>:<id>`. */
 export function communityAddress(owner: string, id: string): string {
-  return `${FOLLOW_SET_KIND}:${owner}:${id}`;
+  return `${COMMUNITY_DEFINITION_KIND}:${owner}:${id}`;
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -79,9 +88,10 @@ function template(
   current: NostrEvent | undefined,
   tags: string[][],
   now?: number,
+  kind: number = FOLLOW_SET_KIND,
 ): EventTemplate {
   return {
-    kind: FOLLOW_SET_KIND,
+    kind,
     created_at: nextCreatedAt(current, now),
     content: current?.content ?? "",
     tags,
@@ -118,24 +128,51 @@ export function memberSetWith(
   return template(current, tags, now);
 }
 
-/** What the owner's community set says about the community. */
+/** What the community definition says about the community. */
 export interface CommunityFields {
-  /** The `title` tag; empty for none (the community is then named by its id). */
+  /** The `name` tag; empty for none (the community is then named by its id). */
   name: string;
   description: string;
   /** URL of an image; empty for none. */
   image: string;
 }
 
-/** The fields of the owner's community set, empty where it has none. */
+/** The fields of the owner's community definition, empty where it has none. */
 export function communityFieldsOf(
-  set: NostrEvent | undefined,
+  definition: NostrEvent | undefined,
 ): CommunityFields {
+  return {
+    name: tagValue(definition, "name") ?? "",
+    description: tagValue(definition, "description") ?? "",
+    image: tagValue(definition, "image") ?? "",
+  };
+}
+
+/**
+ * The fields of the owner's member set of an earlier version of the
+ * community, which named it with `title`: read only to fill the form of a
+ * community whose definition is not published yet.
+ */
+export function legacyFieldsOf(set: NostrEvent | undefined): CommunityFields {
   return {
     name: tagValue(set, "title") ?? "",
     description: tagValue(set, "description") ?? "",
     image: tagValue(set, "image") ?? "",
   };
+}
+
+/** Whether a tag names a moderator (NIP-72: `["p", <hex>, <relay>, "moderator"]`). */
+function isModeratorTag(tag: string[]): boolean {
+  return tag[0] === "p" && HEX64.test(tag[1] ?? "") && tag[3] === "moderator";
+}
+
+/** The moderators the definition names, in order, without repeats. */
+export function moderatorsOf(definition: NostrEvent | undefined): string[] {
+  const found: string[] = [];
+  for (const tag of definition?.tags ?? []) {
+    if (isModeratorTag(tag) && !found.includes(tag[1])) found.push(tag[1]);
+  }
+  return found;
 }
 
 /**
@@ -158,83 +195,28 @@ function setSingleTag(tags: string[][], name: string, value: string) {
   return [...tags.slice(0, index), [name, value], ...tags.slice(index)];
 }
 
-/**
- * The next version of the owner's community set (`d` = `id`) with the given
- * name, description and image, keeping its members and every other tag.
- * Without a current set and with all fields empty, nothing is published.
- */
-export function communitySetWith(
-  current: NostrEvent | undefined,
-  id: string,
-  fields: CommunityFields,
-  now?: number,
-): EventTemplate | null {
-  const name = fields.name.trim();
-  const description = fields.description.trim();
-  const image = fields.image.trim();
-  if (!current && !name && !description && !image) return null;
-  let tags = baseTags(current, id);
-  tags = setSingleTag(tags, "title", name);
-  tags = setSingleTag(tags, "description", description);
-  tags = setSingleTag(tags, "image", image);
-  if (current && sameTags(tags, current.tags)) return null;
-  return template(current, tags, now);
-}
-
-/**
- * The next version of the owner's moderator set (`d` = `<id>-moderators`)
- * listing exactly `moderators` (hex). `p` tags of moderators who stay are
- * kept as they are (with any relay hint or petname), new ones are added in
- * the given order, and every tag that is not a `p` tag is kept. The owner is
- * a moderator anyway and is not listed.
- */
-export function moderatorSetWith(
-  current: NostrEvent | undefined,
-  id: string,
-  moderators: readonly string[],
-  owner: string,
-  now?: number,
-): EventTemplate | null {
-  const wanted = [...new Set(moderators)].filter((pubkey) =>
-    HEX64.test(pubkey) && pubkey !== owner
-  );
-  if (!current && wanted.length === 0) return null;
-  const seen = new Set<string>();
-  const tags = baseTags(current, moderatorSetId(id)).filter((tag) => {
-    if (tag[0] !== "p") return true;
-    if (!wanted.includes(tag[1]) || seen.has(tag[1])) return false;
-    seen.add(tag[1]);
-    return true;
-  });
-  for (const pubkey of wanted) {
-    if (!seen.has(pubkey)) tags.push(["p", pubkey]);
-  }
-  if (current && sameTags(tags, current.tags)) return null;
-  return template(current, tags, now);
-}
-
-/** The parts of the owner's two sets a form edits; moderators in hex. */
-export interface CommunitySetsDraft extends CommunityFields {
+/** What the form edits in the definition; moderators in hex. */
+export interface CommunityDraft extends CommunityFields {
   moderators: readonly string[];
 }
 
 /**
- * What a form changed in the owner's two sets: the fields whose value
- * changed, and the moderators added and removed. Applied to the current
- * versions with {@link communitySetsWith}, so that what changed elsewhere
- * meanwhile (another moderator, another field) is kept.
+ * What a form changed in the definition: the fields whose value changed, and
+ * the moderators added and removed. Applied to the current version with
+ * {@link communityDefinitionWith}, so that what changed elsewhere meanwhile
+ * (another moderator, another field) is kept.
  */
-export interface CommunitySetsEdit {
+export interface CommunityEdit {
   fields: Partial<CommunityFields>;
   addModerators: string[];
   removeModerators: string[];
 }
 
 /** The edit that turns `before` (as loaded) into `after` (as typed). */
-export function communitySetsEdit(
-  before: CommunitySetsDraft,
-  after: CommunitySetsDraft,
-): CommunitySetsEdit {
+export function communityEdit(
+  before: CommunityDraft,
+  after: CommunityDraft,
+): CommunityEdit {
   const fields: Partial<CommunityFields> = {};
   for (const key of ["name", "description", "image"] as const) {
     if (after[key].trim() !== before[key].trim()) fields[key] = after[key];
@@ -251,32 +233,60 @@ export function communitySetsEdit(
 }
 
 /**
- * The new versions of the owner's community set and moderator set of
- * community `id` with `edit` applied to their current versions; a set the
- * edit does not touch, or that would not change, is left out.
+ * The next version of the owner's community definition of community `id`
+ * with `edit` applied to `current`, keeping every tag it does not change:
+ *
+ * - `name`, `description` and `image` are set as single tags, an empty
+ *   value removing the tag;
+ * - moderator tags (`p` with the marker `moderator`) of moderators who stay
+ *   are kept as they are, those removed are dropped, new ones are added as
+ *   `["p", <hex>, "", "moderator"]`; the owner is a moderator anyway and is
+ *   not listed; `p` tags without that marker are kept;
+ * - `relay`, the node's relay, gets a `relay` tag unless one names it.
+ *
+ * Without a current definition one is created even when the edit is empty,
+ * so that the community has its definition. `null` when nothing changes.
  */
-export function communitySetsWith(
-  current: { community?: NostrEvent; moderators?: NostrEvent },
+export function communityDefinitionWith(
+  current: NostrEvent | undefined,
   id: string,
-  edit: CommunitySetsEdit,
-  owner: string,
+  edit: CommunityEdit,
+  options: { owner: string; relay?: string },
   now?: number,
-): EventTemplate[] {
-  const next: (EventTemplate | null)[] = [];
-  if (Object.keys(edit.fields).length > 0) {
-    next.push(communitySetWith(current.community, id, {
-      ...communityFieldsOf(current.community),
-      ...edit.fields,
-    }, now));
+): EventTemplate | null {
+  const fields = { ...communityFieldsOf(current), ...edit.fields };
+  let tags = baseTags(current, id);
+  tags = setSingleTag(tags, "name", fields.name.trim());
+  tags = setSingleTag(tags, "description", fields.description.trim());
+  tags = setSingleTag(tags, "image", fields.image.trim());
+
+  const wanted = [
+    ...moderatorsOf(current).filter((pubkey) =>
+      !edit.removeModerators.includes(pubkey)
+    ),
+    ...edit.addModerators,
+  ].filter((pubkey) => HEX64.test(pubkey) && pubkey !== options.owner);
+  const seen = new Set<string>();
+  tags = tags.filter((tag) => {
+    if (!isModeratorTag(tag)) return true;
+    if (!wanted.includes(tag[1]) || seen.has(tag[1])) return false;
+    seen.add(tag[1]);
+    return true;
+  });
+  for (const pubkey of wanted) {
+    if (!seen.has(pubkey)) {
+      seen.add(pubkey);
+      tags.push(["p", pubkey, "", "moderator"]);
+    }
   }
-  if (edit.addModerators.length > 0 || edit.removeModerators.length > 0) {
-    const wanted = [
-      ...listedPubkeys(current.moderators).filter((pubkey) =>
-        !edit.removeModerators.includes(pubkey)
-      ),
-      ...edit.addModerators,
-    ];
-    next.push(moderatorSetWith(current.moderators, id, wanted, owner, now));
+
+  const relay = options.relay?.trim();
+  if (relay && !tags.some((tag) => tag[0] === "relay" && tag[1] === relay)) {
+    const at = tags.findIndex((tag) => tag[0] === "p");
+    const index = at < 0 ? tags.length : at;
+    tags = [...tags.slice(0, index), ["relay", relay], ...tags.slice(index)];
   }
-  return next.filter((template) => template !== null);
+
+  if (current && sameTags(tags, current.tags)) return null;
+  return template(current, tags, now, COMMUNITY_DEFINITION_KIND);
 }

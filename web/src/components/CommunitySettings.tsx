@@ -1,11 +1,12 @@
 /**
  * The owner's community settings: the `community.*` settings of the node
- * (identifier, join requests, visitor posts; `PUT /api/config`) and the two
- * NIP-51 sets that define the community (name, description and image in the
- * owner's set with `d` = the identifier, moderators in the set with `d` =
- * `<identifier>-moderators`), signed by the owner and published to the
- * node's relay. A set is read from the node before it is rewritten, and all
- * its tags are kept (`lib/community_sets.ts`).
+ * (identifier, join requests, visitor posts; `PUT /api/config`) and the
+ * community definition (kind 34550 with `d` = the identifier: name,
+ * description, image, the node's relay and the moderators), signed by the
+ * owner and published to the node's relay. The definition is read from the
+ * node before it is rewritten, and all its tags are kept
+ * (`lib/community_sets.ts`). A community defined before by the owner's
+ * NIP-51 sets alone gets its definition from them on the first save.
  *
  * Contract: docs/SITES.md, 2.2, 2.9, 2.10 and 2.16 ("In the web client").
  *
@@ -15,16 +16,22 @@ import { Users } from "lucide-preact";
 import { useState } from "preact/hooks";
 import { explainRefusal } from "../lib/actions.ts";
 import { type ConfigResponse, putConfig, settingOfError } from "../lib/api.ts";
-import { fetchCommunitySets, saveCommunitySets } from "../lib/community.ts";
+import {
+  type CommunityEvents,
+  fetchCommunity,
+  saveCommunity,
+} from "../lib/community.ts";
 import {
   communityAddress,
+  communityEdit,
   type CommunityFields,
   communityFieldsOf,
-  communitySetsEdit,
+  legacyFieldsOf,
   listedPubkeys,
+  moderatorsOf,
 } from "../lib/community_sets.ts";
 import { useAsync } from "../lib/hooks.ts";
-import { refreshStatus } from "../lib/node.ts";
+import { refreshStatus, status } from "../lib/node.ts";
 import { toNpub } from "../lib/nostr.ts";
 import { session } from "../lib/session.ts";
 import {
@@ -68,10 +75,28 @@ const POSTS_TEXT = {
   },
 } as const;
 
-/** The parts of the sets the form edits. */
+/** The parts of the definition the form edits. */
 interface SetsDraft extends CommunityFields {
   /** Moderators other than the owner, as typed (npub or hex). */
   moderators: string[];
+}
+
+/**
+ * The form's view of what defines the community: the definition, else the
+ * sets that defined it before (title of the owner's member set, the
+ * `<id>-moderators` set).
+ */
+function draftOf(events: CommunityEvents, owner: string): SetsDraft {
+  const fields = events.definition
+    ? communityFieldsOf(events.definition)
+    : legacyFieldsOf(events.legacy?.members);
+  const moderators = events.definition
+    ? moderatorsOf(events.definition)
+    : listedPubkeys(events.legacy?.moderators);
+  return {
+    ...fields,
+    moderators: moderators.filter((pubkey) => pubkey !== owner).map(toNpub),
+  };
 }
 
 /** Props of {@link CommunitySettings}. */
@@ -91,8 +116,8 @@ export function CommunitySettings({ config }: CommunitySettingsProps) {
   const sets = useAsync(
     () =>
       owner && id
-        ? fetchCommunitySets(owner, id)
-        : Promise.resolve({ community: undefined, moderators: undefined }),
+        ? fetchCommunity(owner, id)
+        : Promise.resolve({} as CommunityEvents),
     [owner, id, version],
   );
   if (!saved || !owner) return null;
@@ -121,12 +146,8 @@ export function CommunitySettings({ config }: CommunitySettingsProps) {
         key={`${id}|${version}`}
         owner={owner}
         saved={saved}
-        sets={{
-          ...communityFieldsOf(sets.data.community),
-          moderators: listedPubkeys(sets.data.moderators)
-            .filter((pubkey) => pubkey !== owner)
-            .map(toNpub),
-        }}
+        sets={draftOf(sets.data, owner)}
+        defined={sets.data.definition !== undefined}
         locked={new Set(config.locked)}
         onSaved={(next) => {
           setSaved(next);
@@ -162,6 +183,8 @@ function CommunityForm(
     owner: string;
     saved: CommunityDraft;
     sets: SetsDraft;
+    /** Whether the community definition is published. */
+    defined: boolean;
     locked: Set<string>;
     onSaved: (next: CommunityDraft) => void;
   },
@@ -175,7 +198,9 @@ function CommunityForm(
   const [errors, setErrors] = useState<Errors>({});
   const [failure, setFailure] = useState<string>();
   const [saving, setSaving] = useState(false);
-  const setsDirty = JSON.stringify(sets) !== JSON.stringify(props.sets);
+  // An identifier without a definition yet: saving publishes one.
+  const setsDirty = JSON.stringify(sets) !== JSON.stringify(props.sets) ||
+    (!props.defined && base.id !== "");
   // The identifier changed on the node, the sets of the new one not yet.
   const setsPending = base.id !== saved.id;
   const dirty = setsDirty || setsPending ||
@@ -237,19 +262,24 @@ function CommunityForm(
     }
     try {
       if (next.id && (setsDirty || next.id !== saved.id)) {
-        // Only what was changed in the form is applied to the sets as they
-        // are now; for another identifier, all that the form shows.
+        // Only what was changed in the form is applied to the definition as
+        // it is now; for another identifier, or for a community without a
+        // definition yet, all that the form shows.
         const after = {
           ...sets,
           moderators: parseModerators(sets.moderators).pubkeys,
         };
-        const before = next.id === saved.id
+        const before = next.id === saved.id && props.defined
           ? {
             ...props.sets,
             moderators: parseModerators(props.sets.moderators).pubkeys,
           }
           : { name: "", description: "", image: "", moderators: [] };
-        await saveCommunitySets(next.id, communitySetsEdit(before, after));
+        await saveCommunity(
+          next.id,
+          communityEdit(before, after),
+          status.value?.relayUrl,
+        );
       }
       toast("Community saved", "success");
       props.onSaved(next);
@@ -258,7 +288,7 @@ function CommunityForm(
       // the sets (the config is not sent again).
       setBase(next);
       setFailure(
-        `The settings were saved, but the community's lists were not: ${
+        `The settings were saved, but the community's definition was not: ${
           explainRefusal(error)
         }`,
       );
@@ -304,9 +334,14 @@ function CommunityForm(
       <fieldset class="settings-section" disabled={!hasId}>
         <legend class="settings-section__title">Name and moderators</legend>
         <p class="muted">
-          Published as your lists (NIP-51 follow sets), so that other clients
-          see them too.
+          Published as your community definition (kind 34550), so that other
+          clients see it too. Members stay in the moderators' member lists.
         </p>
+        {!props.defined && hasId && (
+          <p class="muted" role="status">
+            This community has no definition yet. Save to publish it.
+          </p>
+        )}
         <label class="field">
           <span class="field__label">Name</span>
           <input

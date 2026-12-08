@@ -130,7 +130,7 @@ export class SsQuery extends SsElement {
       const community = await nodeCommunity(node);
       if (community) {
         values.community = iriRef(
-          addressIri(30000, status.owner, community.id),
+          addressIri(34550, status.owner, community.id),
         );
       }
     }
