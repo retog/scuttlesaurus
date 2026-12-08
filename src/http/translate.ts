@@ -24,6 +24,14 @@ import { errorResponse, HttpError, jsonResponse } from "./respond.ts";
 
 /** Largest text translated, in bytes of UTF-8: the size of a comment. */
 export const MAX_TRANSLATE_TEXT = 16 * 1024;
+/**
+ * Largest request body. JSON lets a client write every character of `q` as a
+ * `\uXXXX` escape (6 bytes for each byte of a 16 KiB ASCII text; a character
+ * outside the BMP is 4 bytes of UTF-8 and two escapes, 12 bytes), so a body
+ * that holds a valid `q` can be 6 times its size, plus the other members.
+ * `q` itself is checked after parsing.
+ */
+export const MAX_TRANSLATE_BODY = MAX_TRANSLATE_TEXT * 6 + 1024;
 /** Requests of one client per minute. */
 export const PER_MINUTE = 20;
 /** Requests of one client per hour. */
@@ -65,8 +73,7 @@ export class TranslateProxy {
     if (config.url === undefined) {
       return errorResponse(404, "this node does not translate");
     }
-    // The text plus the JSON around it and its escapes.
-    const body = await readBody(request, MAX_TRANSLATE_TEXT * 2 + 1024);
+    const body = await readBody(request, MAX_TRANSLATE_BODY);
     const { q, source, target, format } = checkBody(
       parseJsonObject(decodeUtf8Exact(body)),
     );

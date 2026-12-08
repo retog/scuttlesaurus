@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { jsonOf, makeFixture } from "./test_helpers.ts";
 import {
+  MAX_TRANSLATE_BODY,
   MAX_TRANSLATE_TEXT,
   PER_HOUR,
   PER_MINUTE,
@@ -99,6 +100,16 @@ Deno.test("translate: with TRANSLATE_URL the status says so; bad requests are 40
       assertEquals(response.status, code, JSON.stringify(body).slice(0, 80));
       assertStringIncludes((await response.json()).error, message);
     }
+    // A valid q of the full size, every character escaped, is not refused
+    // for the size of its body (it reaches the upstream, which fails here).
+    const escaped = `{"q":"${
+      "\\u0078".repeat(MAX_TRANSLATE_TEXT)
+    }","source":"de","target":"fr"}`;
+    assert(escaped.length > MAX_TRANSLATE_TEXT * 6);
+    assert(escaped.length <= MAX_TRANSLATE_BODY);
+    const full = await fixture.handler(post(escaped));
+    assert(![400, 413].includes(full.status), String(full.status));
+    await full.body?.cancel();
     // A GET is not allowed.
     const get = await fixture.handler(new Request(`${BASE}/api/translate`));
     assertEquals(get.status, 405);
