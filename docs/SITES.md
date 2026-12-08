@@ -1103,8 +1103,12 @@ content, `<div class="ss-translation">` with a note "Machine translation"
 `<div class="ss-translation-text" lang="TARGET">`, and a button
 `data-ss-action="show-original"` labelled "Show original", which removes the
 translation again; while it is shown the action is hidden and the item has
-`data-ss-translated`. Translations are cached per text, source and target. The
-library's strings are English; a site translates them with its own script.
+`data-ss-translated`. Once the translated text is there, the elements showing
+the content are `hidden` (and carry `data-ss-translation-hidden`), so that the
+translation takes their place; while it is being made, and when it failed, the
+content stays visible. "Show original" shows them again. Translations are cached
+per text, source and target. The library's strings are English; a site
+translates them with its own script.
 
 The translator is the first of these that takes the pair of languages:
 

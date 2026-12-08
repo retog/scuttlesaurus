@@ -698,15 +698,20 @@ test("ss-comments: Translate only where needed; the translation below the origin
     const text = translation.querySelector(".ss-translation-text")!;
     assertEquals(text.getAttribute("lang"), "fr");
     assertEquals(text.textContent, "(fr) Die Bohnen sind da");
-    // Below the original, which stays.
-    assertEquals(
-      article(german.id).querySelector(".ss-content")?.nextElementSibling,
-      translation,
-    );
+    // In place of the original, which is hidden while it is shown.
+    const original = article(german.id).querySelector<HTMLElement>(
+      ".ss-content",
+    )!;
+    assertEquals(original.nextElementSibling, translation);
+    assertEquals(original.hidden, true);
     assertEquals(button(german.id)!.hidden, true);
-    // Show original hides it; translating again uses the cache.
+    // Show original brings it back; translating again uses the cache.
     click(translation.querySelector("[data-ss-action=show-original]")!);
     assertEquals(article(german.id).querySelector(".ss-translation"), null);
+    assertEquals(
+      article(german.id).querySelector<HTMLElement>(".ss-content")!.hidden,
+      false,
+    );
     assertEquals(button(german.id)!.hidden, false);
     click(button(german.id)!);
     await wait(20);

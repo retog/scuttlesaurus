@@ -31,9 +31,11 @@
  * Translation (2.13): `data-ss-action="translate"` stays in an item only when
  * a translator can translate the comment into the element's language (the
  * page's, else the browser's) and the comment's `lang` differs from it (an
- * unknown one included). Clicking it shows the translation below the content
- * (`.ss-translation`, with `lang` of the target, the note "Machine
- * translation" and a "Show original" button); translators: `core/translate.ts`.
+ * unknown one included). Clicking it shows the translation in place of the
+ * content, which is hidden while the translation is shown (`.ss-translation`,
+ * with `lang` of the target, the note "Machine translation" and a "Show
+ * original" button that brings the content back); while translating and
+ * after a failure the content stays; translators: `core/translate.ts`.
  *
  * Item actions (`data-ss-action` inside an item): `reply` dispatches
  * `ss-reply` on `document` with `{ event }`; `dismiss` removes the viewer's
@@ -826,9 +828,24 @@ export class SsComments extends SsElement {
       for (const button of buttons) button.hidden = shown;
       if (shown) element.setAttribute("data-ss-translated", "");
       else element.removeAttribute("data-ss-translated");
+      const contents = contentElements(element);
+      // The translation replaces the original once it is there; while it is
+      // being made, or when it failed, the original stays.
+      const replace = shown && state?.text !== undefined && !state.error;
+      for (const content of contents) {
+        if (replace) {
+          if (!(content as HTMLElement).hidden) {
+            (content as HTMLElement).hidden = true;
+            content.setAttribute("data-ss-translation-hidden", "");
+          }
+        } else if (content.hasAttribute("data-ss-translation-hidden")) {
+          (content as HTMLElement).hidden = false;
+          content.removeAttribute("data-ss-translation-hidden");
+        }
+      }
       if (!state || !shown) continue;
       const box = translationMarkup(doc, state);
-      const content = contentElements(element)[0];
+      const content = contents[0];
       if (content?.parentNode) content.after(box);
       else element.append(box);
     }
@@ -987,7 +1004,7 @@ interface TranslationState {
 }
 
 /**
- * The translation shown below a comment's content: the note, the text in
+ * The translation shown in place of a comment's content: the note, the text in
  * paragraphs (plain text, never HTML) with `lang` of the target, and the
  * "Show original" button.
  */
