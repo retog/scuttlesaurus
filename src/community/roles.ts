@@ -18,6 +18,7 @@ import {
   communityAddress,
   computeRoles,
   FOLLOW_SET,
+  legacyModeratorSetId,
   MUTE_LIST,
   ownerOnlySnapshot,
   type RoleSnapshot,
@@ -162,7 +163,8 @@ export class StoreCommunityRoles implements CommunityRoles {
 
   /**
    * Whether a stored event can change a role: the owner's community
-   * definition, a moderator's member set (the owner's included), the owner's
+   * definition, the owner's old moderator set (read while there is no
+   * definition), a moderator's member set (the owner's included), the owner's
    * mute list, or a deletion by the owner or a moderator that may retract one
    * of them.
    *
@@ -188,6 +190,11 @@ export class StoreCommunityRoles implements CommunityRoles {
       case FOLLOW_SET: {
         if (id === undefined) return false;
         const d = event.tags.find((tag) => tag[0] === "d")?.[1];
+        // The owner's old moderator set is read while there is no
+        // definition (`compute.ts`); a recomputation without one is cheap.
+        if (event.kind === FOLLOW_SET && d === legacyModeratorSetId(id)) {
+          return byOwner;
+        }
         if (d !== id) return false;
         return event.kind === COMMUNITY_DEFINITION ? byOwner : mayBeModerator;
       }

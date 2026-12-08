@@ -20,6 +20,14 @@ export const COMMUNITY_DEFINITION = 34550;
 
 const HEX_PUBKEY = /^[0-9a-f]{64}$/;
 
+/**
+ * The `d` of the owner's moderator set of earlier versions (kind 30000). Read
+ * only while the owner has no community definition (`docs/SITES.md`, 2.9).
+ */
+export function legacyModeratorSetId(communityId: string): string {
+  return `${communityId}-moderators`;
+}
+
 /** The community address (`docs/SITES.md`, 2.1): that of the definition. */
 export function communityAddress(owner: string, communityId: string): string {
   return `${COMMUNITY_DEFINITION}:${owner}:${communityId}`;
@@ -31,7 +39,10 @@ export interface RoleSnapshot {
   owner?: string;
   /** The community identifier the snapshot was computed for. */
   communityId?: string;
-  /** Owner first, then the moderators of the definition in tag order. */
+  /**
+   * Owner first, then the moderators of the definition in tag order (of the
+   * owner's old moderator set while there is no definition).
+   */
   moderators: readonly string[];
   /** Moderators and the listed, unmuted members. */
   members: ReadonlySet<string>;
@@ -109,18 +120,34 @@ export async function computeRoles(
     return { ...ownerOnlySnapshot(owner), muted };
   }
 
+  const legacyId = legacyModeratorSetId(communityId);
+  const ownerEvents = await events.query([
+    { kinds: [COMMUNITY_DEFINITION], authors: [owner], "#d": [communityId] },
+    { kinds: [FOLLOW_SET], authors: [owner], "#d": [communityId, legacyId] },
+  ]);
   const definition = newestByAuthor(
-    await events.query([{
-      kinds: [COMMUNITY_DEFINITION],
-      authors: [owner],
-      "#d": [communityId],
-    }]),
+    ownerEvents,
     COMMUNITY_DEFINITION,
     communityId,
   ).get(owner);
+  // Until the owner publishes a definition, a community of an earlier
+  // version keeps its moderators and name from the owner's old sets, so that
+  // an upgrade does not leave it with the owner alone. Once a definition
+  // exists, the old sets are not read.
+  const legacyModerators = definition
+    ? undefined
+    : newestByAuthor(ownerEvents, FOLLOW_SET, legacyId).get(owner);
+  const legacyMembers = definition
+    ? undefined
+    : newestByAuthor(ownerEvents, FOLLOW_SET, communityId).get(owner);
   const moderators = [owner];
-  for (const pubkey of listed(definition, "moderator")) {
-    if (pubkey !== owner) moderators.push(pubkey);
+  const named = definition
+    ? listed(definition, "moderator")
+    : listed(legacyModerators);
+  for (const pubkey of named) {
+    if (pubkey !== owner && !moderators.includes(pubkey)) {
+      moderators.push(pubkey);
+    }
   }
 
   const memberSets = newestByAuthor(
@@ -145,9 +172,11 @@ export async function computeRoles(
     moderators,
     members,
     muted,
-    name: tagValue(definition, "name"),
-    description: tagValue(definition, "description"),
-    image: tagValue(definition, "image"),
+    name: definition
+      ? tagValue(definition, "name")
+      : tagValue(legacyMembers, "title"),
+    description: tagValue(definition ?? legacyMembers, "description"),
+    image: tagValue(definition ?? legacyMembers, "image"),
   };
 }
 

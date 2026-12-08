@@ -275,12 +275,16 @@ which also names the community (`name`, `description`, `image`). The members are
 the moderators and the pubkeys of every moderator's kind 30000 set with `d` =
 `community.id`, except those on the owner's mute list. A moderator the owner has
 muted stays a moderator and a member. Without a community, or without an owner,
-the owner is the only moderator and member.
+the owner is the only moderator and member. While the owner has no definition (a
+community of an earlier version), the moderators come from the owner's old kind
+30000 set with `d` = `<community.id>-moderators`, and the name from the `title`
+of the owner's member set, until a definition is published.
 
 The roles are recomputed, debounced by two seconds, when the definition, one of
-these sets, the owner's mute list or a deletion request of a moderator is
-stored, and after a bookkeeping repair; and at once when the configuration
-changes. A change of roles changes nothing already stored.
+these sets, the owner's old moderator set, the owner's mute list or a deletion
+request of a moderator is stored, and after a bookkeeping repair; and at once
+when the configuration changes. A change of roles changes nothing already
+stored.
 
 ## Discussions (`src/discussions/`)
 

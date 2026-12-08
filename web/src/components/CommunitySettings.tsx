@@ -247,7 +247,9 @@ function CommunityForm(
         next = answer.settings.community
           ? communityDraftOf(answer.settings.community)
           : draft;
-        void refreshStatus();
+        // The status says the node's relay, which the definition names; a
+        // changed config may change it.
+        await refreshStatus();
       }
     } catch (error) {
       const { path, message } = describeSaveError(error, settingOfError);
@@ -275,11 +277,16 @@ function CommunityForm(
             moderators: parseModerators(props.sets.moderators).pubkeys,
           }
           : { name: "", description: "", image: "", moderators: [] };
-        await saveCommunity(
-          next.id,
-          communityEdit(before, after),
-          status.value?.relayUrl,
-        );
+        if (!status.value?.relayUrl) await refreshStatus();
+        const relay = status.value?.relayUrl;
+        // Without the relay the definition would lack its `relay` tag, and
+        // once it exists the form would not offer to publish it again.
+        if (!relay) {
+          throw new Error(
+            "the node's relay address is not known yet. Try saving again.",
+          );
+        }
+        await saveCommunity(next.id, communityEdit(before, after), relay);
       }
       toast("Community saved", "success");
       props.onSaved(next);

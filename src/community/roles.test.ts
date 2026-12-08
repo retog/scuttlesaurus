@@ -114,7 +114,7 @@ Deno.test("moderators are the owner and the definition's moderators, owner first
     });
     // Same d, but not the owner's: ignored.
     await definition(f, other, [other]);
-    // The old moderator set (kind 30000) does not count any more.
+    // With a definition, the old moderator set (kind 30000) does not count.
     await set(f, owner, `${ID}-moderators`, [plain]);
     await f.roles.recompute();
     assertEquals(f.roles.moderators(), [
@@ -410,6 +410,34 @@ Deno.test("concurrent recompute calls share a run", async () => {
     ]);
     assert(f.roles.isMember(a.pubkey));
     assertEquals(changes, 1);
+  } finally {
+    await close(f);
+  }
+});
+
+Deno.test("without a definition, the owner's old sets still name the moderators and the community", async () => {
+  const f = await fixture(4);
+  const [owner, mod1, member, later] = f.people;
+  try {
+    await set(f, owner, `${ID}-moderators`, [mod1]);
+    await set(f, owner, ID, [member], {
+      extra: [["title", "Old garden"], ["description", "From the old set"]],
+    });
+    await f.roles.recompute();
+    assertEquals(f.roles.moderators(), [owner.pubkey, mod1.pubkey]);
+    assertEquals(f.roles.role(mod1.pubkey), "moderator");
+    assertEquals(f.roles.role(member.pubkey), "member");
+    assertEquals(f.roles.info()?.name, "Old garden");
+    assertEquals(f.roles.info()?.description, "From the old set");
+
+    // Once the owner publishes a definition, the old sets are not read.
+    await definition(f, owner, [later], { created_at: NOW + 1 });
+    await f.roles.recompute();
+    assertEquals(f.roles.moderators(), [owner.pubkey, later.pubkey]);
+    assertEquals(f.roles.role(mod1.pubkey), "visitor");
+    assertEquals(f.roles.role(member.pubkey), "member");
+    // The definition has no name: the identifier stands in for it.
+    assertEquals(f.roles.info()?.name, ID);
   } finally {
     await close(f);
   }

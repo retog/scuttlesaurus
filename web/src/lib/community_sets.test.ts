@@ -193,7 +193,6 @@ Deno.test("communityDefinitionWith keeps what it does not change", () => {
     ["d", "garden"],
     ["name", "Garden"],
     ["image", "https://new/", "800x600"],
-    ["relay", "wss://elsewhere/"],
     ["relay", RELAY],
     ["p", A, "wss://hint/", "moderator"],
     ["p", C],
@@ -301,5 +300,40 @@ Deno.test("communityEdit names only what the form changed", () => {
       addModerators: [C],
       removeModerators: [A],
     },
+  );
+});
+
+Deno.test("communityDefinitionWith keeps one relay tag, the node's", () => {
+  const current = definition([
+    ["d", "garden"],
+    ["name", "Garden"],
+    ["relay", "wss://old.example/"],
+    ["p", A, "", "moderator"],
+    ["relay", "wss://old.example/"],
+    ["relay", RELAY],
+  ]);
+  const next = communityDefinitionWith(
+    current,
+    "garden",
+    { fields: {}, addModerators: [], removeModerators: [] },
+    { owner: OWNER, relay: RELAY },
+    NOW,
+  );
+  assertEquals(next?.tags, [
+    ["d", "garden"],
+    ["name", "Garden"],
+    ["relay", RELAY],
+    ["p", A, "", "moderator"],
+  ]);
+  // Already right: nothing to publish.
+  assertEquals(
+    communityDefinitionWith(
+      definition(next!.tags),
+      "garden",
+      { fields: {}, addModerators: [], removeModerators: [] },
+      { owner: OWNER, relay: RELAY },
+      NOW,
+    ),
+    null,
   );
 });

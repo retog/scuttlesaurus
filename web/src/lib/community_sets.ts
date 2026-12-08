@@ -242,7 +242,8 @@ export function communityEdit(
  *   are kept as they are, those removed are dropped, new ones are added as
  *   `["p", <hex>, "", "moderator"]`; the owner is a moderator anyway and is
  *   not listed; `p` tags without that marker are kept;
- * - `relay`, the node's relay, gets a `relay` tag unless one names it.
+ * - `relay`, the node's relay, becomes the one `relay` tag, replacing any
+ *   other (an old address of the node, or duplicates).
  *
  * Without a current definition one is created even when the edit is empty,
  * so that the community has its definition. `null` when nothing changes.
@@ -281,10 +282,16 @@ export function communityDefinitionWith(
   }
 
   const relay = options.relay?.trim();
-  if (relay && !tags.some((tag) => tag[0] === "relay" && tag[1] === relay)) {
-    const at = tags.findIndex((tag) => tag[0] === "p");
+  if (relay) {
+    // One `relay` tag, the node's: readers take the first, so an old
+    // address (the node moved) or a duplicate is replaced, at the place of
+    // the first `relay` tag.
+    const first = tags.findIndex((tag) => tag[0] === "relay");
+    const at = first >= 0 ? first : tags.findIndex((tag) => tag[0] === "p");
     const index = at < 0 ? tags.length : at;
-    tags = [...tags.slice(0, index), ["relay", relay], ...tags.slice(index)];
+    const before = tags.slice(0, index).filter((tag) => tag[0] !== "relay");
+    const after = tags.slice(index).filter((tag) => tag[0] !== "relay");
+    tags = [...before, ["relay", relay], ...after];
   }
 
   if (current && sameTags(tags, current.tags)) return null;

@@ -757,7 +757,8 @@ addressable event of kind 34550 with `d` = `community.id`, whose address is the
 community address. Its tags are those NIP-72 gives a community definition:
 `name`, `description` and `image`, and a `p` tag with the marker `moderator` for
 each moderator. A `relay` tag names the node's relay (its public URL), so that
-other clients know where the posts live:
+other clients know where the posts live; a definition written by the web client
+or the script has exactly one, replacing an older address:
 
 ```json
 {
@@ -788,11 +789,16 @@ which needs a relay that signs and enforces group state.
 
 Earlier versions used the owner's member set (kind 30000) as the community
 address, with the name in its `title` tag and the moderators in a set with `d` =
-`<community.id>-moderators`. Neither is read any more, and comments whose root
-is the old `30000:<owner hex>:<community.id>` address are not hosted any more
-(no row of [2.11](#211-admission-and-removal) matches them). A running node gets
-its definition when the owner saves the community settings of the web client, or
-with `scripts/publish-community.ts` ([ARCHITECTURE.md](ARCHITECTURE.md)).
+`<community.id>-moderators`. Comments whose root is the old
+`30000:<owner hex>:<community.id>` address are not hosted any more (no row of
+[2.11](#211-admission-and-removal) matches them). So that an upgrade does not
+leave such a community with the owner as its only moderator, a node whose owner
+has no definition yet still takes the moderators from the old moderator set and
+the name, description and image from the `title`, `description` and `image` of
+the owner's member set; once the owner has a definition, those are not read. A
+running node gets its definition when the owner saves the community settings of
+the web client, or with `scripts/publish-community.ts`
+([ARCHITECTURE.md](ARCHITECTURE.md)).
 
 ### 2.10 Roles
 
