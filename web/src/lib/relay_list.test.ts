@@ -345,6 +345,7 @@ Deno.test("relay list: network suggestions skip listed, excluded and private rel
     { url: "wss://localhost/", follows: 4, network: 20 },
     { url: "wss://printer.local/", follows: 4, network: 20 },
     { url: "wss://[::1]/", follows: 4, network: 20 },
+    { url: "wss://user:secret@leaky.example/", follows: 4, network: 20 },
     { url: "wss://relay.ditto.pub/", follows: 4, network: 126 },
     { url: "wss://Relay.Damus.io/", follows: 1, network: 2 }, // again
     { url: "wss://nostr.mom/", follows: 3, network: 235 },
@@ -410,6 +411,24 @@ Deno.test("relay list: network relays count current lists, follows first", async
       [
         ["wss://a.example/", 1, 2],
         ["wss://b.example/", 0, 2],
+      ],
+    );
+    // Once my current follow list is deleted, nobody counts as followed.
+    const current = sign(me, 3, {
+      created_at: t + 20,
+      tags: [["p", bob.pubkey], ["p", carol.pubkey]],
+    });
+    await store.add(current);
+    await store.add(sign(me, 5, { tags: [["e", current.id]] }));
+    const afterDeletion = await memory.select(networkRelaysQuery(me.pubkey));
+    assertEquals(
+      afterDeletion.map((row) => [
+        row.relay.value,
+        Number(row.follows.value),
+      ]),
+      [
+        ["wss://a.example/", 0],
+        ["wss://b.example/", 0],
       ],
     );
   } finally {
