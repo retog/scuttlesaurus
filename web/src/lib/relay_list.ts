@@ -356,6 +356,7 @@ export function networkRelaysQuery(pubkey: string): string {
           nostr:kind 3 ;
           nostr:follows ?author .
         ${notSuperseded("?contacts")}
+        ${notDeleted("?contacts")}
         BIND(?author AS ?follow)
       }
     }
@@ -418,7 +419,7 @@ export function networkSuggestions(
 
 /**
  * Whether a relay from somebody else's relay list may be suggested: `wss://`
- * with a host name. IP literals, `localhost` and local-only names are left
+ * with a host name and no credentials. IP literals, `localhost` and local-only names are left
  * out (the replicator resolves names before connecting; the browser cannot).
  */
 export function isSuggestableRelayUrl(url: string): boolean {
@@ -429,6 +430,8 @@ export function isSuggestableRelayUrl(url: string): boolean {
     return false;
   }
   if (parsed.protocol !== "wss:") return false;
+  // Credentials in the URL would be published in the owner's relay list.
+  if (parsed.username || parsed.password) return false;
   const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
   if (!host.includes(".") || host.startsWith("[")) return false;
   if (/^[0-9.]+$/.test(host)) return false;
