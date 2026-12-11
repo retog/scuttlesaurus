@@ -102,8 +102,11 @@ hr {
   border-radius: var(--radius-sm);
 }
 
+/* Not --primary-soft: that is the background of sent message bubbles, active
+   nav items and other highlights, where such a selection would not show. */
 ::selection {
-  background: var(--primary-soft);
+  background: var(--primary);
+  color: var(--on-primary);
 }
 
 .visually-hidden {
