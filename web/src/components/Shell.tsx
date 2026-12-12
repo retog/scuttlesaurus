@@ -8,6 +8,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";
 import {
   Bell,
+  Bookmark,
   BookOpen,
   House,
   LogIn,
@@ -163,6 +164,11 @@ export function Shell({ children }: ShellProps) {
       label: "Messages",
       icon: <Mail size={22} />,
       alert: unreadMessages,
+    });
+    nav.push({
+      to: "/bookmarks",
+      label: "Bookmarks",
+      icon: <Bookmark size={22} />,
     });
   }
   nav.push(

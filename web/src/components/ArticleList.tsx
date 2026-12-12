@@ -5,6 +5,10 @@
  *
  * Used by the Reads view and, with the author restriction, by the Profile view.
  *
+ * Like `PagedList`, it remembers the articles loaded per history entry
+ * (`lib/list_memory.ts`), so Back from an article returns to the same place in
+ * the list rather than to its first page.
+ *
  * @module
  */
 import type { ComponentChildren } from "preact";
@@ -15,6 +19,8 @@ import { Button } from "./Button.tsx";
 import { ArticleCard, type ArticleSummary } from "./ArticleCard.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { Skeleton } from "./Spinner.tsx";
+import { listKey, recallList, rememberList } from "../lib/list_memory.ts";
+import { historyEntry } from "../lib/router.tsx";
 import { articleListSource } from "../lib/read_aloud.ts";
 import { play } from "../lib/speech.ts";
 import { ReadAloudButton } from "./ReadAloud.tsx";
@@ -71,9 +77,24 @@ export function ArticleList(
   const loader = useRef(loadPage);
   loader.current = loadPage;
   const generation = useRef(0);
+  const memoryKey = useRef("");
+  const remember = (rows: ArticleRow[], hasMore: boolean) =>
+    rememberList(memoryKey.current, { rows, end: !hasMore });
 
   useEffect(() => {
     const id = ++generation.current;
+    memoryKey.current = listKey(historyEntry(), `${resetKey}|${pageSize}`);
+    const kept = attempt === 0
+      ? recallList<ArticleRow>(memoryKey.current)
+      : undefined;
+    if (kept && kept.rows.length > 0) {
+      // Back to a list seen before: show what it had, load nothing.
+      setItems([...kept.rows]);
+      setMore(!kept.end);
+      setError(undefined);
+      setState("ready");
+      return;
+    }
     setState("loading");
     setItems([]);
     setError(undefined);
@@ -83,6 +104,7 @@ export function ArticleList(
         setItems(rows);
         setMore(rows.length === pageSize);
         setState("ready");
+        remember(rows, rows.length === pageSize);
       },
       (reason: unknown) => {
         if (id !== generation.current) return;
@@ -101,11 +123,17 @@ export function ArticleList(
     try {
       const rows = await loader.current(last.publishedAt, pageSize);
       if (id !== generation.current) return;
+      const hasMore = rows.length === pageSize;
       setItems((current) => {
         const known = new Set(current.map((row) => row.naddr));
-        return [...current, ...rows.filter((row) => !known.has(row.naddr))];
+        const next = [
+          ...current,
+          ...rows.filter((row) => !known.has(row.naddr)),
+        ];
+        remember(next, hasMore);
+        return next;
       });
-      setMore(rows.length === pageSize);
+      setMore(hasMore);
     } catch (reason) {
       if (id === generation.current) setError(explainError(reason));
     } finally {

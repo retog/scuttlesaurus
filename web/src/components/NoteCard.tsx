@@ -35,6 +35,11 @@ export interface NoteCardProps {
   onLike?: () => void;
   /** Line above the header, e.g. "Replying to @ada" or "Reposted by …". */
   context?: ComponentChildren;
+  /**
+   * Further actions after reply / repost / like, e.g. the bookmark and
+   * share buttons.
+   */
+  extraActions?: ComponentChildren;
 }
 
 /** A note with avatar, author, time, content and action buttons. */
@@ -44,12 +49,12 @@ export function NoteCard(props: NoteCardProps) {
   const showActions = variant !== "compact" &&
     (props.onReply || props.onRepost || props.onLike ||
       props.replyCount !== undefined || props.likeCount !== undefined ||
-      props.repostCount !== undefined);
+      props.repostCount !== undefined || props.extraActions);
 
   const open = (event: MouseEvent) => {
     if (variant === "focused") return;
     const target = event.target as Element;
-    if (target.closest("a, button, video, input, textarea")) return;
+    if (target.closest("a, button, video, input, textarea, dialog")) return;
     if (globalThis.getSelection()?.toString()) return;
     navigate(href);
   };
@@ -121,6 +126,9 @@ export function NoteCard(props: NoteCardProps) {
                 onClick={props.onLike}
                 disabled={!props.onLike}
               />
+              {props.extraActions && (
+                <span class="note-card__extra">{props.extraActions}</span>
+              )}
             </footer>
           )}
         </div>

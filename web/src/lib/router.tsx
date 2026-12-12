@@ -11,7 +11,9 @@
  * `base_path.ts`): links and navigation add the base, the route removes it.
  *
  * Scroll positions are restored on back/forward; pushing a new entry scrolls
- * to the top.
+ * to the top. Lists keep what they had loaded per history entry
+ * (`list_memory.ts`, keyed by {@link historyEntry}), so going back finds the
+ * same rows and the restored position points at the same place.
  *
  * Contract: docs/SITES.md, 2.3 (the web client under `/app/`).
  *
@@ -54,9 +56,42 @@ function remember(): void {
   scrollPositions.set(entryKey, globalThis.scrollY);
 }
 
+/** Key of the current history entry; changes on every navigation. */
+export function historyEntry(): string {
+  return entryKey;
+}
+
+let restoring = 0;
+
+/**
+ * Scroll to `top` once the view is there. A view whose content arrives a
+ * little later (images, a list restored from memory, a first page still
+ * loading) is not tall enough at once, so the scroll is tried again for a
+ * while, until it lands, the reader scrolls, or another navigation comes.
+ */
 function restore(top: number): void {
+  const mine = ++restoring;
+  const deadline = Date.now() + 2000;
+  const stop = () => {
+    if (restoring === mine) restoring++;
+  };
+  const events = ["wheel", "touchstart", "keydown"] as const;
+  for (const name of events) {
+    addEventListener(name, stop, { once: true, passive: true });
+  }
+  const done = () => {
+    for (const name of events) removeEventListener(name, stop);
+  };
+  const attempt = () => {
+    if (mine !== restoring) return done();
+    scrollTo(0, top);
+    if (Math.abs(globalThis.scrollY - top) <= 1 || Date.now() > deadline) {
+      return done();
+    }
+    setTimeout(attempt, 50);
+  };
   // Wait for the new view to render before scrolling.
-  requestAnimationFrame(() => requestAnimationFrame(() => scrollTo(0, top)));
+  requestAnimationFrame(() => requestAnimationFrame(attempt));
 }
 
 history.replaceState({ key: entryKey }, "");

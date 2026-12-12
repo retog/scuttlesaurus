@@ -4,10 +4,16 @@
  * the fallback), with skeletons while loading and a retryable error. It knows
  * nothing about notes; {@link NoteFeed} and the notifications use it.
  *
+ * The rows loaded are remembered per history entry (`lib/list_memory.ts`):
+ * coming back to the list with the browser's Back shows them again at once,
+ * and the router scrolls to where the reader was.
+ *
  * @module
  */
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { listKey, recallList, rememberList } from "../lib/list_memory.ts";
+import { historyEntry } from "../lib/router.tsx";
 import { Button } from "./Button.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { Skeleton } from "./Spinner.tsx";
@@ -67,6 +73,7 @@ export function PagedList<T>(props: PagedListProps<T>) {
   const rows = useRef<T[]>([]);
   const generation = useRef(0);
   const sentinel = useRef<HTMLDivElement>(null);
+  const memoryKey = useRef("");
 
   const run = async (reset: boolean) => {
     const mine = reset ? ++generation.current : generation.current;
@@ -91,12 +98,9 @@ export function PagedList<T>(props: PagedListProps<T>) {
         return true;
       });
       rows.current = [...rows.current, ...fresh];
-      setState({
-        rows: rows.current,
-        end: page.length < pageSize || fresh.length === 0,
-        loading: false,
-        started: true,
-      });
+      const end = page.length < pageSize || fresh.length === 0;
+      setState({ rows: rows.current, end, loading: false, started: true });
+      rememberList(memoryKey.current, { rows: rows.current, end });
       onPage?.(fresh);
     } catch (error) {
       if (mine !== generation.current) return;
@@ -110,7 +114,22 @@ export function PagedList<T>(props: PagedListProps<T>) {
   };
 
   useEffect(() => {
-    void run(true);
+    memoryKey.current = listKey(historyEntry(), resetKey);
+    const kept = recallList<T>(memoryKey.current);
+    if (kept && kept.rows.length > 0) {
+      // Back to a list seen before: show what it had, load nothing.
+      ++generation.current;
+      rows.current = [...kept.rows];
+      setState({
+        rows: rows.current,
+        end: kept.end,
+        loading: false,
+        started: true,
+      });
+      latest.current.onPage?.(rows.current);
+    } else {
+      void run(true);
+    }
     return () => {
       generation.current++;
     };

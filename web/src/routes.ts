@@ -11,6 +11,7 @@
 import type { ComponentType } from "preact";
 import type { RouteName } from "./lib/router.tsx";
 import Article from "./views/Article.tsx";
+import Bookmarks from "./views/Bookmarks.tsx";
 import Gallery from "./views/Gallery.tsx";
 import Home from "./views/Home.tsx";
 import Messages from "./views/Messages.tsx";
@@ -34,6 +35,7 @@ export const VIEWS = {
   write: Write,
   profile: Profile,
   notifications: Notifications,
+  bookmarks: Bookmarks,
   messages: Messages,
   search: Search,
   network: Network,

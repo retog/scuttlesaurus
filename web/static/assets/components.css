@@ -1287,3 +1287,20 @@ body:has(dialog[open]) .signer-status--page {
 .read-aloud__error {
   color: var(--danger);
 }
+
+/* --- Bookmark and share ----------------------------------------------------------- */
+.note-card__extra {
+  display: inline-flex;
+  gap: var(--s-1);
+  margin-left: auto;
+}
+.share-dialog {
+  display: grid;
+  gap: var(--s-4);
+}
+.share-dialog .copy-field__value {
+  word-break: break-all;
+}
+.bookmarks__missing {
+  margin-top: var(--s-4);
+}
