@@ -57,8 +57,10 @@ let loadingFor: string | undefined;
 /** The identity whose list could not be read; not tried again unasked. */
 let failedFor: string | undefined;
 
-/** Why the bookmarks of the signed-in person could not be loaded, if so. */
-export const bookmarksError = signal<string | null>(null);
+/** Why the bookmarks of `viewer` could not be loaded, if so. */
+export const bookmarksError = signal<
+  { viewer: string; message: string } | null
+>(null);
 let queue: Promise<unknown> = Promise.resolve();
 
 const keyOf = (t: BookmarkTarget) => bookmarkTag(t).join(":");
@@ -121,7 +123,7 @@ export function loadBookmarks(force = false): Promise<void> {
     } catch (error) {
       failedFor = me;
       const message = error instanceof Error ? error.message : String(error);
-      bookmarksError.value = message;
+      bookmarksError.value = { viewer: me, message };
       toast(message, "error");
     } finally {
       loading = undefined;

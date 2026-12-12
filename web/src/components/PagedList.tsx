@@ -13,9 +13,14 @@
  * @module
  */
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { listKey, recallList, rememberList } from "../lib/list_memory.ts";
-import { historyEntry } from "../lib/router.tsx";
+import {
+  type AnchorSnapshot,
+  historyEntry,
+  keepAnchor,
+  measureAnchor,
+} from "../lib/router.tsx";
 import { Button } from "./Button.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { Skeleton } from "./Spinner.tsx";
@@ -77,6 +82,9 @@ export function PagedList<T>(props: PagedListProps<T>) {
   const sentinel = useRef<HTMLDivElement>(null);
   const memoryKey = useRef("");
   const ended = useRef(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  /** The first row before a refresh put new rows above it. */
+  const anchor = useRef<AnchorSnapshot | undefined>(undefined);
 
   const run = async (reset: boolean) => {
     const mine = reset ? ++generation.current : generation.current;
@@ -131,6 +139,11 @@ export function PagedList<T>(props: PagedListProps<T>) {
       const have = new Set(rows.current.map(keyOf));
       const fresh = page.filter((row) => !have.has(keyOf(row)));
       if (fresh.length === 0) return;
+      const first = rows.current[0];
+      anchor.current = measureAnchor(
+        listRef.current,
+        first === undefined ? undefined : keyOf(first),
+      );
       rows.current = [...fresh, ...rows.current];
       setState((s) => ({ ...s, rows: rows.current }));
       rememberList(memoryKey.current, {
@@ -166,6 +179,13 @@ export function PagedList<T>(props: PagedListProps<T>) {
       generation.current++;
     };
   }, [resetKey]);
+
+  // New rows from a refresh are rendered: keep the reader where they were.
+  useLayoutEffect(() => {
+    const snapshot = anchor.current;
+    anchor.current = undefined;
+    keepAnchor(snapshot);
+  }, [state.rows]);
 
   const more = !state.end && !state.loading && !state.error &&
     state.rows.length > 0;
@@ -210,8 +230,10 @@ export function PagedList<T>(props: PagedListProps<T>) {
   }
   return (
     <div class="paged-list">
-      <div class={`stack ${props.class ?? ""}`}>
-        {shown.map((row) => <div key={keyOf(row)}>{render(row)}</div>)}
+      <div class={`stack ${props.class ?? ""}`} ref={listRef}>
+        {shown.map((row) => (
+          <div key={keyOf(row)} data-row-key={keyOf(row)}>{render(row)}</div>
+        ))}
       </div>
       {state.loading && <Skeleton shape={skeleton} count={2} />}
       {state.error && (

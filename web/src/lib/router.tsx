@@ -62,6 +62,63 @@ export function historyEntry(): string {
 }
 
 let restoring = 0;
+/** Where a restore still under way is headed; `undefined` when none is. */
+let restoreTop: number | undefined;
+/** The restore that set {@link restoreTop}. */
+let restoreOwner = 0;
+
+/** Where a row was before rows were put above it ({@link measureAnchor}). */
+export interface AnchorSnapshot {
+  el: HTMLElement;
+  /** Its top on screen. */
+  view: number;
+  /** Its top in the page. */
+  page: number;
+  /** The reader (or a restore under way) was at the very top. */
+  atTop: boolean;
+}
+
+/**
+ * Before putting rows above the row `anchorKey` (a `data-row-key` inside
+ * `container`): note where it is. Pass the result to {@link keepAnchor} once
+ * the new rows are rendered.
+ */
+export function measureAnchor(
+  container: HTMLElement | null,
+  anchorKey: string | undefined,
+): AnchorSnapshot | undefined {
+  if (!container || anchorKey === undefined) return undefined;
+  const key = typeof CSS !== "undefined" && CSS.escape
+    ? CSS.escape(anchorKey)
+    : anchorKey;
+  const el = container.querySelector<HTMLElement>(`[data-row-key="${key}"]`);
+  if (!el) return undefined;
+  const view = el.getBoundingClientRect().top;
+  return {
+    el,
+    view,
+    page: view + globalThis.scrollY,
+    atTop: restoreTop !== undefined ? restoreTop <= 0 : globalThis.scrollY <= 0,
+  };
+}
+
+/**
+ * After rows were put above a measured row: keep the reader's place.
+ * Browsers with scroll anchoring (Chrome, Firefox) keep the row where it was
+ * on screen themselves; Safari does not, so whatever it moved on screen is
+ * scrolled back. A restore still under way is moved along by as much as the
+ * row moved in the page. A reader at the very top, or a restore to the top,
+ * stays there and sees the new rows.
+ */
+export function keepAnchor(snapshot: AnchorSnapshot | undefined): void {
+  if (!snapshot || snapshot.atTop || !snapshot.el.isConnected) return;
+  const view = snapshot.el.getBoundingClientRect().top;
+  if (restoreTop !== undefined) {
+    restoreTop += view + globalThis.scrollY - snapshot.page;
+  }
+  const onScreen = view - snapshot.view;
+  if (onScreen !== 0) scrollBy(0, onScreen);
+}
 
 /**
  * Scroll to `top` once the view is there. A view whose content arrives a
@@ -72,6 +129,8 @@ let restoring = 0;
  */
 function restore(top: number): void {
   const mine = ++restoring;
+  restoreTop = top;
+  restoreOwner = mine;
   const deadline = Date.now() + 2000;
   const stop = () => {
     if (restoring === mine) restoring++;
@@ -82,11 +141,13 @@ function restore(top: number): void {
   }
   const done = () => {
     for (const name of events) removeEventListener(name, stop);
+    if (restoreOwner === mine) restoreTop = undefined;
   };
   const attempt = () => {
     if (mine !== restoring) return done();
-    scrollTo(0, top);
-    if (Math.abs(globalThis.scrollY - top) <= 1 || Date.now() > deadline) {
+    const target = restoreTop ?? top;
+    scrollTo(0, target);
+    if (Math.abs(globalThis.scrollY - target) <= 1 || Date.now() > deadline) {
       return done();
     }
     setTimeout(attempt, 50);

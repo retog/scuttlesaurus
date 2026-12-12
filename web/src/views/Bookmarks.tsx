@@ -178,7 +178,10 @@ export default function BookmarksView() {
     );
   }
   const state = bookmarks.value;
-  if ((!state || state.viewer !== me) && bookmarksError.value) {
+  const failure = bookmarksError.value?.viewer === me
+    ? bookmarksError.value.message
+    : undefined;
+  if ((!state || state.viewer !== me) && failure) {
     return (
       <div class="page bookmarks">
         {header}
@@ -191,7 +194,7 @@ export default function BookmarksView() {
             </Button>
           }
         >
-          {bookmarksError.value}
+          {failure}
         </EmptyState>
       </div>
     );

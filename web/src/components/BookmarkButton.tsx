@@ -5,8 +5,11 @@
  *
  * The list is not read for the sake of the button: a signer app would be
  * asked to decrypt on every feed. Until it is read, the button shows no state
- * and the first tap reads it (asking the signer once), then toggles. With a
- * key kept in this browser, which decrypts without asking, it is read at once.
+ * and the first tap means "bookmark this": it reads the list (asking the
+ * signer once) and bookmarks the item, or, when it already was, says so and
+ * leaves it bookmarked. It never removes a bookmark the person could not see.
+ * With a key kept in this browser, which decrypts without asking, the list is
+ * read at once.
  *
  * @module
  */
@@ -21,6 +24,7 @@ import {
 } from "../lib/bookmarks.ts";
 import { canEncrypt, session } from "../lib/session.ts";
 import { IconButton } from "./Button.tsx";
+import { toast } from "./Toast.tsx";
 
 /** Props of {@link BookmarkButton}. */
 export interface BookmarkButtonProps {
@@ -42,13 +46,18 @@ export function BookmarkButton({ target, size = "sm" }: BookmarkButtonProps) {
   const toggle = async () => {
     setBusy(true);
     try {
-      let state = on;
-      if (state === undefined) {
+      if (on === undefined) {
         await loadBookmarks();
-        state = bookmarkState(target);
+        const state = bookmarkState(target);
         if (state === undefined) return; // could not be read; told by a toast
+        if (state) {
+          toast("Already bookmarked. Only you can see it.", "info");
+          return;
+        }
+        await setBookmark(target, true);
+        return;
       }
-      await setBookmark(target, !state);
+      await setBookmark(target, !on);
     } finally {
       setBusy(false);
     }

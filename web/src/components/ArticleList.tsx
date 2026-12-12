@@ -13,7 +13,7 @@
  * @module
  */
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ArticleRow } from "../lib/articles.ts";
 import { explainError } from "../lib/articles.ts";
 import { Button } from "./Button.tsx";
@@ -21,7 +21,12 @@ import { ArticleCard, type ArticleSummary } from "./ArticleCard.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { Skeleton } from "./Spinner.tsx";
 import { listKey, recallList, rememberList } from "../lib/list_memory.ts";
-import { historyEntry } from "../lib/router.tsx";
+import {
+  type AnchorSnapshot,
+  historyEntry,
+  keepAnchor,
+  measureAnchor,
+} from "../lib/router.tsx";
 import { articleListSource } from "../lib/read_aloud.ts";
 import { play } from "../lib/speech.ts";
 import { ReadAloudButton } from "./ReadAloud.tsx";
@@ -80,6 +85,14 @@ export function ArticleList(
   const generation = useRef(0);
   const memoryKey = useRef("");
   const shown = useRef<ArticleRow[]>([]);
+  const listRef = useRef<HTMLDivElement>(null);
+  /** The first article before a refresh put new ones above it. */
+  const anchor = useRef<AnchorSnapshot | undefined>(undefined);
+  useLayoutEffect(() => {
+    const snapshot = anchor.current;
+    anchor.current = undefined;
+    keepAnchor(snapshot);
+  }, [items]);
   const show = (rows: ArticleRow[], hasMore: boolean) => {
     shown.current = rows;
     setItems(rows);
@@ -107,7 +120,12 @@ export function ArticleList(
         (rows) => {
           if (id !== generation.current) return;
           const next = merge(shown.current, rows, true);
-          if (next.length !== shown.current.length) show(next, !kept.end);
+          if (next.length === shown.current.length) return;
+          anchor.current = measureAnchor(
+            listRef.current,
+            shown.current[0]?.naddr,
+          );
+          show(next, !kept.end);
         },
         () => {
           // the remembered articles are on screen
@@ -185,9 +203,11 @@ export function ArticleList(
           />
         </div>
       )}
-      <div class="stack">
+      <div class="stack" ref={listRef}>
         {items.map((row) => (
-          <ArticleCard key={row.naddr} article={toSummary(row)} />
+          <div key={row.naddr} data-row-key={row.naddr}>
+            <ArticleCard article={toSummary(row)} />
+          </div>
         ))}
       </div>
       {error && (
