@@ -690,15 +690,16 @@ export async function signRemote(
 }
 
 /**
- * NIP-44 encryption or decryption by the remote signer, for private messages
- * (NIP-17): `nip44_encrypt` or `nip44_decrypt` with the peer's pubkey. Shown
- * in {@link pendingSignatures} like a signature. Throws a
- * {@link RemoteSignerError}.
+ * NIP-44 encryption or decryption by the remote signer: `nip44_encrypt` or
+ * `nip44_decrypt` with the peer's pubkey, for private messages (NIP-17) or
+ * for `purpose` ("your bookmarks"). Shown in {@link pendingSignatures} like a
+ * signature. Throws a {@link RemoteSignerError}.
  */
 export async function cryptRemote(
   method: "nip44_encrypt" | "nip44_decrypt",
   peer: string,
   text: string,
+  purpose = "a private message",
 ): Promise<string> {
   const current = active;
   if (!current) {
@@ -709,9 +710,9 @@ export async function cryptRemote(
   }
   const entry: PendingSignature = {
     id: ++counter,
-    what: method === "nip44_encrypt"
-      ? "encrypting a private message"
-      : "decrypting a private message",
+    what: `${
+      method === "nip44_encrypt" ? "encrypting" : "decrypting"
+    } ${purpose}`,
     startedAt: Date.now(),
   };
   pendingSignatures.value = [...pendingSignatures.value, entry];

@@ -39,8 +39,31 @@ function same(tag: Tag, wanted: string[]): boolean {
   return tag[0] === wanted[0] && tag[1] === wanted[1];
 }
 
+/**
+ * Whether the tag is a bookmark this client shows: a note by id, or an
+ * article (kind 30023) by address. Other `a` tags a client may keep in the
+ * list (bookmarked lists, say) stay in it, unshown.
+ */
 function isBookmark(tag: Tag): boolean {
-  return (tag[0] === "e" || tag[0] === "a") && Boolean(tag[1]);
+  if (!tag[1]) return false;
+  if (tag[0] === "e") return true;
+  return tag[0] === "a" && tag[1].startsWith(`${ARTICLE_KIND}:`);
+}
+
+/**
+ * The most bytes a NIP-44 plaintext may have. A private part beyond it could
+ * not be encrypted, and the error would say nothing useful.
+ */
+export const MAX_PRIVATE_BYTES = 65535;
+
+/** The private part as it is encrypted: a JSON array of tags. */
+export function privatePlaintext(privateTags: readonly Tag[]): string {
+  return JSON.stringify(privateTags);
+}
+
+/** Whether `plaintext` is too long for NIP-44. */
+export function tooLongForNip44(plaintext: string): boolean {
+  return new TextEncoder().encode(plaintext).length > MAX_PRIVATE_BYTES;
 }
 
 /**

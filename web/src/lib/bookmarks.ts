@@ -3,7 +3,11 @@
  * NIP-51 bookmark list (kind 10003), encrypted to themselves
  * (`bookmark_list.ts`). Nobody else sees them, unlike likes.
  *
- * The list is read once per identity; toggling a bookmark updates the state at
+ * The list is read once per identity, and only when it is needed: a signer
+ * app or an extension is asked to decrypt it when the person opens their
+ * bookmarks or taps a bookmark button, not on every feed; a key kept in this
+ * browser decrypts without asking, so there the list is read at once
+ * ({@link bookmarksAreCheap}). Toggling a bookmark updates the state at
  * once, then reads the newest list again, changes exactly that one item and
  * publishes the next version (one change at a time). The state rolls back
  * with a toast when that fails.
@@ -20,12 +24,25 @@ import {
   type BookmarkTarget,
   isLegacyContent,
   parsePrivate,
+  privatePlaintext,
+  tooLongForNip44,
 } from "./bookmark_list.ts";
 import { type Event, fetchEvents } from "./relay.ts";
 import { canEncrypt, crypt, publish, session } from "./session.ts";
 import { openLogin } from "./ui.ts";
 
 export type { BookmarkTarget } from "./bookmark_list.ts";
+
+/** What the signer is told it decrypts or encrypts. */
+const PURPOSE = "your bookmarks";
+
+/**
+ * Whether reading the list costs the person nothing: a key kept in this
+ * browser decrypts by itself, while a signer app or an extension may ask.
+ */
+export function bookmarksAreCheap(): boolean {
+  return session.value?.mode === "local";
+}
 
 /** The loaded bookmarks of `viewer`, newest first. */
 interface State {
@@ -70,7 +87,9 @@ async function partsOf(
     );
   }
   return {
-    privateTags: parsePrivate(await crypt("decrypt", me, content)),
+    privateTags: parsePrivate(
+      await crypt("decrypt", me, content, PURPOSE),
+    ),
     publicTags,
   };
 }
@@ -163,6 +182,13 @@ export function setBookmark(
         on,
       );
       if (next) {
+        const plaintext = privatePlaintext(next.privateTags);
+        if (tooLongForNip44(plaintext)) {
+          throw new Error(
+            "Your bookmark list is full: the encrypted part cannot grow " +
+              "beyond 64 KB. Remove some bookmarks to add new ones.",
+          );
+        }
         await publish({
           kind: BOOKMARK_LIST_KIND,
           created_at: Math.max(
@@ -170,7 +196,7 @@ export function setBookmark(
             (list?.created_at ?? 0) + 1,
           ),
           content: next.privateTags.length > 0
-            ? await crypt("encrypt", me, JSON.stringify(next.privateTags))
+            ? await crypt("encrypt", me, plaintext, PURPOSE)
             : "",
           tags: next.publicTags,
         });

@@ -6,7 +6,9 @@
  *
  * The rows loaded are remembered per history entry (`lib/list_memory.ts`):
  * coming back to the list with the browser's Back shows them again at once,
- * and the router scrolls to where the reader was.
+ * and the router scrolls to where the reader was. The first page is then
+ * loaded again behind them, and rows it has that the list lacks (posted or
+ * arrived meanwhile) go to the top.
  *
  * @module
  */
@@ -74,6 +76,7 @@ export function PagedList<T>(props: PagedListProps<T>) {
   const generation = useRef(0);
   const sentinel = useRef<HTMLDivElement>(null);
   const memoryKey = useRef("");
+  const ended = useRef(false);
 
   const run = async (reset: boolean) => {
     const mine = reset ? ++generation.current : generation.current;
@@ -99,6 +102,7 @@ export function PagedList<T>(props: PagedListProps<T>) {
       });
       rows.current = [...rows.current, ...fresh];
       const end = page.length < pageSize || fresh.length === 0;
+      ended.current = end;
       setState({ rows: rows.current, end, loading: false, started: true });
       rememberList(memoryKey.current, { rows: rows.current, end });
       onPage?.(fresh);
@@ -113,13 +117,40 @@ export function PagedList<T>(props: PagedListProps<T>) {
     }
   };
 
+  /**
+   * Load the first page again behind remembered rows and put what is new at
+   * the top. Pages are newest first, so a row the list lacks is newer than
+   * what it has (or was missing, which is as good a reason to show it).
+   */
+  const refresh = async () => {
+    const mine = generation.current;
+    const { load, keyOf, onPage } = latest.current;
+    try {
+      const page = await load(undefined);
+      if (mine !== generation.current) return;
+      const have = new Set(rows.current.map(keyOf));
+      const fresh = page.filter((row) => !have.has(keyOf(row)));
+      if (fresh.length === 0) return;
+      rows.current = [...fresh, ...rows.current];
+      setState((s) => ({ ...s, rows: rows.current }));
+      rememberList(memoryKey.current, {
+        rows: rows.current,
+        end: ended.current,
+      });
+      onPage?.(fresh);
+    } catch {
+      // the remembered rows are on screen; new ones come with the next visit
+    }
+  };
+
   useEffect(() => {
     memoryKey.current = listKey(historyEntry(), resetKey);
     const kept = recallList<T>(memoryKey.current);
     if (kept && kept.rows.length > 0) {
-      // Back to a list seen before: show what it had, load nothing.
+      // Back to a list seen before: show what it had, then look for new rows.
       ++generation.current;
       rows.current = [...kept.rows];
+      ended.current = kept.end;
       setState({
         rows: rows.current,
         end: kept.end,
@@ -127,6 +158,7 @@ export function PagedList<T>(props: PagedListProps<T>) {
         started: true,
       });
       latest.current.onPage?.(rows.current);
+      void refresh();
     } else {
       void run(true);
     }

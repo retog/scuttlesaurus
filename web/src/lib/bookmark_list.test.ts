@@ -6,6 +6,8 @@ import {
   bookmarkListWith,
   isLegacyContent,
   parsePrivate,
+  privatePlaintext,
+  tooLongForNip44,
 } from "./bookmark_list.ts";
 
 const A = "a".repeat(64);
@@ -73,6 +75,19 @@ Deno.test("bookmarkedTargets: newest first, no repeats, other tags ignored", () 
       { type: "note", id: C },
     ],
   );
+});
+
+Deno.test("bookmarkedTargets: only article addresses count as articles", () => {
+  assertEquals(
+    bookmarkedTargets([["a", `30001:${B}:lists`], ["a", ART]], []),
+    [{ type: "article", address: ART }],
+  );
+});
+
+Deno.test("tooLongForNip44: the private part has a size limit", () => {
+  assertEquals(tooLongForNip44(privatePlaintext([["e", A]])), false);
+  const many = Array.from({ length: 1000 }, () => ["e", A]);
+  assertEquals(tooLongForNip44(privatePlaintext(many)), true);
 });
 
 Deno.test("parsePrivate: a tag array, empty, or an error", () => {

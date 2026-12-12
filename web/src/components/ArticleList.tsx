@@ -7,7 +7,8 @@
  *
  * Like `PagedList`, it remembers the articles loaded per history entry
  * (`lib/list_memory.ts`), so Back from an article returns to the same place in
- * the list rather than to its first page.
+ * the list rather than to its first page; the first page is loaded again
+ * behind them and new articles go to the top.
  *
  * @module
  */
@@ -78,8 +79,18 @@ export function ArticleList(
   loader.current = loadPage;
   const generation = useRef(0);
   const memoryKey = useRef("");
-  const remember = (rows: ArticleRow[], hasMore: boolean) =>
+  const shown = useRef<ArticleRow[]>([]);
+  const show = (rows: ArticleRow[], hasMore: boolean) => {
+    shown.current = rows;
+    setItems(rows);
+    setMore(hasMore);
     rememberList(memoryKey.current, { rows, end: !hasMore });
+  };
+  const merge = (current: ArticleRow[], rows: ArticleRow[], atTop: boolean) => {
+    const known = new Set(current.map((row) => row.naddr));
+    const fresh = rows.filter((row) => !known.has(row.naddr));
+    return atTop ? [...fresh, ...current] : [...current, ...fresh];
+  };
 
   useEffect(() => {
     const id = ++generation.current;
@@ -88,11 +99,20 @@ export function ArticleList(
       ? recallList<ArticleRow>(memoryKey.current)
       : undefined;
     if (kept && kept.rows.length > 0) {
-      // Back to a list seen before: show what it had, load nothing.
-      setItems([...kept.rows]);
-      setMore(!kept.end);
+      // Back to a list seen before: show what it had, then look for new ones.
+      show([...kept.rows], !kept.end);
       setError(undefined);
       setState("ready");
+      loader.current(undefined, pageSize).then(
+        (rows) => {
+          if (id !== generation.current) return;
+          const next = merge(shown.current, rows, true);
+          if (next.length !== shown.current.length) show(next, !kept.end);
+        },
+        () => {
+          // the remembered articles are on screen
+        },
+      );
       return;
     }
     setState("loading");
@@ -101,10 +121,8 @@ export function ArticleList(
     loader.current(undefined, pageSize).then(
       (rows) => {
         if (id !== generation.current) return;
-        setItems(rows);
-        setMore(rows.length === pageSize);
+        show(rows, rows.length === pageSize);
         setState("ready");
-        remember(rows, rows.length === pageSize);
       },
       (reason: unknown) => {
         if (id !== generation.current) return;
@@ -123,17 +141,7 @@ export function ArticleList(
     try {
       const rows = await loader.current(last.publishedAt, pageSize);
       if (id !== generation.current) return;
-      const hasMore = rows.length === pageSize;
-      setItems((current) => {
-        const known = new Set(current.map((row) => row.naddr));
-        const next = [
-          ...current,
-          ...rows.filter((row) => !known.has(row.naddr)),
-        ];
-        remember(next, hasMore);
-        return next;
-      });
-      setMore(hasMore);
+      show(merge(shown.current, rows, false), rows.length === pageSize);
     } catch (reason) {
       if (id === generation.current) setError(explainError(reason));
     } finally {

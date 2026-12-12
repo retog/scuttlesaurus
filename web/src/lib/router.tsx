@@ -67,7 +67,8 @@ let restoring = 0;
  * Scroll to `top` once the view is there. A view whose content arrives a
  * little later (images, a list restored from memory, a first page still
  * loading) is not tall enough at once, so the scroll is tried again for a
- * while, until it lands, the reader scrolls, or another navigation comes.
+ * while, until it lands, the reader scrolls (wheel, touch, a press on the
+ * scrollbar, a key), or another navigation comes.
  */
 function restore(top: number): void {
   const mine = ++restoring;
@@ -75,7 +76,7 @@ function restore(top: number): void {
   const stop = () => {
     if (restoring === mine) restoring++;
   };
-  const events = ["wheel", "touchstart", "keydown"] as const;
+  const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
   for (const name of events) {
     addEventListener(name, stop, { once: true, passive: true });
   }
