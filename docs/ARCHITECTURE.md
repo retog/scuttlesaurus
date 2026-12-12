@@ -652,11 +652,27 @@ Blossom and the relay keep their paths at the root of the origin.
 | `/write`, `/write/<naddr>`        | Article editor                                                                     |
 | `/p/<npub>`                       | Profile: notes, articles, following                                                |
 | `/notifications`                  | Replies, mentions and reactions                                                    |
+| `/bookmarks`                      | The signed-in person's private bookmarks: notes and articles                       |
 | `/search`                         | People, notes and articles                                                         |
 | `/network`                        | The node: social graph, relays, replication, SPARQL console                        |
 | `/messages`, `/messages/<npub>,…` | Private messages: conversations, and one conversation                              |
 | `/settings`                       | Owner settings: the node, discussions, the community, relay list; private messages |
 | `/share`                          | Share target: what another app shared, as the draft of a new note                  |
+
+**Sharing, bookmarks, going back.** Every note and article has a share button
+(`components/ShareButton.tsx`, `lib/share_links.ts`) that offers two things to
+copy: the entity's address on this node (`https://<node>/n/nevent1…`,
+`…/a/naddr1…`, under `/app/` next to a site) and its Nostr ID
+(`nostr:nevent1…`/`nostr:naddr1…` with the node's relay as hint), plus the
+device's share sheet where there is one. Bookmarks are private and separate from
+likes, which everybody sees: they live in the person's NIP-51 bookmark list
+(kind 10003), in its NIP-44-encrypted `content`, encrypted to their own key
+(`lib/bookmark_list.ts`, `lib/bookmarks.ts`). Public items another client put in
+the list's tags are shown and kept; a list encrypted the old NIP-04 way is never
+overwritten. Paged lists (`PagedList`, `ArticleList`) remember the rows they
+loaded per history entry (`lib/list_memory.ts`), so Back from a note or an
+article shows the same rows and the router restores the scroll position
+(retrying until the restored list is tall enough).
 
 **Settings and profiles for sites.** For the owner, the settings page has a
 section for discussions (`components/DiscussionSettings.tsx`: origins, visitor

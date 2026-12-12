@@ -5,16 +5,28 @@
  *
  * Used by the Reads view and, with the author restriction, by the Profile view.
  *
+ * Like `PagedList`, it remembers the articles loaded per history entry
+ * (`lib/list_memory.ts`), so Back from an article returns to the same place in
+ * the list rather than to its first page; the first page is loaded again
+ * behind them and new articles go to the top.
+ *
  * @module
  */
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ArticleRow } from "../lib/articles.ts";
 import { explainError } from "../lib/articles.ts";
 import { Button } from "./Button.tsx";
 import { ArticleCard, type ArticleSummary } from "./ArticleCard.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { Skeleton } from "./Spinner.tsx";
+import { listKey, recallList, rememberList } from "../lib/list_memory.ts";
+import {
+  type AnchorSnapshot,
+  historyEntry,
+  keepAnchor,
+  measureAnchor,
+} from "../lib/router.tsx";
 import { articleListSource } from "../lib/read_aloud.ts";
 import { play } from "../lib/speech.ts";
 import { ReadAloudButton } from "./ReadAloud.tsx";
@@ -71,17 +83,63 @@ export function ArticleList(
   const loader = useRef(loadPage);
   loader.current = loadPage;
   const generation = useRef(0);
+  const memoryKey = useRef("");
+  const shown = useRef<ArticleRow[]>([]);
+  const listRef = useRef<HTMLDivElement>(null);
+  /** The first article before a refresh put new ones above it. */
+  const anchor = useRef<AnchorSnapshot | undefined>(undefined);
+  useLayoutEffect(() => {
+    const snapshot = anchor.current;
+    anchor.current = undefined;
+    keepAnchor(snapshot);
+  }, [items]);
+  const show = (rows: ArticleRow[], hasMore: boolean) => {
+    shown.current = rows;
+    setItems(rows);
+    setMore(hasMore);
+    rememberList(memoryKey.current, { rows, end: !hasMore });
+  };
+  const merge = (current: ArticleRow[], rows: ArticleRow[], atTop: boolean) => {
+    const known = new Set(current.map((row) => row.naddr));
+    const fresh = rows.filter((row) => !known.has(row.naddr));
+    return atTop ? [...fresh, ...current] : [...current, ...fresh];
+  };
 
   useEffect(() => {
     const id = ++generation.current;
+    memoryKey.current = listKey(historyEntry(), `${resetKey}|${pageSize}`);
+    const kept = attempt === 0
+      ? recallList<ArticleRow>(memoryKey.current)
+      : undefined;
+    if (kept && kept.rows.length > 0) {
+      // Back to a list seen before: show what it had, then look for new ones.
+      show([...kept.rows], !kept.end);
+      setError(undefined);
+      setState("ready");
+      loader.current(undefined, pageSize).then(
+        (rows) => {
+          if (id !== generation.current) return;
+          const next = merge(shown.current, rows, true);
+          if (next.length === shown.current.length) return;
+          anchor.current = measureAnchor(
+            listRef.current,
+            shown.current[0]?.naddr,
+          );
+          show(next, !kept.end);
+        },
+        () => {
+          // the remembered articles are on screen
+        },
+      );
+      return;
+    }
     setState("loading");
     setItems([]);
     setError(undefined);
     loader.current(undefined, pageSize).then(
       (rows) => {
         if (id !== generation.current) return;
-        setItems(rows);
-        setMore(rows.length === pageSize);
+        show(rows, rows.length === pageSize);
         setState("ready");
       },
       (reason: unknown) => {
@@ -101,11 +159,7 @@ export function ArticleList(
     try {
       const rows = await loader.current(last.publishedAt, pageSize);
       if (id !== generation.current) return;
-      setItems((current) => {
-        const known = new Set(current.map((row) => row.naddr));
-        return [...current, ...rows.filter((row) => !known.has(row.naddr))];
-      });
-      setMore(rows.length === pageSize);
+      show(merge(shown.current, rows, false), rows.length === pageSize);
     } catch (reason) {
       if (id === generation.current) setError(explainError(reason));
     } finally {
@@ -149,9 +203,11 @@ export function ArticleList(
           />
         </div>
       )}
-      <div class="stack">
+      <div class="stack" ref={listRef}>
         {items.map((row) => (
-          <ArticleCard key={row.naddr} article={toSummary(row)} />
+          <div key={row.naddr} data-row-key={row.naddr}>
+            <ArticleCard article={toSummary(row)} />
+          </div>
         ))}
       </div>
       {error && (

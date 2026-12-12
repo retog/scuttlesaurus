@@ -1,7 +1,8 @@
 /**
  * A note in a list: {@link NoteCard} with its counts from the shared note
  * state, reply / repost / like wired to the actions, "Reposted by …" above
- * reposts, and on the viewer's own notes a pin / unpin button (NIP-51 pinned
+ * reposts, a private bookmark and a share button, and on the viewer's own
+ * notes a pin / unpin button (NIP-51 pinned
  * notes, shown on their profile) and a delete button (with confirmation).
  *
  * @module
@@ -25,6 +26,8 @@ import { session } from "../lib/session.ts";
 import { speakingKey } from "../lib/speech.ts";
 import { openCompose } from "../lib/ui.ts";
 import { AuthorName } from "./AuthorName.tsx";
+import { BookmarkButton } from "./BookmarkButton.tsx";
+import { ShareButton } from "./ShareButton.tsx";
 import { Button, IconButton } from "./Button.tsx";
 import { Modal } from "./Modal.tsx";
 import { NoteCard } from "./NoteCard.tsx";
@@ -113,6 +116,19 @@ export function NoteItem(
         onReply={() => openCompose(event)}
         onRepost={() => void toggleRepost(event)}
         onLike={() => void toggleLike(event)}
+        extraActions={
+          <>
+            <BookmarkButton target={{ type: "note", id: note.id }} />
+            <ShareButton
+              target={{
+                type: "note",
+                id: note.id,
+                author: note.pubkey,
+                kind: note.kind,
+              }}
+            />
+          </>
+        }
       />
       {(myRepost || ownNote) && (
         <div class="note-item__delete">

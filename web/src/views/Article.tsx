@@ -1,13 +1,15 @@
 /**
  * The article reader: cover, title and standfirst, byline, the body in the
- * reading typeface, actions (like, copy link, edit and delete for the
- * author), then the comments.
+ * reading typeface, actions (like, private bookmark, share, edit and delete
+ * for the author), then the comments.
  *
  * @module
  */
-import { Heart, Link as LinkIcon, Pencil } from "lucide-preact";
+import { Heart, Pencil } from "lucide-preact";
 import { useState } from "preact/hooks";
 import { AuthorName } from "../components/AuthorName.tsx";
+import { BookmarkButton } from "../components/BookmarkButton.tsx";
+import { ShareButton } from "../components/ShareButton.tsx";
 import { Avatar } from "../components/Avatar.tsx";
 import { Button, IconButton } from "../components/Button.tsx";
 import {
@@ -33,8 +35,9 @@ import {
 import { dateOnly, readingTime } from "../lib/format.ts";
 import { useAsync, useDocumentTitle } from "../lib/hooks.ts";
 import { status } from "../lib/node.ts";
-import { articlePath, decodeNip19 } from "../lib/nostr.ts";
-import { appHref, Link, navigate, useRoute } from "../lib/router.tsx";
+import { articleAddress } from "../lib/bookmark_list.ts";
+import { decodeNip19 } from "../lib/nostr.ts";
+import { Link, navigate, useRoute } from "../lib/router.tsx";
 import { canSign, session } from "../lib/session.ts";
 import { openLogin } from "../lib/ui.ts";
 import { articleItem } from "../lib/read_aloud.ts";
@@ -117,18 +120,6 @@ export default function ArticleView() {
     }
   };
 
-  const copyLink = async () => {
-    const url =
-      new URL(appHref(articlePath(data.naddr)), globalThis.location.origin)
-        .href;
-    try {
-      await navigator.clipboard.writeText(url);
-      toast("Link copied", "success");
-    } catch {
-      toast(url, "info");
-    }
-  };
-
   return (
     <div class="page">
       <article class="article" aria-labelledby="article-title">
@@ -202,10 +193,17 @@ export default function ArticleView() {
             label="Listen to this article"
             onStart={() => playItem("Article", () => articleItem(data))}
           />
-          <IconButton
-            label="Copy link"
-            icon={<LinkIcon size={18} aria-hidden="true" />}
-            onClick={copyLink}
+          <BookmarkButton
+            size="md"
+            target={{
+              type: "article",
+              address: articleAddress(data.pubkey, data.identifier),
+            }}
+          />
+          <ShareButton
+            size="md"
+            target={{ type: "article", naddr: data.naddr }}
+            title={data.title}
           />
           {mine && (
             <span class="article__owner">

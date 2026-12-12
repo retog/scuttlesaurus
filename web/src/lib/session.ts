@@ -490,12 +490,14 @@ export function canEncrypt(): boolean {
 
 /**
  * NIP-44 encryption (`encrypt`) or decryption (`decrypt`) between the
- * current identity and `peer`, for private messages (NIP-17).
+ * current identity and `peer`: for private messages (NIP-17), or for
+ * `purpose` ("your bookmarks"), which a signer app shows while it works.
  */
 export async function crypt(
   direction: "encrypt" | "decrypt",
   peer: string,
   text: string,
+  purpose = "a private message",
 ): Promise<string> {
   const current = session.value;
   if (!current || current.mode === "readonly") {
@@ -505,7 +507,10 @@ export async function crypt(
     const provider = globalThis.window?.nostr?.nip44;
     if (!provider) {
       throw new Error(
-        "Your Nostr extension does not offer NIP-44 encryption, which private messages need",
+        "Your Nostr extension does not offer NIP-44 encryption, which is " +
+          `needed for ${
+            purpose === "a private message" ? "private messages" : purpose
+          }`,
       );
     }
     return direction === "encrypt"
@@ -517,6 +522,7 @@ export async function crypt(
       direction === "encrypt" ? "nip44_encrypt" : "nip44_decrypt",
       peer,
       text,
+      purpose,
     );
   }
   const secret = sessionPolicy.allowLocal ? read(SECRET_KEY) : null;
