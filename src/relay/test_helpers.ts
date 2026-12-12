@@ -17,6 +17,7 @@ import type {
   CommunityRoles,
   Config,
   Discussions,
+  Engagement,
   EventListenerInfo,
   EventStore,
   NostrEvent,
@@ -222,6 +223,16 @@ export class FakeEventStore implements EventStore {
   }
 
   relayScores(_pubkeys: string[]): Promise<Map<string, Map<string, number>>> {
+    return Promise.resolve(new Map());
+  }
+
+  engagement(
+    _since: number,
+  ): Promise<Map<string, Map<string, Engagement>>> {
+    return Promise.resolve(new Map());
+  }
+
+  lastActive(): Promise<Map<string, number>> {
     return Promise.resolve(new Map());
   }
 

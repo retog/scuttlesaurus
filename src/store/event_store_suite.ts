@@ -828,6 +828,62 @@ export function defineEventStoreTests(label: string, open: OpenStore): void {
     });
   });
 
+  test("engagement counts reactions, reposts and zaps since a time; lastActive", async () => {
+    await withStore(async (store) => {
+      const note = sign(bob, 1, { content: "hi", created_at: NOW - 100 });
+      const old = sign(alice, 7, {
+        content: "+",
+        tags: [["e", note.id], ["p", bob.pubkey]],
+        created_at: NOW - 10 * DAY,
+      });
+      const reaction = sign(alice, 7, {
+        content: "+",
+        tags: [["e", note.id], ["p", bob.pubkey]],
+        created_at: NOW - 50,
+      });
+      const repost = sign(alice, 6, {
+        tags: [["e", note.id], ["p", bob.pubkey]],
+        created_at: NOW - 40,
+      });
+      const retracted = sign(alice, 16, {
+        tags: [["e", note.id], ["p", carol.pubkey], ["k", "1"]],
+        created_at: NOW - 30,
+      });
+      // A zap receipt is signed by the recipient's wallet service, here carol.
+      const zap = sign(carol, 9735, {
+        tags: [["p", bob.pubkey], ["P", alice.pubkey], ["e", note.id]],
+        created_at: NOW - 20,
+      });
+      const self = sign(alice, 7, {
+        content: "+",
+        tags: [["e", note.id], ["p", alice.pubkey]],
+        created_at: NOW - 10,
+      });
+      await addAll(store, [note, old, reaction, repost, retracted, zap, self]);
+      await store.add(
+        sign(alice, 5, { tags: [["e", retracted.id]], created_at: NOW - 5 }),
+      );
+
+      const result = await store.engagement(NOW - DAY);
+      assertEquals([...result.keys()], [alice.pubkey]);
+      assertEquals(
+        Object.fromEntries(result.get(alice.pubkey)!),
+        { [bob.pubkey]: { reactions: 1, reposts: 1, zaps: 1 } },
+      );
+      assertEquals(
+        (await store.engagement(NOW - 30 * DAY))
+          .get(alice.pubkey)!.get(bob.pubkey)!.reactions,
+        2,
+      );
+
+      const last = await store.lastActive();
+      assertEquals(last.get(alice.pubkey), NOW - 5);
+      assertEquals(last.get(bob.pubkey), NOW - 100);
+      assertEquals(last.get(carol.pubkey), NOW - 20);
+      assertEquals(last.size, 3);
+    });
+  });
+
   test("follows chunks large inputs", async () => {
     await withStore(async (store) => {
       const many = identities(700);

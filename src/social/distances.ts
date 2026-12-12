@@ -1,10 +1,14 @@
 /**
- * Breadth-first social distances from the owner over follow lists (NIP-02),
- * leaving out the owner's public mute list (NIP-51, kind 10000) and capping
- * the number of authors. A pure function of what the store answers, so it is
- * tested without any I/O of its own.
+ * Which authors the node keeps, and at which distance in follow hops from the
+ * owner. Everybody within `hops` follow hops (NIP-02) is a candidate, minus the
+ * owner's public mute list (NIP-51, kind 10000). When the candidates do not all
+ * fit under `maxAuthors`, a weight that cascades from the owner decides which
+ * are kept. A pure function of what the store answers, so it is tested without
+ * any I/O of its own. Contract: `docs/ARCHITECTURE.md`, "Social graph".
  * @module
  */
+
+import type { Engagement } from "../types.ts";
 
 /** What {@link computeDistances} needs to know about the world. */
 export interface DistanceInput {
@@ -18,56 +22,375 @@ export interface DistanceInput {
   follows(pubkeys: string[]): Promise<Map<string, string[]>>;
   /** Current public mute list of a pubkey (NIP-51). */
   mutes(pubkey: string): Promise<string[]>;
+  /**
+   * Engagement of every author with others since `since` (Unix seconds):
+   * author to target to counts. Read once per computation, and only when the
+   * cap binds. Without it only follows pass weight.
+   */
+  engagement?(since: number): Promise<Map<string, Map<string, Engagement>>>;
+  /**
+   * `created_at` of the newest stored event of every author. Read once per
+   * computation, and only when the cap binds. Without it nobody's weight
+   * decays.
+   */
+  lastActive?(): Promise<Map<string, number>>;
+  /** The current time in Unix seconds; defaults to the clock. */
+  now?: number;
 }
 
+/** Share of an author's weight that it passes on; the rest is its own. */
+export const DAMPING = 0.85;
+/** Weight of one follow, relative to the engagement weights below. */
+export const FOLLOW_WEIGHT = 1;
+/** Weight of one reaction (kind 7). */
+export const REACTION_WEIGHT = 0.1;
+/** Weight of one repost (kinds 6 and 16). */
+export const REPOST_WEIGHT = 0.3;
+/** Weight of one zap (kind 9735). */
+export const ZAP_WEIGHT = 0.5;
+/** How far back reactions, reposts and zaps count. */
+export const ENGAGEMENT_WINDOW_DAYS = 90;
+/** Time since an author's newest event after which their weight is halved. */
+export const RECENCY_HALF_LIFE_DAYS = 90;
+/** Authors whose follow lists are read from the store in one go. */
+export const BATCH = 300;
+
+const DAY = 86_400;
 const HEX_PUBKEY = /^[0-9a-f]{64}$/;
 
+/** One candidate: its best distance and the weight passed to it so far. */
+interface Candidate {
+  distance: number;
+  received: number;
+  /** Factor for the time since the newest event, 1 for none. */
+  recency: number;
+}
+
 /**
- * Distances in follow hops from the owner, who is at distance 0.
+ * A max-heap of pubkeys by priority, ties broken by the lower pubkey, with
+ * each pubkey at most once: `set` inserts or moves it.
+ */
+class Heap {
+  readonly #keys: string[] = [];
+  readonly #priority = new Map<string, number>();
+  readonly #index = new Map<string, number>();
+
+  get size(): number {
+    return this.#keys.length;
+  }
+
+  /** The pubkeys in heap order (the best first, the rest unordered). */
+  keys(): readonly string[] {
+    return this.#keys;
+  }
+
+  set(key: string, priority: number): void {
+    const at = this.#index.get(key);
+    this.#priority.set(key, priority);
+    if (at === undefined) {
+      this.#keys.push(key);
+      this.#index.set(key, this.#keys.length - 1);
+      this.#up(this.#keys.length - 1);
+    } else {
+      this.#down(this.#up(at));
+    }
+  }
+
+  pop(): string | undefined {
+    const keys = this.#keys;
+    const top = keys[0];
+    if (top === undefined) return undefined;
+    const last = keys.pop()!;
+    this.#index.delete(top);
+    this.#priority.delete(top);
+    if (keys.length > 0) {
+      keys[0] = last;
+      this.#index.set(last, 0);
+      this.#down(0);
+    }
+    return top;
+  }
+
+  priority(key: string): number | undefined {
+    return this.#priority.get(key);
+  }
+
+  #before(a: string, b: string): boolean {
+    const pa = this.#priority.get(a)!, pb = this.#priority.get(b)!;
+    return pa > pb || (pa === pb && a < b);
+  }
+
+  #swap(i: number, j: number): void {
+    const keys = this.#keys;
+    [keys[i], keys[j]] = [keys[j], keys[i]];
+    this.#index.set(keys[i], i);
+    this.#index.set(keys[j], j);
+  }
+
+  #up(i: number): number {
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (!this.#before(this.#keys[i], this.#keys[parent])) break;
+      this.#swap(i, parent);
+      i = parent;
+    }
+    return i;
+  }
+
+  #down(i: number): void {
+    const keys = this.#keys;
+    for (;;) {
+      const l = 2 * i + 1, r = l + 1;
+      let best = i;
+      if (l < keys.length && this.#before(keys[l], keys[best])) best = l;
+      if (r < keys.length && this.#before(keys[r], keys[best])) best = r;
+      if (best === i) return;
+      this.#swap(i, best);
+      i = best;
+    }
+  }
+}
+
+/**
+ * Distances in follow hops from the owner, who is at distance 0, of the
+ * authors the node keeps.
  *
- * Each hop asks the store once for the follow lists of the whole previous hop.
- * Candidates are authors without a distance yet who are not muted by the
- * owner. When they do not all fit under `maxAuthors`, the ones followed by the
- * most authors of the previous hop are kept; ties are broken by pubkey, so the
- * result depends only on the follow lists.
+ * The selection is best-first. The owner holds weight 1 and is kept first.
+ * Every kept author passes `DAMPING` times their weight on, split over their
+ * follows and their recent reactions, reposts and zaps in proportion to
+ * `FOLLOW_WEIGHT`, `REACTION_WEIGHT`, `REPOST_WEIGHT` and `ZAP_WEIGHT`. Only
+ * kept authors pass weight, so the lists of authors who are dropped play no
+ * part. A candidate is anybody followed by a kept author closer than `hops`
+ * who is not muted; its priority is what it received, halved for every
+ * `RECENCY_HALF_LIFE_DAYS` since its newest stored event (unknown: no decay).
+ * The candidate with the highest priority is kept, with that priority as its
+ * weight, until `maxAuthors` are kept or no candidate is left; ties go to the
+ * lower pubkey. A distance is the shortest path through kept authors.
+ *
+ * When everybody within `hops` fits under `maxAuthors`, all of them are kept
+ * with their breadth-first distances, and neither engagement nor activity is
+ * read: a hop that overflows the cap ends that pass and starts the weighted
+ * one.
  *
  * @returns Pubkey to distance; empty without an owner.
  */
 export async function computeDistances(
   input: DistanceInput,
 ): Promise<Map<string, number>> {
-  const distances = new Map<string, number>();
   const { owner } = input;
-  if (!owner) return distances;
-  distances.set(owner, 0);
-
+  if (!owner) return new Map();
   const hops = Math.max(0, Math.floor(input.hops));
   const capacity = Math.max(1, Math.floor(input.maxAuthors));
   const muted = new Set(hops > 0 ? await input.mutes(owner) : []);
+  // Both passes read follow lists; the weighted one reuses what the
+  // breadth-first one read.
+  const read = new Map<string, string[]>();
+  const cached: DistanceInput = {
+    ...input,
+    async follows(pubkeys) {
+      const missing = pubkeys.filter((p) => !read.has(p));
+      if (missing.length > 0) {
+        const lists = await input.follows(missing);
+        for (const p of missing) read.set(p, lists.get(p) ?? []);
+      }
+      return new Map(pubkeys.map((p) => [p, read.get(p)!]));
+    },
+  };
+  return await breadthFirst(cached, owner, hops, capacity, muted) ??
+    await weighted(cached, owner, hops, capacity, muted);
+}
 
+/**
+ * Everybody within `hops`, breadth-first, when they all fit under `capacity`;
+ * `undefined` as soon as a hop shows they do not.
+ */
+async function breadthFirst(
+  input: DistanceInput,
+  owner: string,
+  hops: number,
+  capacity: number,
+  muted: ReadonlySet<string>,
+): Promise<Map<string, number> | undefined> {
+  const distances = new Map([[owner, 0]]);
   let frontier = [owner];
   for (let hop = 1; hop <= hops && frontier.length > 0; hop++) {
-    const room = capacity - distances.size;
-    if (room <= 0) break;
-
-    const followers = new Map<string, number>();
+    const next: string[] = [];
     for (const list of (await input.follows(frontier)).values()) {
-      // A follow list may name somebody twice; that is still one follower.
-      for (const followed of new Set(list)) {
+      for (const followed of list) {
         if (
           !HEX_PUBKEY.test(followed) || distances.has(followed) ||
           muted.has(followed)
         ) continue;
-        followers.set(followed, (followers.get(followed) ?? 0) + 1);
+        distances.set(followed, hop);
+        next.push(followed);
       }
     }
-
-    const ranked = [...followers].sort(([a, countA], [b, countB]) =>
-      countB - countA || (a < b ? -1 : 1)
-    );
-    const admitted = ranked.slice(0, room).map(([pubkey]) => pubkey).sort();
-    for (const pubkey of admitted) distances.set(pubkey, hop);
-    frontier = admitted;
+    if (distances.size > capacity) return undefined;
+    frontier = next;
   }
   return distances;
+}
+
+/** The weighted, best-first selection for when the cap binds. */
+async function weighted(
+  input: DistanceInput,
+  owner: string,
+  hops: number,
+  capacity: number,
+  muted: ReadonlySet<string>,
+): Promise<Map<string, number>> {
+  const distances = new Map<string, number>();
+  const now = input.now ?? Math.floor(Date.now() / 1000);
+  const since = now - ENGAGEMENT_WINDOW_DAYS * DAY;
+
+  const [engaged, active] = await Promise.all([
+    input.engagement?.(since) ?? new Map<string, Map<string, Engagement>>(),
+    input.lastActive?.() ?? new Map<string, number>(),
+  ]);
+  const recency = (pubkey: string) => {
+    const last = active.get(pubkey);
+    return last === undefined
+      ? 1
+      : 0.5 ** (Math.max(0, now - last) / (RECENCY_HALF_LIFE_DAYS * DAY));
+  };
+  const none = new Map<string, Engagement>();
+
+  const candidates = new Map<string, Candidate>();
+  const heap = new Heap();
+  // Follow lists read so far; an author not in here has not been read.
+  const lists = new Map<string, string[]>();
+  // Weight passed by engagement to authors that are not candidates yet.
+  const pending = new Map<string, number>();
+  // Authors whose follow list has passed its weight and set distances.
+  const expanded = new Set<string>();
+  // Kept authors that turned out closer than `hops` before their follow list
+  // was read; the main loop reads it and relaxes them again.
+  const unread = new Set<string>();
+  const weights = new Map<string, number>();
+
+  const priority = (c: Candidate) => c.received * c.recency;
+
+  /** Read the follow lists of `pubkeys`. */
+  async function load(pubkeys: string[]): Promise<void> {
+    const follows = await input.follows(pubkeys);
+    for (const p of pubkeys) lists.set(p, follows.get(p) ?? []);
+  }
+
+  /** Give `pubkey` weight; make it a candidate when `distance` is in range. */
+  function offer(pubkey: string, weight: number, distance?: number): void {
+    if (!HEX_PUBKEY.test(pubkey) || muted.has(pubkey)) return;
+    const known = distances.get(pubkey);
+    if (known !== undefined) {
+      if (distance !== undefined && distance < known) relax(pubkey, distance);
+      return;
+    }
+    let candidate = candidates.get(pubkey);
+    if (!candidate) {
+      if (distance === undefined || distance > hops) {
+        pending.set(pubkey, (pending.get(pubkey) ?? 0) + weight);
+        return;
+      }
+      candidate = {
+        distance,
+        received: pending.get(pubkey) ?? 0,
+        recency: recency(pubkey),
+      };
+      pending.delete(pubkey);
+      candidates.set(pubkey, candidate);
+    } else if (distance !== undefined && distance < candidate.distance) {
+      candidate.distance = distance;
+    }
+    if (weight === 0 && heap.priority(pubkey) !== undefined) return;
+    candidate.received += weight;
+    heap.set(pubkey, priority(candidate));
+  }
+
+  /** The total share units of an author's follows and engagement. */
+  function shares(pubkey: string): number {
+    let total = 0;
+    if (distances.get(pubkey)! < hops) {
+      total += new Set(lists.get(pubkey)).size * FOLLOW_WEIGHT;
+    }
+    for (const e of (engaged.get(pubkey) ?? none).values()) total += units(e);
+    return total;
+  }
+
+  /** Pass a newly kept author's weight on and expand its follow list. */
+  function keep(pubkey: string, weight: number, distance: number): void {
+    distances.set(pubkey, distance);
+    weights.set(pubkey, weight);
+    candidates.delete(pubkey);
+    const total = shares(pubkey);
+    const unit = total > 0 ? DAMPING * weight / total : 0;
+    for (const [target, e] of engaged.get(pubkey) ?? none) {
+      if (target !== pubkey) offer(target, unit * units(e));
+    }
+    if (distance < hops) expand(pubkey, unit);
+  }
+
+  function expand(pubkey: string, unit: number): void {
+    expanded.add(pubkey);
+    const distance = distances.get(pubkey)! + 1;
+    for (const followed of new Set(lists.get(pubkey))) {
+      if (followed !== pubkey) offer(followed, unit * FOLLOW_WEIGHT, distance);
+    }
+  }
+
+  /**
+   * A kept author turned out closer: lower its distance and its follows'. One
+   * that is now closer than `hops` for the first time expands its follow list
+   * as well, with the follow share it would have had at this distance.
+   */
+  function relax(pubkey: string, distance: number): void {
+    distances.set(pubkey, distance);
+    if (distance >= hops) return;
+    if (!lists.has(pubkey)) {
+      unread.add(pubkey);
+      return;
+    }
+    if (!expanded.has(pubkey)) {
+      const total = shares(pubkey);
+      expand(pubkey, total > 0 ? DAMPING * weights.get(pubkey)! / total : 0);
+      return;
+    }
+    for (const followed of new Set(lists.get(pubkey))) {
+      offer(followed, 0, distance + 1);
+    }
+  }
+
+  await load([owner]);
+  keep(owner, 1, 0);
+
+  while (distances.size < capacity) {
+    if (unread.size > 0) {
+      const batch = [...unread];
+      unread.clear();
+      await load(batch);
+      for (const p of batch) relax(p, distances.get(p)!);
+      continue;
+    }
+    const pubkey = heap.pop();
+    if (pubkey === undefined) break;
+    const candidate = candidates.get(pubkey)!;
+    if (candidate.distance < hops && !lists.has(pubkey)) {
+      // Its follow list decides its shares. Read it with those of the next
+      // best candidates that need theirs, then look again: the priorities
+      // did not change.
+      const batch = [pubkey];
+      for (const p of heap.keys()) {
+        if (batch.length >= BATCH) break;
+        if (candidates.get(p)!.distance < hops && !lists.has(p)) batch.push(p);
+      }
+      await load(batch);
+      heap.set(pubkey, priority(candidate));
+      continue;
+    }
+    keep(pubkey, priority(candidate), candidate.distance);
+  }
+  return distances;
+}
+
+function units(e: Engagement): number {
+  return e.reactions * REACTION_WEIGHT + e.reposts * REPOST_WEIGHT +
+    e.zaps * ZAP_WEIGHT;
 }

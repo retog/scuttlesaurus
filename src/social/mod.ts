@@ -1,6 +1,7 @@
 /**
  * The social graph: who is how many follow hops (NIP-02) from the owner,
- * minus the owner's mute list (NIP-51). Contract: `docs/ARCHITECTURE.md`.
+ * minus the owner's mute list (NIP-51), and, when not all of them fit under
+ * `maxAuthors`, which are kept by a weight that cascades from the owner. Contract: `docs/ARCHITECTURE.md`.
  * @module
  */
 import type { Config, EventStore, SocialGraph } from "../types.ts";

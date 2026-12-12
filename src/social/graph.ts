@@ -185,6 +185,8 @@ export class StoreSocialGraph implements SocialGraph {
       maxAuthors: replication.maxAuthors,
       follows: (pubkeys) => this.#events.follows(pubkeys),
       mutes: (pubkey) => this.#events.mutes(pubkey),
+      engagement: (since) => this.#events.engagement(since),
+      lastActive: () => this.#events.lastActive(),
     });
     if (sameDistances(this.#distances, next)) return;
     this.#distances = next;

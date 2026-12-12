@@ -39,7 +39,7 @@ browser (web client) ─▶│  GET /…             web client     │         
 | Default store       | Oxigraph (WebAssembly) inside the process, in a worker, persisted as an append-only N-Triples log  | Installation needs no database                                              |
 | Larger stores       | Any SPARQL 1.1 endpoint through `SPARQL_ENDPOINT_QUERY` / `SPARQL_ENDPOINT_UPDATE`                 | The embedded store keeps the graph in memory                                |
 | QLever store        | QLever through qlever-dir (`QLEVER_DIR_URL`): the node writes N-Triples files                      | No update endpoint to run; the graph is a directory of plain files          |
-| What is replicated  | Authors within `hops` follow hops of the owner, capped at `maxAuthors` by proximity                | Scuttlebutt's social-distance replication                                   |
+| What is replicated  | Authors within `hops` follow hops of the owner, capped at `maxAuthors` by a cascading weight       | Scuttlebutt's social-distance replication                                   |
 | Where it is fetched | Each author's NIP-65 write relays (outbox model), chosen to cover all authors with few connections | Nostr's replacement for Scuttlebutt pubs                                    |
 | Who may write       | Authors within range and community members; everybody may read                                     | The social graph is the spam filter                                         |
 | Client reads        | SPARQL over `/sparql`                                                                              | Joins (profile + note + counts) in one request                              |
@@ -246,21 +246,58 @@ of up to about ten thousand triples.
 
 ## Social graph (`src/social/`)
 
-Distances are computed breadth-first from the owner over _current_ follow lists
-(kind 3 events without `nostr:supersededBy`):
+The graph decides whose events the node keeps, and at which distance in follow
+hops from the owner. It reads _current_ follow lists (kind 3 events without
+`nostr:supersededBy`).
 
-1. The owner is at distance 0.
-2. For each hop up to `replication.hops`: the candidates are everybody followed
-   by an author of the previous hop who has no distance yet and is not on the
-   owner's public mute list (kind 10000).
-3. If the candidates would exceed `replication.maxAuthors`, those followed by
-   the most authors of the previous hop are kept.
+**Candidates.** The owner is at distance 0. Everybody followed by a kept author
+closer than `replication.hops` is a candidate at one hop more, unless they are
+on the owner's public mute list (kind 10000). A distance is always the shortest
+path through kept authors.
+
+**When everybody fits.** If all candidates within `hops` fit under
+`replication.maxAuthors`, all of them are kept with their breadth-first
+distances. The node first tries exactly that, hop by hop, and reads nothing
+else.
+
+**When the cap binds.** Then a weight that cascades from the owner decides who
+is kept, across all hops at once (best-first rather than hop by hop), so a
+well-connected author three hops out can displace a weakly connected author at
+two hops:
+
+1. The owner holds weight 1 and is kept first.
+2. Every kept author passes 0.85 (`DAMPING`) of their weight on, split over
+   - each author they follow (share 1), if they are closer than `hops`, and
+   - each author whose events they reacted to (kind 7, share 0.1 per reaction),
+     reposted (kinds 6 and 16, share 0.3 per repost) or zapped (kind 9735
+     receipts whose `P` tag names them, share 0.5 per zap) in the last 90 days;
+     the target is each pubkey in the event's `p` tags.
+
+   An author who follows or engages with many others thus passes little to each
+   of them.
+3. Only kept authors pass weight on. The follow lists and engagement of authors
+   who are dropped play no part, so the node needs no data beyond what it keeps
+   anyway. Engagement can add weight to somebody who is not a candidate (yet);
+   it counts once a follow within `hops` makes them one.
+4. A candidate's priority is the weight passed to it, halved for every 90 days
+   (`RECENCY_HALF_LIFE_DAYS`) since the newest event the store holds from it;
+   with none, it does not decay. The candidate with the highest priority is
+   kept, with that priority as its own weight, until `maxAuthors` authors are
+   kept or no candidate is left. Ties go to the lower pubkey, so the result
+   depends only on the store.
+
+The weights are internal: `/api/graph`, `authorsByHop` in `/api/status` and the
+settings still speak of hops. When the cap binds, `authorsByHop` can show
+authors at a hop beyond one that is not complete. The constants are in
+`src/social/distances.ts`; they are not settings.
 
 The graph recomputes, debounced by two seconds, whenever a follow list of an
-author closer than `hops`, or the owner's mute list, is stored, when the
-configuration changes, and when the store has repaired bookkeeping that a failed
-insert left out (`EventStore.onRepaired`): until that repair an old and a new
-version of a list both count as current. Without an owner the graph is empty.
+author closer than `hops`, or the owner's mute list, is stored (reactions,
+reposts, zaps and new posts are read at each recomputation but do not cause
+one), when the configuration changes, and when the store has repaired
+bookkeeping that a failed insert left out (`EventStore.onRepaired`): until that
+repair an old and a new version of a list both count as current. Without an
+owner the graph is empty.
 
 Members of the community are not part of the graph: they have no distance and
 their follow lists do not extend it.
