@@ -436,10 +436,11 @@ export interface EventStore {
    * (kinds 6, 16) by the author, by the pubkeys their `p` tags name, and zap
    * receipts (kind 9735) whose `P` tag names the author, by their `p` tags.
    * `Map<author, Map<target, counts>>`; an author's own pubkey is left out.
-   * One scan of the store, for the whole graph at once.
+   * One scan of the store, for the whole graph at once; events without a
+   * signature (an insert cut short) do not count.
    */
   engagement(since: number): Promise<Map<string, Map<string, Engagement>>>;
-  /** `created_at` of the newest stored event of every author. */
+  /** `created_at` of the newest complete stored event of every author. */
   lastActive(): Promise<Map<string, number>>;
   /**
    * Be told about every event accepted from now on (stored or ephemeral).

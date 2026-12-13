@@ -780,41 +780,33 @@ class Store implements EventStore {
       else counts.reposts += n;
     };
     const from = integer(Math.floor(since));
-    const [actions, zaps] = await Promise.all([
-      this.triples.select(
-        `${PREFIXES}SELECT ?author ?kind ?target (COUNT(DISTINCT ?e) AS ?n) WHERE {
+    // One scan for both cases. A reaction or repost counts for its author; a
+    // zap receipt is signed by the recipient's LNURL server, so it counts for
+    // the hex pubkey in its `P` tag (NIP-57). `nostr:sig` is written last, so
+    // requiring it leaves out events whose insert was cut short.
+    const rows = await this.triples.select(
+      `${PREFIXES}SELECT ?author ?sender ?kind ?target (COUNT(DISTINCT ?e) AS ?n) WHERE {
+        {
           VALUES ?kind { 6 7 16 }
-          ?e nostr:kind ?kind ; nostr:author ?author ;
-            ${N("mentions")} ?target ; nostr:createdAt ?t .
-          FILTER(?t >= ${from})
-          MINUS { ?e nostr:deletedBy ?deletion }
-        } GROUP BY ?author ?kind ?target`,
-      ),
-      // A zap receipt is signed by the recipient's LNURL server; the sender
-      // is the hex pubkey in its `P` tag (NIP-57).
-      this.triples.select(
-        `${PREFIXES}SELECT ?sender ?target (COUNT(DISTINCT ?e) AS ?n) WHERE {
-          ?e nostr:kind 9735 ; tag:P ?sender ;
-            ${N("mentions")} ?target ; nostr:createdAt ?t .
-          FILTER(?t >= ${from})
-          MINUS { ?e nostr:deletedBy ?deletion }
-        } GROUP BY ?sender ?target`,
-      ),
-    ]);
-    for (const row of actions) {
+          ?e nostr:kind ?kind ; nostr:author ?author .
+        } UNION {
+          ?e nostr:kind 9735 ; tag:P ?sender .
+          BIND(9735 AS ?kind)
+        }
+        ?e ${N("mentions")} ?target ; nostr:createdAt ?t ; nostr:sig ?sig .
+        FILTER(?t >= ${from})
+        MINUS { ?e nostr:deletedBy ?deletion }
+      } GROUP BY ?author ?sender ?kind ?target`,
+    );
+    for (const row of rows) {
+      const author = row.author
+        ? pubkeyFromIri(row.author.value)
+        : row.sender?.value;
+      if (author === undefined || !isHex64(author)) continue;
       count(
-        pubkeyFromIri(row.author.value),
+        author,
         pubkeyFromIri(row.target.value),
         Number(row.kind.value),
-        Number(row.n.value),
-      );
-    }
-    for (const row of zaps) {
-      if (!isHex64(row.sender.value)) continue;
-      count(
-        row.sender.value,
-        pubkeyFromIri(row.target.value),
-        9735,
         Number(row.n.value),
       );
     }
@@ -825,7 +817,7 @@ class Store implements EventStore {
     const last = new Map<string, number>();
     const rows = await this.triples.select(
       `${PREFIXES}SELECT ?author (MAX(?t) AS ?last) WHERE {
-        ?e nostr:author ?author ; nostr:createdAt ?t .
+        ?e nostr:author ?author ; nostr:createdAt ?t ; nostr:sig ?sig .
       } GROUP BY ?author`,
     );
     for (const row of rows) {

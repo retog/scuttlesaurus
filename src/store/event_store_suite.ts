@@ -881,6 +881,33 @@ export function defineEventStoreTests(label: string, open: OpenStore): void {
       assertEquals(last.get(bob.pubkey), NOW - 100);
       assertEquals(last.get(carol.pubkey), NOW - 20);
       assertEquals(last.size, 3);
+
+      // An insert cut short leaves an event without nostr:sig, which counts
+      // for neither lookup.
+      const partial = [
+        sign(alice, 7, {
+          content: "+",
+          tags: [["e", note.id], ["p", bob.pubkey]],
+          created_at: NOW - 1,
+        }),
+        sign(carol, 9735, {
+          tags: [["p", bob.pubkey], ["P", alice.pubkey]],
+          created_at: NOW - 1,
+        }),
+      ];
+      const unsigned = partial.flatMap((event) =>
+        eventToTriples(event).split("\n").filter((line) =>
+          line !== "" && !line.includes(`<${NOSTR}sig>`)
+        )
+      );
+      await store.triples.insert(unsigned.join("\n") + "\n");
+      assertEquals(
+        Object.fromEntries(
+          (await store.engagement(NOW - DAY)).get(alice.pubkey)!,
+        ),
+        { [bob.pubkey]: { reactions: 1, reposts: 1, zaps: 1 } },
+      );
+      assertEquals((await store.lastActive()).get(alice.pubkey), NOW - 5);
     });
   });
 
