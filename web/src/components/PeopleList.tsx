@@ -1,7 +1,7 @@
 /**
  * A paged list of people for the Following and Followers tabs. The list is
  * read once; the order is decided here: people inside the habitat first (the
- * closest first), then, when `grouped`, the rest under a "Not in your habitat"
+ * closest first), then, when `grouped`, the rest under a "Not on this relay currently"
  * heading. Paging happens over the sorted list.
  *
  * @module
@@ -55,9 +55,9 @@ function rowsOf(people: readonly PersonRef[], grouped: boolean): Row[] {
     });
   if (grouped && near.length > 0 && far.length > 0) {
     add(near, false, "In your habitat");
-    add(far, true, "Not in your habitat");
+    add(far, true, "Not on this relay currently");
   } else if (grouped && far.length > 0) {
-    add(far, true, "Not in your habitat");
+    add(far, true, "Not on this relay currently");
   } else {
     add(near, false);
     add(far, true);

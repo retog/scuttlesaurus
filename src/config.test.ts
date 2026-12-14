@@ -69,6 +69,7 @@ Deno.test("defaults with an empty environment", () =>
       maxRelays: 12,
       forward: "all",
       allowPrivateRelays: false,
+      pinned: [],
     });
     assertEquals(config.store, { kind: "embedded" });
     assertEquals(config.blossom, {
@@ -139,6 +140,7 @@ Deno.test("each environment variable sets its setting", () =>
       maxRelays: 4,
       forward: "owner",
       allowPrivateRelays: true,
+      pinned: [],
     });
     assertEquals(c.publicSparql, false);
     assertEquals(c.sparqlTimeoutMs, 3000);

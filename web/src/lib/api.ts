@@ -197,6 +197,30 @@ export function putConfig(patch: ConfigPatch): Promise<ConfigResponse> {
   return request("/api/config", { method: "PUT", body: patch, auth: true });
 }
 
+/** Response of `POST /api/authors/fetch`. */
+export interface FetchAuthorResult {
+  pubkey: string;
+  /** Whether the author was pinned now (false: kept already). */
+  pinned: boolean;
+  /** `replication.maxAuthors` after the call. */
+  maxAuthors: number;
+  /** Events the bootstrap relays returned, and how many of them were new. */
+  found: number;
+  stored: number;
+}
+
+/**
+ * `POST /api/authors/fetch` (owner, NIP-98): keep `pubkey` from now on (pinned,
+ * `maxAuthors` one higher) and fetch their profile and latest posts now.
+ */
+export function fetchAuthor(pubkey: string): Promise<FetchAuthorResult> {
+  return request("/api/authors/fetch", {
+    method: "POST",
+    body: { pubkey },
+    auth: true,
+  });
+}
+
 // --- Discussions and community (docs/SITES.md, 2.15) -------------------------
 
 /** A role on the node, as `GET /api/community/role/<pubkey>` answers it. */

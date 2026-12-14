@@ -5,13 +5,17 @@
  * the URL (`?tab=`), and defaults to notes.
  *
  * A key the node knows nothing about gets the header and an explanation of
- * the habitat instead of empty tabs. An id that is not a key gets "No such
- * person".
+ * the habitat instead of empty tabs. Somebody within the node's hops whom the
+ * author cap left out is "not on this relay currently"; the owner can fetch
+ * them from other relays, which keeps them from then on (pinned, with the cap
+ * one higher). An id that is not a key gets "No such person".
  *
  * @module
  */
-import { User } from "lucide-preact";
-import { useEffect } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { CloudDownload, User } from "lucide-preact";
+import { useEffect, useState } from "preact/hooks";
+import { Button } from "../components/Button.tsx";
 import { ArticleList } from "../components/ArticleList.tsx";
 import { EmptyState } from "../components/EmptyState.tsx";
 import { NoteFeed } from "../components/NoteFeed.tsx";
@@ -24,7 +28,14 @@ import { Tabs } from "../components/Tabs.tsx";
 import { fetchArticles } from "../lib/articles.ts";
 import { fetchAuthorNotes } from "../lib/feed.ts";
 import { useAsync, useDocumentTitle } from "../lib/hooks.ts";
-import { distanceOf, isOwner, status } from "../lib/node.ts";
+import { ApiError, fetchAuthor } from "../lib/api.ts";
+import {
+  distanceOf,
+  graph,
+  isOwner,
+  refreshGraph,
+  status,
+} from "../lib/node.ts";
 import { parsePubkey } from "../lib/nostr.ts";
 import {
   fetchFollowedBy,
@@ -34,7 +45,12 @@ import {
   hasProfileFields,
   loadViewerFollows,
 } from "../lib/people.ts";
-import { displayNameOf, useProfile } from "../lib/profiles.ts";
+import {
+  displayNameOf,
+  invalidateProfile,
+  prefetchProfile,
+  useProfile,
+} from "../lib/profiles.ts";
 import { navigate, useRoute } from "../lib/router.tsx";
 import { session } from "../lib/session.ts";
 
@@ -151,25 +167,119 @@ function Panel(
 }
 
 /** Explains a key the node knows nothing about. */
-function OutsideHabitat({ name, named, isOwnerViewer }: {
+function OutsideHabitat({ name, named, isOwnerViewer, reach, action }: {
   name: string;
   /** Whether the person has a name of their own (else `name` is a key). */
   named: boolean;
   isOwnerViewer: boolean;
+  /** Their distance when within range but left out by the author cap. */
+  reach: number | undefined;
+  /** The fetch button, for the owner. */
+  action?: ComponentChildren;
 }) {
+  if (reach !== undefined) {
+    const max = graphSize();
+    return (
+      <EmptyState
+        title="Not on this relay currently"
+        icon={<User size={36} />}
+        action={action}
+      >
+        {named ? name : "This person"} is within your habitat, {reach}{" "}
+        follow hops away, but this node keeps a limited number of authors
+        {max ? ` (${max.toLocaleString()} now)` : ""}, and{" "}
+        {named ? name : "they"} did not make the cut. {isOwnerViewer
+          ? "Fetch them from other relays to keep them from now on; the limit goes up by one, so nobody else is dropped."
+          : "The owner of this node can fetch them from other relays."}
+      </EmptyState>
+    );
+  }
   const range = status.value?.hops
     ? `${status.value.hops} follow ${status.value.hops === 1 ? "hop" : "hops"}`
     : "a few follow hops";
   return (
-    <EmptyState title="Outside your habitat" icon={<User size={36} />}>
+    <EmptyState
+      title="Outside your habitat"
+      icon={<User size={36} />}
+      action={action}
+    >
       This node keeps what people within {range}{" "}
       of its owner write, and nothing else. {named ? name : "This person"}{" "}
       is outside that range, so there is nothing from {named ? name : "them"}
       {" "}
       here yet. {isOwnerViewer
-        ? "Follow them, and this node will fetch their notes."
+        ? "Follow them, or fetch them from other relays, and this node will keep their notes."
         : "If the owner of this node follows them, their notes will be fetched."}
     </EmptyState>
+  );
+}
+
+/** The number of authors the node keeps now. */
+function graphSize(): number {
+  return Object.keys(graph.value?.distances ?? {}).length;
+}
+
+/**
+ * The distance `pubkey` would have through the authors the node keeps, when
+ * that is within its hops; `undefined` when no kept author closer than the
+ * hops follows them.
+ */
+async function reachOf(pubkey: string): Promise<number | undefined> {
+  const hops = graph.value?.hops ?? status.value?.hops;
+  if (hops === undefined) return undefined;
+  let best: number | undefined;
+  for (const follower of await fetchFollowerPeople(pubkey)) {
+    const d = distanceOf(follower.pubkey);
+    if (d !== undefined && d < hops && (best === undefined || d + 1 < best)) {
+      best = d + 1;
+    }
+  }
+  return best;
+}
+
+/** "Fetch from other relays": the owner keeps somebody the cap left out. */
+function FetchButton(
+  { pubkey, onFetched }: { pubkey: string; onFetched: () => void },
+) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  return (
+    <>
+      <Button
+        variant="primary"
+        size="sm"
+        loading={busy}
+        disabled={busy}
+        icon={<CloudDownload size={16} />}
+        title="Fetch their profile and latest posts from other relays, and keep them from now on"
+        onClick={async () => {
+          setBusy(true);
+          setNote(null);
+          try {
+            const result = await fetchAuthor(pubkey);
+            setNote(
+              result.found === 0
+                ? "Nothing found on other relays yet; the node keeps looking."
+                : `Fetched ${result.stored} new ${
+                  result.stored === 1 ? "event" : "events"
+                }. The node keeps them from now on (up to ${result.maxAuthors.toLocaleString()} authors).`,
+            );
+            onFetched();
+          } catch (error) {
+            setNote(
+              error instanceof ApiError
+                ? error.message
+                : "Fetching failed: " + (error as Error).message,
+            );
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Fetch from other relays
+      </Button>
+      {note && <p class="muted profile-header__fetch-note">{note}</p>}
+    </>
   );
 }
 
@@ -206,6 +316,25 @@ function ProfilePage({ pubkey }: { pubkey: string }) {
     strip.scrollLeft += a.left - s.left - (s.width - a.width) / 2;
   }, [tab]);
 
+  const reach = useAsync(
+    () =>
+      hops === undefined && !isMine
+        ? reachOf(pubkey)
+        : Promise.resolve(undefined),
+    [pubkey, hops === undefined, graph.value?.hops],
+  );
+  const cut = hops === undefined ? reach.data : undefined;
+  const onFetched = () => {
+    invalidateProfile(pubkey);
+    prefetchProfile(pubkey);
+    void refreshGraph();
+    stats.reload();
+    followed.reload();
+  };
+  const fetchAction = hops === undefined && !isMine && isOwner.value
+    ? <FetchButton pubkey={pubkey} onFetched={onFetched} />
+    : undefined;
+
   const counted = stats.data;
   const unknown = !isMine && profile.loaded && !hasProfileFields(profile) &&
     hops === undefined && counted !== undefined &&
@@ -221,6 +350,8 @@ function ProfilePage({ pubkey }: { pubkey: string }) {
         profile={profile}
         viewer={viewer}
         hops={hops}
+        reach={cut}
+        standingAction={unknown ? undefined : fetchAction}
         stats={counted}
         statsFailed={stats.error !== undefined}
         followedBy={followed.data}
@@ -236,6 +367,8 @@ function ProfilePage({ pubkey }: { pubkey: string }) {
             name={name}
             named={hasProfileFields(profile)}
             isOwnerViewer={isOwner.value}
+            reach={cut}
+            action={fetchAction}
           />
         )
         : (

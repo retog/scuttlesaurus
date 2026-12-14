@@ -18,6 +18,11 @@ export interface DistanceInput {
   hops: number;
   /** Upper bound on the number of authors, the owner included. */
   maxAuthors: number;
+  /**
+   * Authors kept whatever the graph says (hex pubkeys), unless muted. Each
+   * takes one of the `maxAuthors` places before the selection fills the rest.
+   */
+  pinned?: readonly string[];
   /** Current follow list of each given pubkey that has one (NIP-02). */
   follows(pubkeys: string[]): Promise<Map<string, string[]>>;
   /** Current public mute list of a pubkey (NIP-51). */
@@ -172,6 +177,13 @@ class Heap {
  * read: a hop that overflows the cap ends that pass and starts the weighted
  * one.
  *
+ * Pinned authors who are not muted are kept in any case. Their places are
+ * taken off `maxAuthors` before the selection, whether or not it would have
+ * kept them, so pinning somebody and raising `maxAuthors` by one displaces
+ * nobody. A pinned author the selection did not keep gets the distance of the
+ * closest kept author whose follow list names them, plus one; when there is
+ * none, `hops + 1`.
+ *
  * @returns Pubkey to distance; empty without an owner.
  */
 export async function computeDistances(
@@ -182,6 +194,10 @@ export async function computeDistances(
   const hops = Math.max(0, Math.floor(input.hops));
   const capacity = Math.max(1, Math.floor(input.maxAuthors));
   const muted = new Set(hops > 0 ? await input.mutes(owner) : []);
+  const pinned = [...new Set(input.pinned ?? [])].filter((p) =>
+    HEX_PUBKEY.test(p) && p !== owner && !muted.has(p)
+  );
+  const room = Math.max(1, capacity - pinned.length);
   // Both passes read follow lists; the weighted one reuses what the
   // breadth-first one read.
   const read = new Map<string, string[]>();
@@ -196,8 +212,21 @@ export async function computeDistances(
       return new Map(pubkeys.map((p) => [p, read.get(p)!]));
     },
   };
-  return await breadthFirst(cached, owner, hops, capacity, muted) ??
-    await weighted(cached, owner, hops, capacity, muted);
+  const distances = await breadthFirst(cached, owner, hops, room, muted) ??
+    await weighted(cached, owner, hops, room, muted);
+  const missing = pinned.filter((p) => !distances.has(p));
+  if (missing.length === 0) return distances;
+  const found = new Map<string, number>();
+  for (const [author, list] of read) {
+    const from = distances.get(author);
+    if (from === undefined || from >= hops) continue;
+    for (const followed of list) {
+      const best = found.get(followed);
+      if (best === undefined || from + 1 < best) found.set(followed, from + 1);
+    }
+  }
+  for (const p of missing) distances.set(p, found.get(p) ?? hops + 1);
+  return distances;
 }
 
 /**

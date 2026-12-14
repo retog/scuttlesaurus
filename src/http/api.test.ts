@@ -7,6 +7,7 @@ import {
   nip98Event,
   nip98Header,
   sha256Hex,
+  signEvent,
 } from "./test_helpers.ts";
 
 const BASE = "http://127.0.0.1:7777";
@@ -417,3 +418,79 @@ Deno.test("setup changes the status from setup-required to configured", async ()
 function hashOf(text: string): Promise<string> {
   return sha256Hex(new TextEncoder().encode(text));
 }
+
+Deno.test("POST /api/authors/fetch pins an author, raises the cap by one and stores what it finds", async () => {
+  const owner = newSigner();
+  const stranger = newSigner();
+  const other = newSigner();
+  const url = `${BASE}/api/authors/fetch`;
+  const fixture = await makeFixture({
+    env: { OWNER: owner.pubkey },
+    distances: { [owner.pubkey]: 0 },
+  });
+  const profile = signEvent(stranger, 0, JSON.stringify({ name: "Stranger" }));
+  const note = signEvent(stranger, 1, "hello");
+  const foreign = signEvent(other, 1, "not theirs");
+  const asked: unknown[] = [];
+  fixture.node.replicator.lookup = (filters) => {
+    asked.push(filters);
+    return Promise.resolve([profile, note, foreign]);
+  };
+  const post = async (signer: typeof owner, body: string) =>
+    fixture.handler(
+      new Request(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: nip98Header(
+            nip98Event(signer, {
+              url,
+              method: "POST",
+              payload: await hashOf(body),
+            }),
+          ),
+        },
+        body,
+      }),
+    );
+  try {
+    const before = fixture.node.configManager.config.replication.maxAuthors;
+    const body = JSON.stringify({ pubkey: nip19.npubEncode(stranger.pubkey) });
+
+    const refused = await post(stranger, body);
+    assertEquals(refused.status, 403);
+    await refused.text();
+
+    const first = await jsonOf(await post(owner, body), 200) as Record<
+      string,
+      unknown
+    >;
+    assertEquals(first.pinned, true);
+    assertEquals(first.stored, 2);
+    assertEquals(first.maxAuthors, before + 1);
+    const { replication } = fixture.node.configManager.config;
+    assertEquals(replication.pinned, [stranger.pubkey]);
+    assertEquals(replication.maxAuthors, before + 1);
+    assert(fixture.events.has(profile.id));
+    assert(fixture.events.has(note.id));
+    assert(!fixture.events.has(foreign.id));
+    assertEquals(asked.length, 1);
+
+    // Asking again fetches again but neither pins nor raises the cap twice.
+    const again = await jsonOf(await post(owner, body), 200) as Record<
+      string,
+      unknown
+    >;
+    assertEquals(again.pinned, false);
+    assertEquals(again.maxAuthors, before + 1);
+    assertEquals(fixture.node.configManager.config.replication.pinned, [
+      stranger.pubkey,
+    ]);
+
+    const bad = await post(owner, JSON.stringify({ pubkey: "nope" }));
+    assertEquals(bad.status, 400);
+    await bad.text();
+  } finally {
+    await fixture.close();
+  }
+});

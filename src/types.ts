@@ -77,6 +77,12 @@ export interface ReplicationConfig {
    * are always allowed.
    */
   allowPrivateRelays: boolean;
+  /**
+   * Authors the owner chose to keep (hex pubkeys), whether or not the social
+   * graph would select them. They count towards `maxAuthors`, and are kept
+   * first.
+   */
+  pinned: string[];
 }
 
 export interface BlossomConfig {

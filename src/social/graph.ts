@@ -183,6 +183,7 @@ export class StoreSocialGraph implements SocialGraph {
       owner,
       hops: replication.hops,
       maxAuthors: replication.maxAuthors,
+      pinned: replication.pinned,
       follows: (pubkeys) => this.#events.follows(pubkeys),
       mutes: (pubkey) => this.#events.mutes(pubkey),
       engagement: (since) => this.#events.engagement(since),

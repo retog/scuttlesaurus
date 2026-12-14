@@ -349,3 +349,9 @@
     height: 56px;
   }
 }
+
+.profile-header__fetch-note {
+  margin: var(--s-1) 0 0;
+  font-size: 0.875rem;
+  max-width: 62ch;
+}

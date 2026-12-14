@@ -298,6 +298,7 @@ export const CONFIG: ConfigResponse = {
       maxRelays: 20,
       forward: "owner",
       allowPrivateRelays: false,
+      pinned: [],
     },
     discussions: {
       origins: ["https://blog.example.org"],

@@ -1,6 +1,7 @@
 /**
  * The top of a profile: banner, avatar, name, NIP-05, the social distance
- * ("you", "owner", "following", "2 hops" or "outside your habitat"), the bio,
+ * ("you", "owner", "following", "2 hops", "2 hops · not on this relay
+ * currently" or "outside your habitat"), the bio,
  * the website, the npub with a copy button, the counts, and who among the
  * viewer's follows follows this person. The actions are the follow button and
  * "Message" (a private message), or "Edit profile" on the viewer's own
@@ -9,6 +10,7 @@
  * @module
  */
 import { Copy, Globe, Mail, Pencil } from "lucide-preact";
+import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { conversationPath } from "../lib/messages.ts";
 import { type ProfileStats } from "../lib/people.ts";
@@ -43,6 +45,14 @@ export interface ProfileHeaderProps {
   viewer: string | null;
   /** Social distance from the owner; `undefined` outside the habitat. */
   hops: number | undefined;
+  /**
+   * For somebody the node does not keep: the distance they would have
+   * through the authors it keeps, when that is within the node's hops (they
+   * were left out by the author cap). `undefined` otherwise.
+   */
+  reach?: number;
+  /** Shown under the distance, e.g. the button that fetches the person. */
+  standingAction?: ComponentChildren;
   /** Counts, or `undefined` while they load. */
   stats: ProfileStats | undefined;
   /** Whether the counts failed to load. */
@@ -67,10 +77,29 @@ function websiteUrl(value: string | undefined): URL | undefined {
   }
 }
 
-/** The distance as a pill: "you", "following", "2 hops", or "outside your habitat". */
+/**
+ * The distance as a pill: "you", "following", "2 hops", "2 hops · not on this
+ * relay currently" (within range, but left out by the author cap), or
+ * "outside your habitat".
+ */
 function Standing(
-  { hops, isMine }: { hops: number | undefined; isMine: boolean },
+  { hops, reach, isMine }: {
+    hops: number | undefined;
+    reach: number | undefined;
+    isMine: boolean;
+  },
 ) {
+  if (hops === undefined && reach !== undefined) {
+    return (
+      <p
+        class="profile-standing profile-standing--outside"
+        title="Within your habitat, but this node does not keep them at the moment: it keeps a limited number of authors."
+      >
+        <span class="profile-standing__dot" aria-hidden="true" />
+        {hopLabel(reach)} · not on this relay currently
+      </p>
+    );
+  }
   if (hops === undefined) {
     return (
       <p class="profile-standing profile-standing--outside">
@@ -187,7 +216,8 @@ export function ProfileHeader(props: ProfileHeaderProps) {
         <div class="profile-header__identity">
           <h1 class="profile-header__name">{name}</h1>
           {nip05 && <p class="profile-header__nip05">{nip05}</p>}
-          <Standing hops={hops} isMine={isMine} />
+          <Standing hops={hops} reach={props.reach} isMine={isMine} />
+          {props.standingAction}
         </div>
 
         {profile.about && (

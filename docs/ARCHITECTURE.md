@@ -286,6 +286,15 @@ two hops:
    kept or no candidate is left. Ties go to the lower pubkey, so the result
    depends only on the store.
 
+**Pinned authors.** `replication.pinned` lists authors the owner chose to keep
+(`POST /api/authors/fetch`, the profile's "Fetch from other relays"). Unless
+muted, they are kept whatever the selection says: their places are taken off
+`maxAuthors` before it runs, so the endpoint, which raises `maxAuthors` by one
+when it pins somebody, displaces nobody. A pinned author the selection would not
+have kept gets the distance of the closest kept author closer than `hops` who
+follows them, plus one; with none, `hops + 1`. The list has no environment
+variable; it lives in `config.json`.
+
 The weights are internal: `/api/graph`, `authorsByHop` in `/api/status` and the
 settings still speak of hops. When the cap binds, `authorsByHop` can show
 authors at a hop beyond one that is not complete. The constants are in
@@ -534,13 +543,14 @@ answered for CORS preflight.
 
 ### Node API
 
-| Endpoint          | Auth          | Purpose                                                                                                                                                                                                    |
-| ----------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/status` | none          | `{ name, description, version, owner, setupRequired, relayUrl, publicUrl, hops, publicSparql, blossom, stats, authorsByHop, replication, connections, site, community, discussions, messages, translate }` |
-| `GET /api/graph`  | none          | `{ owner, hops, distances: { <pubkey>: <hops> } }`                                                                                                                                                         |
-| `POST /api/setup` | none, once    | `{ owner: <npub or hex> }`; only while the node has no owner                                                                                                                                               |
-| `GET /api/config` | owner, NIP-98 | The changeable settings and which are locked by environment variables                                                                                                                                      |
-| `PUT /api/config` | owner, NIP-98 | A `ConfigPatch`                                                                                                                                                                                            |
+| Endpoint                  | Auth          | Purpose                                                                                                                                                                                                                                                                                                                   |
+| ------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/status`         | none          | `{ name, description, version, owner, setupRequired, relayUrl, publicUrl, hops, publicSparql, blossom, stats, authorsByHop, replication, connections, site, community, discussions, messages, translate }`                                                                                                                |
+| `GET /api/graph`          | none          | `{ owner, hops, distances: { <pubkey>: <hops> } }`                                                                                                                                                                                                                                                                        |
+| `POST /api/setup`         | none, once    | `{ owner: <npub or hex> }`; only while the node has no owner                                                                                                                                                                                                                                                              |
+| `GET /api/config`         | owner, NIP-98 | The changeable settings and which are locked by environment variables                                                                                                                                                                                                                                                     |
+| `PUT /api/config`         | owner, NIP-98 | A `ConfigPatch`                                                                                                                                                                                                                                                                                                           |
+| `POST /api/authors/fetch` | owner, NIP-98 | `{ pubkey: <npub or hex> }`: unless kept already, adds them to `replication.pinned` and raises `replication.maxAuthors` by one (unless locked); then fetches their profile, follow and relay lists and latest 50 posts from the bootstrap relays and stores them. Answers `{ pubkey, pinned, maxAuthors, found, stored }` |
 
 `owner` is the hex public key, or `null`. NIP-98 authorization is a kind 27235
 event in the `Authorization: Nostr <base64>` header, signed by the owner.

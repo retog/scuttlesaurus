@@ -62,6 +62,7 @@ const DEFAULTS: Raw = {
     maxRelays: 12,
     forward: "all",
     allowPrivateRelays: false,
+    pinned: [],
   },
   blossom: { enabled: true, maxBlobSize: 50 * MEGABYTE },
   publicSparql: true,
@@ -96,6 +97,7 @@ const CHANGEABLE = [
   "replication.maxRelays",
   "replication.forward",
   "replication.allowPrivateRelays",
+  "replication.pinned",
   "discussions.origins",
   "discussions.visitors",
   "discussions.powBits",
@@ -260,6 +262,7 @@ const CHECKS: Record<string, Check> = {
   "replication.maxRelays": checkRange(1, 100),
   "replication.forward": checkOneOf(["none", "owner", "all"]),
   "replication.allowPrivateRelays": checkBoolean,
+  "replication.pinned": checkPubkeys,
   "store.queryUrl": checkHttpUrl,
   "store.updateUrl": checkHttpUrl,
   "store.credentials": checkCredentials,
@@ -535,6 +538,7 @@ function assemble(dataDir: string, file: Raw, env: Raw): Config {
       maxRelays: at("replication.maxRelays"),
       forward: at("replication.forward"),
       allowPrivateRelays: at("replication.allowPrivateRelays"),
+      pinned: at("replication.pinned"),
     },
     store: buildStore(dataDir, env),
     blossom: {
@@ -762,6 +766,12 @@ function checkOwner(value: unknown): string {
     }
   }
   throw new Error("must be an npub or a 64-character hex public key");
+}
+
+/** A list of public keys (npub or hex), as lower-case hex without repeats. */
+function checkPubkeys(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new Error("must be a list of public keys");
+  return [...new Set(value.map(checkOwner))];
 }
 
 /** An absolute http or https URL, without trailing slashes. */

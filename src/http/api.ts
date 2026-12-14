@@ -10,11 +10,13 @@ import type {
   CommunityConfig,
   ConfigPatch,
   DiscussionsConfig,
+  Filter,
   MessagesConfig,
   Node,
   ReplicationConfig,
   StoreStats,
 } from "../types.ts";
+import * as nip19 from "@nostr/tools/nip19";
 import { authorizeOwner } from "./nip98.ts";
 import { handleDiscussionsApi } from "./discussions_api.ts";
 import { handleMessagesApi } from "./messages_api.ts";
@@ -56,6 +58,7 @@ const ENDPOINTS = new Map<string, Partial<Record<string, Endpoint>>>([
   ["/api/setup", { POST: postSetup }],
   ["/api/config", { GET: getConfig, PUT: putConfig }],
   ["/api/translate", { POST: postTranslate }],
+  ["/api/authors/fetch", { POST: postFetchAuthor }],
 ]);
 
 /** Create the shared state of the API for a node. */
@@ -191,6 +194,97 @@ async function putConfig(
     throw new HttpError(400, messageOf(error));
   }
   return jsonResponse(configDocument(context));
+}
+
+/** What is fetched of an author at once: profile, lists, recent posts. */
+const AUTHOR_LISTS = [0, 3, 10002];
+const AUTHOR_POSTS = [1, 6, 30023];
+const AUTHOR_POSTS_LIMIT = 50;
+
+/**
+ * `POST /api/authors/fetch` (owner) with `{ "pubkey": "<npub or hex>" }`: keep
+ * an author the social graph does not (`docs/ARCHITECTURE.md`, "Node API").
+ * Unless the graph keeps them already, they are added to
+ * `replication.pinned` and `replication.maxAuthors` is raised by one, so that
+ * nobody else is displaced. Then their profile, follow and relay lists and
+ * latest posts are fetched from the bootstrap relays and stored, without
+ * waiting for replication to reach them.
+ */
+async function postFetchAuthor(
+  context: ApiContext,
+  request: Request,
+): Promise<Response> {
+  const { node } = context;
+  const { configManager } = node;
+  const body = await readBody(request, MAX_JSON_BODY);
+  const owner = await authorizeOwner(request, configManager.config, body);
+  if (typeof owner !== "string") return owner;
+  const raw = parseJsonObject(body).pubkey;
+  let pubkey: string;
+  try {
+    pubkey = toPubkey(raw);
+  } catch {
+    throw new HttpError(400, "pubkey must be an npub or a hex public key");
+  }
+  if (pubkey === owner) throw new HttpError(400, "that is the owner");
+
+  const pinned = await context.serialize(async () => {
+    const { replication } = configManager.config;
+    if (
+      node.graph.distance(pubkey) !== undefined ||
+      replication.pinned.includes(pubkey)
+    ) return false;
+    const patch: Partial<ReplicationConfig> = {
+      pinned: [...replication.pinned, pubkey],
+    };
+    if (!configManager.locked.has("replication.maxAuthors")) {
+      patch.maxAuthors = replication.maxAuthors + 1;
+    }
+    try {
+      await configManager.update({ replication: patch });
+    } catch (error) {
+      throw new HttpError(400, messageOf(error));
+    }
+    return true;
+  });
+
+  const filters: Filter[] = [
+    { authors: [pubkey], kinds: AUTHOR_LISTS },
+    { authors: [pubkey], kinds: AUTHOR_POSTS, limit: AUTHOR_POSTS_LIMIT },
+  ];
+  const found = await node.replicator.lookup(filters);
+  let stored = 0;
+  for (const event of found) {
+    if (event.pubkey !== pubkey) continue;
+    try {
+      const result = await node.events.add(event, {
+        verified: true,
+        priority: true,
+      });
+      if (result.status === "stored") stored++;
+    } catch (error) {
+      console.error("fetching an author: an event was not stored:", error);
+    }
+  }
+  const { replication } = configManager.config;
+  return jsonResponse({
+    pubkey,
+    pinned,
+    maxAuthors: replication.maxAuthors,
+    found: found.length,
+    stored,
+  });
+}
+
+/** A hex public key from an npub or hex string. */
+function toPubkey(value: unknown): string {
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (/^[0-9a-fA-F]{64}$/.test(text)) return text.toLowerCase();
+    const decoded = nip19.decode(text);
+    if (decoded.type === "npub") return decoded.data;
+  }
+  throw new Error("not a public key");
 }
 
 /** The settings document of `GET` and `PUT /api/config`. */

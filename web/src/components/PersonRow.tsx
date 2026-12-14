@@ -18,7 +18,7 @@ export interface PersonRowProps {
   pubkey: string;
   /** Hex pubkeys of people who lead to this person ("Followed by …"). */
   via?: readonly string[];
-  /** Mark a person nothing is known about as "not in your habitat yet". */
+  /** Mark a person nothing is known about as "not on this relay currently". */
   flagUnknown?: boolean;
 }
 
@@ -61,7 +61,7 @@ export function PersonRow({ pubkey, via, flagUnknown }: PersonRowProps) {
         <AuthorName pubkey={pubkey} />
         {unknown && (
           <p class="person-row__note muted">
-            Not in your habitat yet. This node has no profile for them.
+            Not on this relay currently. This node has no profile for them.
           </p>
         )}
         {profile.about && (
