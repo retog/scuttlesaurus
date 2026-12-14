@@ -73,6 +73,8 @@ export interface NodeGraph {
   hops: number;
   /** Follow-hop distance from the owner, by hex pubkey. */
   distances: Record<string, number>;
+  /** Authors the owner pinned (`replication.pinned`); absent on older nodes. */
+  pinned?: string[];
 }
 
 /** The changeable settings, as `GET` and `PUT /api/config` return them. */
@@ -195,6 +197,41 @@ export function getConfig(): Promise<ConfigResponse> {
  */
 export function putConfig(patch: ConfigPatch): Promise<ConfigResponse> {
   return request("/api/config", { method: "PUT", body: patch, auth: true });
+}
+
+/** Response of `POST /api/authors/fetch`. */
+export interface FetchAuthorResult {
+  pubkey: string;
+  /** Whether the author was pinned now (false: kept already). */
+  pinned: boolean;
+  /** `replication.maxAuthors` after the call. */
+  maxAuthors: number;
+  /** Events the bootstrap relays returned, and how many of them were new. */
+  found: number;
+  stored: number;
+}
+
+/**
+ * `POST /api/authors/fetch` (owner, NIP-98): keep `pubkey` from now on (pinned,
+ * `maxAuthors` one higher) and fetch their profile and latest posts now.
+ */
+export function fetchAuthor(pubkey: string): Promise<FetchAuthorResult> {
+  return request("/api/authors/fetch", {
+    method: "POST",
+    body: { pubkey },
+    auth: true,
+  });
+}
+
+/** `POST /api/authors/unpin` (owner, NIP-98): undo a pin. */
+export function unpinAuthor(
+  pubkey: string,
+): Promise<{ pubkey: string; unpinned: boolean; maxAuthors: number }> {
+  return request("/api/authors/unpin", {
+    method: "POST",
+    body: { pubkey },
+    auth: true,
+  });
 }
 
 // --- Discussions and community (docs/SITES.md, 2.15) -------------------------

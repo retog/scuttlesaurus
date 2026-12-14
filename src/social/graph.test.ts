@@ -2,7 +2,7 @@
  * Tests of the social graph: distances, mutes, the author cap, automatic recomputation, coalescing and change notification, on a real event store.
  * @module
  */
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import { delay } from "@std/async/delay";
 import { MemoryTripleStore, testConfig } from "../testing/mod.ts";
 import { openEventStore } from "../store/mod.ts";
@@ -159,6 +159,58 @@ Deno.test("maxAuthors keeps the candidates with the most weight", async () => {
     assertEquals(f.graph.distance(owner.pubkey), 0);
     const first = [a, b, c].map((p) => p.pubkey).sort()[0];
     assertEquals(f.graph.distance(first), 1);
+  } finally {
+    f.graph.close();
+    await f.events.close();
+  }
+});
+
+Deno.test("pinned authors are kept, and a raised cap displaces nobody", async () => {
+  // As above: with maxAuthors 5, x is kept and y and z are cut.
+  const f = await fixture(8, { hops: 2, maxAuthors: 5 });
+  const [owner, a, b, c, x, y, z, far] = f.people;
+  try {
+    await follow(f.events, owner, [a, b, c]);
+    await follow(f.events, a, [x]);
+    await follow(f.events, b, [x, y]);
+    await follow(f.events, c, [y, z]);
+    await f.graph.recompute();
+    const before = new Set(f.graph.authors().keys());
+    assertEquals(f.graph.distance(z.pubkey), undefined);
+
+    // Pinning z and raising the cap by one keeps everybody kept before.
+    f.config.replication.pinned = [z.pubkey];
+    f.config.replication.maxAuthors = 6;
+    await f.graph.recompute();
+    assertEquals(f.graph.authors().size, 6);
+    for (const p of before) assert(f.graph.distance(p) !== undefined);
+    // z is followed by c (one hop), so it is two hops away.
+    assertEquals(f.graph.distance(z.pubkey), 2);
+
+    // Somebody nobody kept follows is put one hop beyond the range.
+    f.config.replication.pinned = [z.pubkey, far.pubkey];
+    f.config.replication.maxAuthors = 7;
+    await f.graph.recompute();
+    assertEquals(f.graph.distance(far.pubkey), 3);
+
+    // A pin the selection keeps anyway takes no second place.
+    f.config.replication.pinned = [a.pubkey];
+    f.config.replication.maxAuthors = 5;
+    await f.graph.recompute();
+    assertEquals(new Set(f.graph.authors().keys()), before);
+
+    // Pins never push the node over maxAuthors.
+    f.config.replication.pinned = [x.pubkey, y.pubkey, z.pubkey, far.pubkey];
+    f.config.replication.maxAuthors = 3;
+    await f.graph.recompute();
+    assertEquals(f.graph.authors().size, 3);
+
+    f.config.replication.pinned = [z.pubkey, far.pubkey];
+    f.config.replication.maxAuthors = 7;
+    // A muted pinned author is not kept.
+    await mute(f.events, owner, [far]);
+    await f.graph.recompute();
+    assertEquals(f.graph.distance(far.pubkey), undefined);
   } finally {
     f.graph.close();
     await f.events.close();
