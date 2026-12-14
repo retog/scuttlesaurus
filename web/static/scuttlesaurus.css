@@ -160,6 +160,36 @@
   font-size: 0.9em;
 }
 
+/* The @ mention picker of ss-compose (2.14) */
+.ss-mentions {
+  list-style: none;
+  margin: 0.25rem 0 0;
+  padding: 0.25rem;
+  max-height: 16rem;
+  overflow-y: auto;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 0.4rem;
+  background: Canvas;
+  color: CanvasText;
+}
+.ss-mention {
+  display: flex;
+  flex-direction: column;
+  padding: 0.3rem 0.5rem;
+  border-radius: 0.3rem;
+  cursor: pointer;
+}
+.ss-mention[aria-selected="true"] {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.ss-mention-name {
+  font-weight: 600;
+}
+.ss-mention-meta {
+  opacity: 0.7;
+  font-size: 0.85em;
+}
+
 /* The sign-in dialog (2.8) */
 .ss-dialog {
   max-width: min(28rem, 92vw);

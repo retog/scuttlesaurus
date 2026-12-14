@@ -11,6 +11,7 @@ import { uploadBlob } from "../lib/blossom.ts";
 import { canSign } from "../lib/session.ts";
 import { openLogin } from "../lib/ui.ts";
 import { Button, IconButton } from "./Button.tsx";
+import { MentionList, useMentions } from "./MentionPicker.tsx";
 import { toast } from "./Toast.tsx";
 
 /** Props of {@link Composer}. */
@@ -40,6 +41,7 @@ export function Composer(props: ComposerProps) {
   const files = useRef<HTMLInputElement>(null);
   const attached = useRef<File[] | undefined>(undefined);
   const signedIn = canSign.value;
+  const mentions = useMentions({ text, setText, area });
 
   const grow = () => {
     const el = area.current;
@@ -89,8 +91,9 @@ export function Composer(props: ComposerProps) {
     setBusy(true);
     setError(undefined);
     try {
-      await props.onSubmit(content);
+      await props.onSubmit(mentions.resolve(content));
       setText("");
+      mentions.reset();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -111,29 +114,45 @@ export function Composer(props: ComposerProps) {
 
   return (
     <div class={`composer${props.compact ? " composer--compact" : ""}`}>
-      <textarea
-        ref={area}
-        class="composer__input"
-        rows={props.compact ? 1 : 3}
-        placeholder={props.placeholder ?? "What is on your mind?"}
-        value={text}
-        disabled={props.disabled || busy}
-        aria-label={props.placeholder ?? "Note text"}
-        onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            submit();
-          }
-        }}
-        onPaste={(e) => {
-          const pasted = e.clipboardData?.files;
-          if (pasted?.length) {
-            e.preventDefault();
-            upload(pasted);
-          }
-        }}
-      />
+      <div class="composer__field">
+        <textarea
+          ref={area}
+          class="composer__input"
+          rows={props.compact ? 1 : 3}
+          placeholder={props.placeholder ?? "What is on your mind?"}
+          value={text}
+          disabled={props.disabled || busy}
+          aria-label={props.placeholder ?? "Note text"}
+          onInput={(e) => {
+            setText((e.target as HTMLTextAreaElement).value);
+            mentions.track();
+          }}
+          onClick={mentions.track}
+          onKeyUp={(e) => {
+            if (
+              e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End"
+            ) {
+              mentions.track();
+            }
+          }}
+          onBlur={mentions.dismiss}
+          onKeyDown={(e) => {
+            if (mentions.onKeyDown(e)) return;
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          onPaste={(e) => {
+            const pasted = e.clipboardData?.files;
+            if (pasted?.length) {
+              e.preventDefault();
+              upload(pasted);
+            }
+          }}
+        />
+        <MentionList {...mentions.list} />
+      </div>
       {error && <p class="composer__error" role="alert">{error}</p>}
       <div class="composer__bar">
         <input

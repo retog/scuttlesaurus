@@ -12,7 +12,9 @@ import {
   generateSecretKey,
   getPublicKey,
 } from "@nostr/tools/pure";
-import { neventEncode } from "@nostr/tools/nip19";
+import { neventEncode, npubEncode } from "@nostr/tools/nip19";
+import { pubkeyIri } from "../../../src/vocab.ts";
+import { MENTION_DEBOUNCE_MS } from "./mention_picker.ts";
 import { loginWithExtension, logout } from "../../src/lib/session.ts";
 import { type FakeRelay, startFakeRelay } from "../testing/fake_relay.ts";
 import "../main.ts";
@@ -1246,5 +1248,117 @@ test("ss-comments live: a missing parent and a missing profile are asked once", 
     1,
   );
   socket.close();
+  await reset();
+});
+
+test("ss-compose: the @ picker offers the node's people, the comment tags who was picked", async () => {
+  await reset();
+  const home = relay();
+  const node = home.url.replace("ws://", "http://").replace(/\/$/, "");
+  const ara = getPublicKey(alice);
+  const otherAra = getPublicKey(bob);
+  http.set(`${node}/api/graph`, {
+    owner: VIEWER,
+    hops: 2,
+    distances: { [ara]: 1, [otherAra]: 2 },
+  });
+  // The node's SPARQL endpoint answers the people query (POST).
+  const fetchBefore = globalThis.fetch;
+  const queries: string[] = [];
+  globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url === `${node}/sparql`) {
+      queries.push(String(init?.body ?? ""));
+      const row = (pk: string, name: string) => ({
+        author: { type: "uri", value: pubkeyIri(pk) },
+        name: { type: "literal", value: name },
+      });
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            head: { vars: ["author", "name"] },
+            results: { bindings: [row(otherAra, "Ara"), row(ara, "Ara")] },
+          }),
+          { headers: { "content-type": "application/sparql-results+json" } },
+        ),
+      );
+    }
+    return fetchBefore(input, init);
+  }) as typeof fetch;
+  try {
+    await loginWithExtension();
+    const compose = mount(
+      `<ss-compose root="${URL_ROOT}" relays="${home.url}" node="${node}"></ss-compose>`,
+    );
+    assertEquals(await settled(compose, "ready", "error"), "ready");
+    const text = compose.querySelector<HTMLTextAreaElement>(
+      "[data-ss-part=text]",
+    )!;
+    const list = compose.querySelector<HTMLElement>(".ss-mentions")!;
+    assert(list.hidden);
+    // linkedom has no caret: the picker then reads to the end of the text.
+    text.value = "Ask @ar";
+    text.dispatchEvent(new DomEvent("input", { bubbles: true }));
+    await wait(MENTION_DEBOUNCE_MS + 100);
+    assert(!list.hidden);
+    assert(queries[0].includes('"ar"'));
+    const options = [...list.querySelectorAll<HTMLElement>(".ss-mention")];
+    // The Ara one hop away comes first.
+    assertEquals(options.map((o) => o.getAttribute("data-pubkey")), [
+      ara,
+      otherAra,
+    ]);
+    assertEquals(options[0].getAttribute("aria-selected"), "true");
+    options[0].dispatchEvent(new DomEvent("mousedown", { bubbles: true }));
+    assertEquals(text.value, "Ask @Ara ");
+    assert(list.hidden);
+
+    text.value += "what is 2+2?";
+    const published = new Promise<{ status: string; event: Event }>((
+      resolve,
+    ) =>
+      compose.addEventListener(
+        "ss-publish",
+        (e) => resolve((e as CustomEvent).detail),
+        { once: true },
+      )
+    );
+    click(compose.querySelector("[data-ss-part=submit]")!);
+    const { event } = await published;
+    assertEquals(
+      event.content,
+      `Ask nostr:${npubEncode(ara)} what is 2+2?`,
+    );
+    assert(event.tags.some((t) => t[0] === "p" && t[1] === ara));
+    assert(!event.tags.some((t) => t[1] === otherAra));
+    // the comment's own root tags are untouched
+    assert(event.tags.some((t) => t[0] === "I" && t[1] === URL_ROOT));
+  } finally {
+    globalThis.fetch = fetchBefore;
+    await reset();
+  }
+});
+
+test("ss-compose: a pasted nostr:npub in a comment becomes a p tag", async () => {
+  await reset();
+  const home = relay();
+  await loginWithExtension();
+  const compose = mount(
+    `<ss-compose root="${URL_ROOT}" relays="${home.url}"></ss-compose>`,
+  );
+  await settled(compose, "ready");
+  const ara = getPublicKey(alice);
+  compose.querySelector<HTMLTextAreaElement>("[data-ss-part=text]")!.value =
+    `Hi nostr:${npubEncode(ara)}`;
+  const published = new Promise<{ event: Event }>((resolve) =>
+    compose.addEventListener(
+      "ss-publish",
+      (e) => resolve((e as CustomEvent).detail),
+      { once: true },
+    )
+  );
+  click(compose.querySelector("[data-ss-part=submit]")!);
+  const { event } = await published;
+  assert(event.tags.some((t) => t[0] === "p" && t[1] === ara));
   await reset();
 });

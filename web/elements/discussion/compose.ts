@@ -31,6 +31,8 @@
  */
 import type { Event, EventTemplate } from "@nostr/tools/core";
 import { contentTags, decodeNip19, replyTags } from "../../src/lib/nostr.ts";
+import { mentionTags } from "../../src/lib/mentions.ts";
+import { MentionPicker, nodePeople } from "./mention_picker.ts";
 import { bindFragment, findParts, h } from "../core/bind.ts";
 import { openSignIn } from "../core/dialog.ts";
 import { SsElement } from "../core/element.ts";
@@ -139,10 +141,15 @@ export function buildTemplate(
       kind: 1111,
       created_at,
       content,
-      tags: [
-        ...commentTags(options.root, options.hint, options.parent),
-        ...languageTags(options.lang),
-      ],
+      tags: (() => {
+        const tags = commentTags(options.root, options.hint, options.parent);
+        // People and notes mentioned in the text (NIP-27), so they are told.
+        return [
+          ...tags,
+          ...mentionTags(content, tags),
+          ...languageTags(options.lang),
+        ];
+      })(),
     };
   }
   const tags = options.replyTo ? replyTags(options.replyTo) : [];
@@ -172,6 +179,7 @@ export class SsCompose extends SsElement {
   #replyTo?: Event;
   #publication?: Publication;
   #busy = false;
+  #mentions?: MentionPicker;
 
   protected override setup(): void {
     this.#parts = findParts(
@@ -207,6 +215,13 @@ export class SsCompose extends SsElement {
         void this.submit();
       },
     );
+    if (text && text.localName === "textarea") {
+      // The node is read on each query: the attribute may change.
+      this.#mentions = new MentionPicker(text, (query) => {
+        const node = this.node;
+        return node ? nodePeople(node)(query) : Promise.resolve([]);
+      });
+    }
     this.#showReplyTarget();
     this.#show("retry", false);
   }
@@ -363,8 +378,9 @@ export class SsCompose extends SsElement {
   /** Sign the text once and send it to the targets (2.14). */
   async submit(): Promise<void> {
     const textPart = this.#parts.get("text") as HTMLTextAreaElement | undefined;
-    const content = textPart?.value.trim() ?? "";
-    if (!content || this.#busy) return;
+    const written = textPart?.value.trim() ?? "";
+    if (!written || this.#busy) return;
+    const content = this.#mentions?.resolve(written) ?? written;
     if (this.#targets.length === 0) {
       this.#updateForm();
       return;
@@ -487,6 +503,7 @@ export class SsCompose extends SsElement {
     }
     const text = this.#parts.get("text") as HTMLTextAreaElement | undefined;
     if (text) text.value = "";
+    this.#mentions?.reset();
     this.#show("retry", false);
     this.#status(STATUS_MESSAGES[status]);
     this.setReplyTarget(undefined);
