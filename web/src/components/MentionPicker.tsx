@@ -24,6 +24,7 @@ import {
 } from "../lib/mentions.ts";
 import { searchPeople } from "../lib/feed.ts";
 import { fetchFollowedPeople } from "../lib/people.ts";
+import { loadProfile } from "../lib/profiles.ts";
 import { distanceOf } from "../lib/node.ts";
 import { shortNpub } from "../lib/nostr.ts";
 import { session } from "../lib/session.ts";
@@ -57,14 +58,24 @@ export interface Mentions {
 }
 
 async function suggestions(query: string): Promise<MentionPerson[]> {
-  if (query) return (await searchPeople(query, 24)).slice(0, MAX_SUGGESTIONS);
+  if (query) return (await searchPeople(query, 100)).slice(0, MAX_SUGGESTIONS);
   const viewer = session.value?.pubkey;
   if (!viewer) return [];
-  const follows = await fetchFollowedPeople(viewer);
-  return follows
+  // A bare @: the people the viewer follows, with their whole profile (the
+  // follow list carries names only), so that NIP-05 tells them apart too.
+  const follows = (await fetchFollowedPeople(viewer))
     .toSorted((a, b) => (a.label || "~").localeCompare(b.label || "~"))
-    .slice(0, MAX_SUGGESTIONS)
-    .map((p) => ({ pubkey: p.pubkey, displayName: p.label || undefined }));
+    .slice(0, MAX_SUGGESTIONS);
+  const profiles = await Promise.all(
+    follows.map((p) => loadProfile(p.pubkey, 3000)),
+  );
+  return follows.map((p, i) => ({
+    pubkey: p.pubkey,
+    name: profiles[i].name,
+    displayName: profiles[i].displayName || p.label || undefined,
+    nip05: profiles[i].nip05,
+    picture: profiles[i].picture,
+  }));
 }
 
 /** The picker's state and handlers for one textarea. */

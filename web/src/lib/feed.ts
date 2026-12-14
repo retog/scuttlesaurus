@@ -17,10 +17,10 @@
  */
 import { verifyEvent } from "@nostr/tools/pure";
 import { eventIdFromIri, pubkeyFromIri, tagTerm } from "../../../src/vocab.ts";
-import { distanceOf } from "./node.ts";
+import { distanceOf, graph } from "./node.ts";
 import { isHex64, type NoteEvent } from "./nostr.ts";
 import { seedProfile } from "./profiles.ts";
-import { peopleQuery, personOfRow, rankPeople } from "./mentions.ts";
+import { closeOf, peopleQuery, personOfRow, rankPeople } from "./mentions.ts";
 import {
   eventTerm,
   int,
@@ -939,7 +939,9 @@ export async function searchPeople(
 ): Promise<PersonRow[]> {
   const query = text.trim().toLowerCase();
   if (!query) return [];
-  const rows = await select(peopleQuery(query, limit));
+  const rows = await select(
+    peopleQuery(query, limit, closeOf(graph.value?.distances)),
+  );
   const people = rows.flatMap((r) => personOfRow(r) ?? []);
   for (const p of people) seedProfile(p);
   return rankPeople(people, query, distanceOf);

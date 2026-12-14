@@ -1309,6 +1309,13 @@ test("ss-compose: the @ picker offers the node's people, the comment tags who wa
       otherAra,
     ]);
     assertEquals(options[0].getAttribute("aria-selected"), "true");
+    // Each row says how far away the person is.
+    const meta = (o: Element) =>
+      o.querySelector(".ss-mention-meta")!.textContent;
+    assert(meta(options[0])!.startsWith("following · npub1"));
+    assert(meta(options[1])!.startsWith("2 hops · npub1"));
+    // The node was asked in the order to keep, before its LIMIT.
+    assert(queries[0].includes("ORDER BY ?prefix"));
     options[0].dispatchEvent(new DomEvent("mousedown", { bubbles: true }));
     assertEquals(text.value, "Ask @Ara ");
     assert(list.hidden);

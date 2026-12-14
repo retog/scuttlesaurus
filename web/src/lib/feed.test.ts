@@ -487,3 +487,50 @@ Deno.test("articles of the people followed: the follow list stays on the server"
     Reflect.set(globalThis, "fetch", serve);
   }
 });
+
+Deno.test("people search: the query orders before LIMIT, prefix then closeness", async () => {
+  const { graph } = await import("./node.ts");
+  const { peopleQuery, closeOf } = await import("./mentions.ts");
+  const { select } = await import("./sparql.ts");
+  const g = new Graph();
+  // 20 people called "Ara …" and 20 whose name only contains "ara"; the
+  // owner follows one "Ara" (hop 1) and one "Barara" (hop 1).
+  for (let i = 0; i < 20; i++) {
+    g.event(
+      `ara-${i}`,
+      `ara-${i}`,
+      0,
+      [],
+      JSON.stringify({ name: `Ara ${i}` }),
+    );
+    g.event(
+      `bar-${i}`,
+      `bar-${i}`,
+      0,
+      [],
+      JSON.stringify({ name: `Barara ${i}` }),
+    );
+  }
+  await g.serve();
+  const distances = {
+    [key("owner")]: 0,
+    [key("ara-13")]: 1,
+    [key("bar-2")]: 1,
+    [key("ara-5")]: 2,
+  };
+  // The rows as the node returns them, before any ranking in the client:
+  // LIMIT 3 keeps the "Ara"s by distance (1, then 2), then the next by name.
+  const rows = await select(peopleQuery("ara", 3, closeOf(distances)));
+  assertEquals(rows.map((r) => r.name), ["Ara 13", "Ara 5", "Ara 0"]);
+  // A closer non-prefix match never beats a prefix match.
+  const more = await select(peopleQuery("ara", 21, closeOf(distances)));
+  assertEquals(more.at(-1)?.name, "Barara 2");
+  // searchPeople: the same order, refined by the whole graph (hop 2).
+  graph.value = { owner: key("owner"), hops: 2, distances };
+  try {
+    const found = await feed.searchPeople("ara", 3);
+    assertEquals(found.map((p) => p.name), ["Ara 13", "Ara 5", "Ara 0"]);
+  } finally {
+    graph.value = null;
+  }
+});

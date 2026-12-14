@@ -20,7 +20,14 @@
  */
 import { pubkeyFromIri } from "../../../src/vocab.ts";
 import { contentTags, isHex64, toNpub } from "./nostr.ts";
-import { int, notDeleted, notSuperseded, type Row, str } from "./sparql.ts";
+import {
+  int,
+  notDeleted,
+  notSuperseded,
+  pubkeyTerm,
+  type Row,
+  str,
+} from "./sparql.ts";
 
 /** Longest `@word` that still counts as a mention being typed. */
 export const MAX_QUERY = 40;
@@ -34,6 +41,8 @@ export interface MentionPerson {
   displayName?: string;
   nip05?: string;
   picture?: string;
+  /** Distance in the node's social graph, when known. */
+  hops?: number;
 }
 
 /** A person picked into the text: the `@label` written, and who it is. */
@@ -175,13 +184,50 @@ export function mentionTags(
   );
 }
 
+/** Most people of the closest hops passed to {@link peopleQuery}. */
+export const MAX_CLOSE = 400;
+
+/**
+ * The people of `distances` (a node's `/api/graph`) for {@link peopleQuery}:
+ * the nearest {@link MAX_CLOSE}, the owner and the people they follow first.
+ * A query names that many people at most, so on a large graph the far end
+ * of the last hop it reaches counts as unknown.
+ */
+export function closeOf(
+  distances: Readonly<Record<string, number>> | undefined,
+): Map<string, number> {
+  return new Map(
+    Object.entries(distances ?? {})
+      .toSorted((a, b) => a[1] - b[1])
+      .slice(0, MAX_CLOSE),
+  );
+}
+
 /**
  * SPARQL for the people whose current profile has `text` in their name,
- * display name or NIP-05 (case-insensitive).
+ * display name or NIP-05 (case-insensitive), in the order to offer them,
+ * so that `LIMIT` cuts the least fitting: names that start with `text`
+ * first, then the people in `close` (hex pubkeys with their hop distance,
+ * see {@link closeOf}; at most {@link MAX_CLOSE}), nearer first, then by
+ * name. {@link rankPeople} then orders the rows by
+ * the full graph.
  */
-export function peopleQuery(text: string, limit: number): string {
+export function peopleQuery(
+  text: string,
+  limit: number,
+  close: ReadonlyMap<string, number> = new Map(),
+): string {
+  const q = str(text.trim().toLowerCase());
+  const near = [...close].filter(([pk]) => isHex64(pk))
+    .toSorted((a, b) => a[1] - b[1]).slice(0, MAX_CLOSE);
+  // The hop of each close person; everyone else stays unbound (last).
+  const distance = near.length
+    ? `OPTIONAL { SELECT ?author ?hop WHERE { VALUES (?author ?hop) { ${
+      near.map(([pk, hop]) => `(${pubkeyTerm(pk)} ${int(hop)})`).join(" ")
+    } } } }`
+    : "";
   return `
-    SELECT ?author ?name ?displayName ?nip05 ?about ?picture WHERE {
+    SELECT ?author ?name ?displayName ?nip05 ?about ?picture ?hop WHERE {
       ?profile nostr:kind 0 ; nostr:author ?author .
       ${notSuperseded("?profile")}
       ${notDeleted("?profile")}
@@ -191,10 +237,14 @@ export function peopleQuery(text: string, limit: number): string {
       OPTIONAL { ?profile nostr:about ?about }
       OPTIONAL { ?profile nostr:picture ?picture }
       FILTER(CONTAINS(LCASE(CONCAT(COALESCE(?name, ""), "\\n",
-        COALESCE(?displayName, ""), "\\n", COALESCE(?nip05, ""))), ${
-    str(text.trim().toLowerCase())
-  }))
-    } LIMIT ${int(limit)}`;
+        COALESCE(?displayName, ""), "\\n", COALESCE(?nip05, ""))), ${q}))
+      ${distance}
+      BIND(IF(STRSTARTS(LCASE(COALESCE(?name, "")), ${q}) ||
+        STRSTARTS(LCASE(COALESCE(?displayName, "")), ${q}), 0, 1) AS ?prefix)
+    }
+    ORDER BY ?prefix (COALESCE(?hop, 99))
+      (LCASE(COALESCE(?displayName, ?name, "")))
+    LIMIT ${int(limit)}`;
 }
 
 /** The person of a {@link peopleQuery} row, or undefined for a bad row. */

@@ -13,6 +13,8 @@
  * @module
  */
 import {
+  closeOf,
+  distanceLabel,
   MAX_SUGGESTIONS,
   type MentionPerson,
   type MentionQuery,
@@ -39,13 +41,21 @@ export type PeopleSource = (query: string) => Promise<MentionPerson[]>;
 export function nodePeople(node: string): PeopleSource {
   return async (query) => {
     if (!query) return [];
-    const [rows, graph] = await Promise.all([
-      sparqlFor(node).select(peopleQuery(query, 24)),
-      getJson<{ distances?: Record<string, number> }>(node, "/api/graph")
-        .catch(() => null),
-    ]);
-    const people = rows.flatMap((row) => personOfRow(row) ?? []);
-    return rankPeople(people, query, (pk) => graph?.distances?.[pk])
+    // The graph (cached for a minute) orders the query, so that its LIMIT
+    // keeps the closest matches, and labels the rows.
+    const graph = await getJson<{ distances?: Record<string, number> }>(
+      node,
+      "/api/graph",
+    ).catch(() => null);
+    const distances = graph?.distances ?? {};
+    const rows = await sparqlFor(node).select(
+      peopleQuery(query, 100, closeOf(distances)),
+    );
+    const people = rows.flatMap((row) => {
+      const person = personOfRow(row);
+      return person ? [{ ...person, hops: distances[person.pubkey] }] : [];
+    });
+    return rankPeople(people, query, (pk) => distances[pk])
       .slice(0, MAX_SUGGESTIONS);
   };
 }
@@ -197,8 +207,11 @@ export class MentionPicker {
       ...this.#people.map((person, i) => {
         const name = person.displayName || person.name ||
           shortNpub(person.pubkey);
-        const meta = [person.nip05, shortNpub(person.pubkey)]
-          .filter(Boolean).join(" · ");
+        const meta = [
+          person.nip05,
+          distanceLabel(person.hops),
+          shortNpub(person.pubkey),
+        ].filter(Boolean).join(" · ");
         const item = h(
           doc,
           "li",
