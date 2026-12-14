@@ -10,6 +10,7 @@
  * @module
  */
 import type { Event } from "@nostr/tools/core";
+import { mentionTags } from "./mentions.ts";
 import {
   addressFromIri,
   eventIdFromIri,
@@ -651,14 +652,15 @@ export function deleteEvent(id: string, kind: number): Promise<Event> {
 }
 
 /**
- * Comment on an article (kind 1111, NIP-22). Without `parent` it is a
- * top-level comment; with `parent` it replies to that comment.
+ * The tags of a comment on an article (kind 1111, NIP-22): the article as
+ * root, `parent` or the article as parent, and a `p` (or `q`) for every
+ * person (or note) mentioned in the text (NIP-27), so that they are told.
  */
-export function commentOnArticle(
+export function articleCommentTags(
   article: ArticleRef,
   text: string,
   parent?: { id: string; pubkey: string },
-): Promise<Event> {
+): string[][] {
   const coordinate = `${article.kind}:${article.pubkey}:${article.identifier}`;
   const tags: string[][] = [
     ["A", coordinate],
@@ -679,11 +681,24 @@ export function commentOnArticle(
       ["p", parent.pubkey],
     );
   }
+  tags.push(...mentionTags(text, tags));
+  return tags;
+}
+
+/**
+ * Comment on an article (kind 1111, NIP-22). Without `parent` it is a
+ * top-level comment; with `parent` it replies to that comment.
+ */
+export function commentOnArticle(
+  article: ArticleRef,
+  text: string,
+  parent?: { id: string; pubkey: string },
+): Promise<Event> {
   return publish({
     kind: COMMENT_KIND,
     created_at: Math.floor(Date.now() / 1000),
     content: text,
-    tags,
+    tags: articleCommentTags(article, text, parent),
   });
 }
 

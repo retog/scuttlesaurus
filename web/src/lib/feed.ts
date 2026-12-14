@@ -17,9 +17,10 @@
  */
 import { verifyEvent } from "@nostr/tools/pure";
 import { eventIdFromIri, pubkeyFromIri, tagTerm } from "../../../src/vocab.ts";
-import { distanceOf } from "./node.ts";
+import { distanceOf, graph } from "./node.ts";
 import { isHex64, type NoteEvent } from "./nostr.ts";
 import { seedProfile } from "./profiles.ts";
+import { closeOf, peopleQuery, personOfRow, rankPeople } from "./mentions.ts";
 import {
   eventTerm,
   int,
@@ -927,22 +928,10 @@ export async function searchNotes(
     ));
 }
 
-function personFrom(r: Row): PersonRow | undefined {
-  const pubkey = keyOf(r.author);
-  if (!pubkey) return undefined;
-  return {
-    pubkey,
-    name: r.name,
-    displayName: r.displayName,
-    nip05: r.nip05,
-    about: r.about,
-    picture: r.picture,
-  };
-}
-
 /**
  * People whose current profile has `text` in its name, display name or NIP-05
- * (case-insensitive). The profiles found are put into the profile cache.
+ * (case-insensitive), names starting with it first, then the closer in the
+ * social graph. The profiles found are put into the profile cache.
  */
 export async function searchPeople(
   text: string,
@@ -950,35 +939,12 @@ export async function searchPeople(
 ): Promise<PersonRow[]> {
   const query = text.trim().toLowerCase();
   if (!query) return [];
-  const rows = await select(`
-    SELECT ?author ?name ?displayName ?nip05 ?about ?picture WHERE {
-      ?profile nostr:kind 0 ; nostr:author ?author .
-      ${notSuperseded("?profile")}
-      ${notDeleted("?profile")}
-      OPTIONAL { ?profile nostr:name ?name }
-      OPTIONAL { ?profile nostr:displayName ?displayName }
-      OPTIONAL { ?profile nostr:nip05 ?nip05 }
-      OPTIONAL { ?profile nostr:about ?about }
-      OPTIONAL { ?profile nostr:picture ?picture }
-      FILTER(CONTAINS(LCASE(CONCAT(COALESCE(?name, ""), "\\n",
-        COALESCE(?displayName, ""), "\\n", COALESCE(?nip05, ""))), ${
-    str(query)
-  }))
-    } LIMIT ${int(limit)}`);
-  const people = rows.flatMap((r) => personFrom(r) ?? []);
-  for (const p of people) seedProfile(p);
-  // Names that start with the query first, then the closer in the social
-  // graph, then alphabetical.
-  const label = (p: PersonRow) => (p.displayName || p.name || "").toLowerCase();
-  const rank = (p: PersonRow) =>
-    [p.name, p.displayName].some((n) => n?.toLowerCase().startsWith(query))
-      ? 0
-      : 1;
-  return people.toSorted((a, b) =>
-    rank(a) - rank(b) ||
-    (distanceOf(a.pubkey) ?? 99) - (distanceOf(b.pubkey) ?? 99) ||
-    label(a).localeCompare(label(b))
+  const rows = await select(
+    peopleQuery(query, limit, closeOf(graph.value?.distances)),
   );
+  const people = rows.flatMap((r) => personOfRow(r) ?? []);
+  for (const p of people) seedProfile(p);
+  return rankPeople(people, query, distanceOf);
 }
 
 /**

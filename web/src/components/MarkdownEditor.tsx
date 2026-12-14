@@ -23,6 +23,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { toast } from "./Toast.tsx";
 import { IconButton } from "./Button.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { MentionList, useMentions } from "./MentionPicker.tsx";
 import { Tabs } from "./Tabs.tsx";
 
 /** A formatting command of the toolbar. */
@@ -160,6 +161,13 @@ export function MarkdownEditor(
   const [pane, setPane] = useState<"write" | "preview">("write");
   const [uploading, setUploading] = useState(false);
   const imageAt = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  // An article keeps its mentions as Markdown links: no resolving on save.
+  const mentions = useMentions({
+    text: value,
+    setText: onChange,
+    area,
+    mode: "markdown",
+  });
 
   useEffect(() => {
     const el = area.current;
@@ -291,31 +299,45 @@ export function MarkdownEditor(
         />
       </div>
       <div class="md-editor__panes">
-        <textarea
-          ref={area}
-          class="md-editor__input"
-          aria-label="Article text in Markdown"
-          placeholder={placeholder ?? "Write in Markdown…"}
-          value={value}
-          spellcheck
-          onInput={(event) =>
-            onChange((event.target as HTMLTextAreaElement).value)}
-          onKeyDown={(event) => {
-            if (!(event.ctrlKey || event.metaKey)) return;
-            const key = event.key.toLowerCase();
-            const action: EditAction | undefined = key === "b"
-              ? "bold"
-              : key === "i"
-              ? "italic"
-              : key === "k"
-              ? "link"
-              : undefined;
-            if (action) {
-              event.preventDefault();
-              apply(action);
-            }
-          }}
-        />
+        <div class="md-editor__source">
+          <textarea
+            ref={area}
+            class="md-editor__input"
+            aria-label="Article text in Markdown"
+            placeholder={placeholder ?? "Write in Markdown…"}
+            value={value}
+            spellcheck
+            onInput={(event) => {
+              onChange((event.target as HTMLTextAreaElement).value);
+              mentions.track();
+            }}
+            onClick={mentions.track}
+            onKeyUp={(event) => {
+              if (
+                event.key.startsWith("Arrow") || event.key === "Home" ||
+                event.key === "End"
+              ) mentions.track();
+            }}
+            onBlur={mentions.dismiss}
+            onKeyDown={(event) => {
+              if (mentions.onKeyDown(event)) return;
+              if (!(event.ctrlKey || event.metaKey)) return;
+              const key = event.key.toLowerCase();
+              const action: EditAction | undefined = key === "b"
+                ? "bold"
+                : key === "i"
+                ? "italic"
+                : key === "k"
+                ? "link"
+                : undefined;
+              if (action) {
+                event.preventDefault();
+                apply(action);
+              }
+            }}
+          />
+          <MentionList {...mentions.list} />
+        </div>
         <div class="md-editor__preview" aria-label="Preview">
           {value.trim()
             ? <Markdown source={value} />

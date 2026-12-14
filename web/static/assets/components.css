@@ -706,6 +706,9 @@ a.author-name__name:hover {
   flex-direction: column;
   gap: var(--s-2);
 }
+.composer__field {
+  position: relative;
+}
 .composer__input {
   width: 100%;
   min-height: 84px;
@@ -742,6 +745,53 @@ a.author-name__name:hover {
 .composer--locked {
   align-items: flex-start;
   padding: var(--s-2) 0;
+}
+
+/* --- Mention picker ------------------------------------------------------------------ */
+.mention-list {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  z-index: 20;
+  margin: var(--s-1) 0 0;
+  padding: var(--s-1);
+  list-style: none;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+}
+.mention-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.mention-list__item--active {
+  background: var(--primary-soft);
+}
+.mention-list__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.mention-list__name {
+  font-weight: 600;
+}
+.mention-list__meta {
+  font-size: 0.8125rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mention-list__empty {
+  margin: 0;
+  padding: var(--s-2) var(--s-3);
 }
 
 /* --- Forms --------------------------------------------------------------------------------- */

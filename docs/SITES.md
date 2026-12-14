@@ -1188,6 +1188,18 @@ Parts: `text` (a `<textarea>`), `submit`, `status` (receives a message),
 `sign-in` (shown instead of the form without a viewer), `replying-to`, `cancel`,
 `retry`.
 
+**Mentions.** Typing `@` at the start of the text or after a space opens a list
+of people of the element's node whose name, display name or NIP-05 contains what
+follows the `@`: names that start with it first, then the closer to the node's
+owner (`/api/graph`, [Node API](ARCHITECTURE.md#node-api)). Arrow keys, Enter or
+Tab and a tap pick one; Escape closes the list. The text shows `@Name`; on
+sending, each picked `@Name` still in the text becomes a NIP-27 reference
+`nostr:npub1…`, and every person referenced, picked or pasted, gets a `p` tag (a
+quoted note a `q` tag), so that they are told. An `@Name` edited after picking
+is plain text. A bare `@` lists nobody yet, and without a node the list never
+opens. The list is a `<ul class="ss-mentions" role="listbox">` after the `text`
+part, with one `<li class="ss-mention" role="option">` per person.
+
 **Language.** A comment carries the language it was written in as NIP-32 labels:
 
 ```json
