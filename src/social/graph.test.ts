@@ -131,7 +131,7 @@ Deno.test("the owner's mute list removes authors and what only they lead to", as
   }
 });
 
-Deno.test("maxAuthors keeps the candidates followed by most of the previous hop", async () => {
+Deno.test("maxAuthors keeps the candidates with the most weight", async () => {
   // owner follows a, b, c; a and b follow x, b and c follow y, only c follows z.
   const f = await fixture(7, { hops: 2, maxAuthors: 6 });
   const [owner, a, b, c, x, y, z] = f.people;
@@ -141,24 +141,114 @@ Deno.test("maxAuthors keeps the candidates followed by most of the previous hop"
     await follow(f.events, b, [x, y]);
     await follow(f.events, c, [y, z]);
     await f.graph.recompute();
-    // Room for two of x (2 in-links), y (2) and z (1): x and y.
+    // a passes all its share to x; b and c split theirs: x > y > z.
     assertEquals(
       new Set(f.graph.authors().keys()),
       new Set([owner, a, b, c, x, y].map((p) => p.pubkey)),
     );
 
-    // Equal in-links: the lower pubkey wins, whatever the insertion order.
     f.config.replication.maxAuthors = 5;
     await f.graph.recompute();
-    const expected = [x, y].map((p) => p.pubkey).sort()[0];
-    assertEquals(f.graph.distance(expected), 2);
-    assertEquals(f.graph.authors().size, 5);
+    assertEquals(f.graph.distance(x.pubkey), 2);
+    assertEquals(f.graph.distance(y.pubkey), undefined);
 
-    // The cap applies to the first hop too.
+    // The cap applies to the first hop too; equal weight: the lower pubkey.
     f.config.replication.maxAuthors = 2;
     await f.graph.recompute();
     assertEquals(f.graph.authors().size, 2);
     assertEquals(f.graph.distance(owner.pubkey), 0);
+    const first = [a, b, c].map((p) => p.pubkey).sort()[0];
+    assertEquals(f.graph.distance(first), 1);
+  } finally {
+    f.graph.close();
+    await f.events.close();
+  }
+});
+
+Deno.test("a well-followed author three hops out displaces weak second-hop authors", async () => {
+  // owner -> a, b. a follows six authors w (weak shares); b follows m1, m2,
+  // who both follow star. The w all follow other, but they are not kept.
+  const f = await fixture(13, { hops: 3, maxAuthors: 6 });
+  const [owner, a, b, m1, m2, star, other, ...w] = f.people;
+  try {
+    await follow(f.events, owner, [a, b]);
+    await follow(f.events, a, w);
+    await follow(f.events, b, [m1, m2]);
+    await follow(f.events, m1, [star]);
+    await follow(f.events, m2, [star]);
+    for (const weak of w) await follow(f.events, weak, [other]);
+    await f.graph.recompute();
+    assertEquals(
+      Object.fromEntries(f.graph.authors()),
+      {
+        [owner.pubkey]: 0,
+        [a.pubkey]: 1,
+        [b.pubkey]: 1,
+        [m1.pubkey]: 2,
+        [m2.pubkey]: 2,
+        [star.pubkey]: 3,
+      },
+    );
+
+    // One more place goes to a w. Only kept authors pass weight on: other,
+    // followed by one kept w and five dropped ones, gets one w's share only.
+    f.config.replication.maxAuthors = 7;
+    await f.graph.recompute();
+    assertEquals(f.graph.authors().size, 7);
+    assertEquals(f.graph.distance(other.pubkey), undefined);
+    const firstWeak = w.map((p) => p.pubkey).sort()[0];
+    assertEquals(f.graph.distance(firstWeak), 2);
+
+    // With room for everybody within hops, everybody is kept, other included.
+    f.config.replication.maxAuthors = 100;
+    await f.graph.recompute();
+    assertEquals(f.graph.authors().size, 13);
+    assertEquals(f.graph.distance(other.pubkey), 3);
+  } finally {
+    f.graph.close();
+    await f.events.close();
+  }
+});
+
+Deno.test("reactions, reposts and zaps of kept authors pass weight", async () => {
+  const f = await fixture(5, { hops: 2, maxAuthors: 4 });
+  const [owner, a, b, ...pair] = f.people;
+  // x has the lower pubkey, so it would win a tie.
+  const [x, y] = pair.sort((p, q) => p.pubkey < q.pubkey ? -1 : 1);
+  try {
+    await follow(f.events, owner, [a, b]);
+    await follow(f.events, a, [x, y]);
+    await f.graph.recompute();
+    assertEquals(f.graph.distance(x.pubkey), 2);
+    assertEquals(f.graph.distance(y.pubkey), undefined);
+
+    // b, kept, reacts to a note of y.
+    const note = sign(y, 1, { content: "hello" });
+    await f.events.add(note);
+    await f.events.add(
+      sign(b, 7, { content: "+", tags: [["e", note.id], ["p", y.pubkey]] }),
+    );
+    await f.graph.recompute();
+    assertEquals(f.graph.distance(y.pubkey), 2);
+    assertEquals(f.graph.distance(x.pubkey), undefined);
+  } finally {
+    f.graph.close();
+    await f.events.close();
+  }
+});
+
+Deno.test("authors who have not posted for long lose weight", async () => {
+  const f = await fixture(4, { hops: 2, maxAuthors: 3 });
+  const [owner, a, ...pair] = f.people;
+  const [x, y] = pair.sort((p, q) => p.pubkey < q.pubkey ? -1 : 1);
+  try {
+    await follow(f.events, owner, [a]);
+    await follow(f.events, a, [x, y]);
+    await f.events.add(sign(x, 1, { created_at: NOW - 365 * 86_400 }));
+    await f.events.add(sign(y, 1, { created_at: NOW - 60 }));
+    await f.graph.recompute();
+    assertEquals(f.graph.distance(y.pubkey), 2);
+    assertEquals(f.graph.distance(x.pubkey), undefined);
   } finally {
     f.graph.close();
     await f.events.close();

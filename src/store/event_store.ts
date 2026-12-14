@@ -15,6 +15,7 @@ import type {
   AddOptions,
   AddResult,
   Config,
+  Engagement,
   EventListenerInfo,
   EventStore,
   Filter,
@@ -756,6 +757,75 @@ class Store implements EventStore {
       },
     );
     return scores;
+  }
+
+  async engagement(
+    since: number,
+  ): Promise<Map<string, Map<string, Engagement>>> {
+    const result = new Map<string, Map<string, Engagement>>();
+    const count = (
+      author: string,
+      target: string,
+      kind: number,
+      n: number,
+    ) => {
+      if (target === author) return;
+      const targets = result.get(author) ?? new Map<string, Engagement>();
+      result.set(author, targets);
+      const counts = targets.get(target) ??
+        { reactions: 0, reposts: 0, zaps: 0 };
+      targets.set(target, counts);
+      if (kind === 7) counts.reactions += n;
+      else if (kind === 9735) counts.zaps += n;
+      else counts.reposts += n;
+    };
+    const from = integer(Math.floor(since));
+    // One scan for both cases. A reaction or repost counts for its author; a
+    // zap receipt is signed by the recipient's LNURL server, so it counts for
+    // the hex pubkey in its `P` tag (NIP-57). `nostr:sig` is written last, so
+    // requiring it leaves out events whose insert was cut short.
+    const rows = await this.triples.select(
+      `${PREFIXES}SELECT ?author ?sender ?kind ?target (COUNT(DISTINCT ?e) AS ?n) WHERE {
+        {
+          VALUES ?kind { 6 7 16 }
+          ?e nostr:kind ?kind ; nostr:author ?author .
+        } UNION {
+          ?e nostr:kind 9735 ; tag:P ?sender .
+          BIND(9735 AS ?kind)
+        }
+        ?e ${N("mentions")} ?target ; nostr:createdAt ?t ; nostr:sig ?sig .
+        FILTER(?t >= ${from})
+        MINUS { ?e nostr:deletedBy ?deletion }
+      } GROUP BY ?author ?sender ?kind ?target`,
+    );
+    for (const row of rows) {
+      const author = row.author
+        ? pubkeyFromIri(row.author.value)
+        : row.sender?.value;
+      if (author === undefined || !isHex64(author)) continue;
+      count(
+        author,
+        pubkeyFromIri(row.target.value),
+        Number(row.kind.value),
+        Number(row.n.value),
+      );
+    }
+    return result;
+  }
+
+  async lastActive(): Promise<Map<string, number>> {
+    const last = new Map<string, number>();
+    const rows = await this.triples.select(
+      `${PREFIXES}SELECT ?author (MAX(?t) AS ?last) WHERE {
+        ?e nostr:author ?author ; nostr:createdAt ?t ; nostr:sig ?sig .
+      } GROUP BY ?author`,
+    );
+    for (const row of rows) {
+      if (row.last) {
+        last.set(pubkeyFromIri(row.author.value), Number(row.last.value));
+      }
+    }
+    return last;
   }
 
   async stats(): Promise<StoreStats> {
