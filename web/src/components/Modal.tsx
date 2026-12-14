@@ -17,13 +17,24 @@ export interface ModalProps {
   children?: ComponentChildren;
   /** Wider layout for editors. */
   size?: "sm" | "md";
+  /**
+   * Whether a tap on the backdrop closes the dialog (default true). Editors
+   * pass false: on a phone a stray tap beside the panel is too easy.
+   */
+  closeOnBackdrop?: boolean;
 }
 
-/** Dialog with a title and close button; closes on Esc and backdrop click. */
+/**
+ * Dialog with a title and close button; closes on Esc and on a backdrop tap
+ * that both starts and ends on the backdrop (a drag out of the panel, e.g.
+ * while selecting text or swiping the keyboard, does not count).
+ */
 export function Modal(
-  { open, onClose, title, children, size = "md" }: ModalProps,
+  { open, onClose, title, children, size = "md", closeOnBackdrop = true }:
+    ModalProps,
 ) {
   const ref = useRef<HTMLDialogElement>(null);
+  const downOnBackdrop = useRef(false);
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
@@ -40,8 +51,15 @@ export function Modal(
         event.preventDefault();
         onClose();
       }}
+      onPointerDown={(event) => {
+        downOnBackdrop.current = event.target === ref.current;
+      }}
       onClick={(event) => {
-        if (event.target === ref.current) onClose();
+        const fromBackdrop = downOnBackdrop.current;
+        downOnBackdrop.current = false;
+        if (closeOnBackdrop && fromBackdrop && event.target === ref.current) {
+          onClose();
+        }
       }}
     >
       {open && (

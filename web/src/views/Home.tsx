@@ -120,6 +120,7 @@ function HomeComposer({ onPosted }: { onPosted: (note: NoteRow) => void }) {
       <Avatar pubkey={me} size={40} />
       <Composer
         compact
+        draftKey="home"
         placeholder="What is on your mind?"
         onSubmit={async (content) => {
           const event = await submitNote(content);

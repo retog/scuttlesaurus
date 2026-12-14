@@ -8,6 +8,7 @@
 import { ImagePlus } from "lucide-preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { uploadBlob } from "../lib/blossom.ts";
+import { clearDraft, readDraft, writeDraft } from "../lib/drafts.ts";
 import { canSign } from "../lib/session.ts";
 import { openLogin } from "../lib/ui.ts";
 import { Button, IconButton } from "./Button.tsx";
@@ -29,11 +30,19 @@ export interface ComposerProps {
   disabled?: boolean;
   /** Compact single-row style for inline replies. */
   compact?: boolean;
+  /**
+   * Keep unsent text in this browser under this key, so that closing the
+   * composer by accident loses nothing. Cleared on send and on Cancel.
+   */
+  draftKey?: string;
 }
 
 /** The composer. When the session cannot sign it offers to sign in instead. */
 export function Composer(props: ComposerProps) {
-  const [text, setText] = useState(props.initialValue ?? "");
+  const [text, setText] = useState(() =>
+    props.initialValue ??
+      (props.draftKey ? readDraft(props.draftKey) : "")
+  );
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(0);
   const [error, setError] = useState<string>();
@@ -50,6 +59,9 @@ export function Composer(props: ComposerProps) {
     el.style.height = `${Math.min(el.scrollHeight, 420)}px`;
   };
   useEffect(grow, [text]);
+  useEffect(() => {
+    if (props.draftKey) writeDraft(props.draftKey, text);
+  }, [text, props.draftKey]);
   useEffect(() => {
     if (props.autoFocus && signedIn) area.current?.focus();
   }, [props.autoFocus, signedIn]);
@@ -93,6 +105,7 @@ export function Composer(props: ComposerProps) {
     try {
       await props.onSubmit(mentions.resolve(content));
       setText("");
+      if (props.draftKey) clearDraft(props.draftKey);
       mentions.reset();
     } catch (e) {
       setError((e as Error).message);
@@ -179,7 +192,14 @@ export function Composer(props: ComposerProps) {
         </span>
         <span class="rail__spacer" />
         {props.onCancel && (
-          <Button variant="ghost" onClick={props.onCancel} disabled={busy}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              if (props.draftKey) clearDraft(props.draftKey);
+              props.onCancel?.();
+            }}
+            disabled={busy}
+          >
             Cancel
           </Button>
         )}

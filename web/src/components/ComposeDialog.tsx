@@ -20,6 +20,7 @@ export function ComposeDialog() {
       open={state !== null}
       onClose={closeCompose}
       title={parent ? "Reply" : "New note"}
+      closeOnBackdrop={false}
     >
       {parent && (
         <p class="compose-dialog__parent muted">
@@ -30,7 +31,9 @@ export function ComposeDialog() {
         </p>
       )}
       <Composer
+        key={parent?.id ?? "note"}
         autoFocus
+        draftKey={parent ? `reply:${parent.id}` : "note"}
         placeholder={parent ? "Write your reply" : "What is on your mind?"}
         submitLabel={parent ? "Reply" : "Post"}
         onCancel={closeCompose}
