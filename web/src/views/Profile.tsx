@@ -13,7 +13,7 @@
  * @module
  */
 import type { ComponentChildren } from "preact";
-import { CloudDownload, User } from "lucide-preact";
+import { CloudDownload, PinOff, User } from "lucide-preact";
 import { useEffect, useState } from "preact/hooks";
 import { Button } from "../components/Button.tsx";
 import { ArticleList } from "../components/ArticleList.tsx";
@@ -28,7 +28,7 @@ import { Tabs } from "../components/Tabs.tsx";
 import { fetchArticles } from "../lib/articles.ts";
 import { fetchAuthorNotes } from "../lib/feed.ts";
 import { useAsync, useDocumentTitle } from "../lib/hooks.ts";
-import { ApiError, fetchAuthor } from "../lib/api.ts";
+import { ApiError, fetchAuthor, unpinAuthor } from "../lib/api.ts";
 import {
   distanceOf,
   graph,
@@ -167,33 +167,14 @@ function Panel(
 }
 
 /** Explains a key the node knows nothing about. */
-function OutsideHabitat({ name, named, isOwnerViewer, reach, action }: {
+function OutsideHabitat({ name, named, isOwnerViewer, action }: {
   name: string;
   /** Whether the person has a name of their own (else `name` is a key). */
   named: boolean;
   isOwnerViewer: boolean;
-  /** Their distance when within range but left out by the author cap. */
-  reach: number | undefined;
   /** The fetch button, for the owner. */
   action?: ComponentChildren;
 }) {
-  if (reach !== undefined) {
-    const max = graphSize();
-    return (
-      <EmptyState
-        title="Not on this relay currently"
-        icon={<User size={36} />}
-        action={action}
-      >
-        {named ? name : "This person"} is within your habitat, {reach}{" "}
-        follow hops away, but this node keeps a limited number of authors
-        {max ? ` (${max.toLocaleString()} now)` : ""}, and{" "}
-        {named ? name : "they"} did not make the cut. {isOwnerViewer
-          ? "Fetch them from other relays to keep them from now on; the limit goes up by one, so nobody else is dropped."
-          : "The owner of this node can fetch them from other relays."}
-      </EmptyState>
-    );
-  }
   const range = status.value?.hops
     ? `${status.value.hops} follow ${status.value.hops === 1 ? "hop" : "hops"}`
     : "a few follow hops";
@@ -214,11 +195,6 @@ function OutsideHabitat({ name, named, isOwnerViewer, reach, action }: {
   );
 }
 
-/** The number of authors the node keeps now. */
-function graphSize(): number {
-  return Object.keys(graph.value?.distances ?? {}).length;
-}
-
 /**
  * The distance `pubkey` would have through the authors the node keeps, when
  * that is within its hops; `undefined` when no kept author closer than the
@@ -237,47 +213,84 @@ async function reachOf(pubkey: string): Promise<number | undefined> {
   return best;
 }
 
-/** "Fetch from other relays": the owner keeps somebody the cap left out. */
-function FetchButton(
-  { pubkey, onFetched }: { pubkey: string; onFetched: () => void },
+/**
+ * The owner's control over keeping somebody: "Fetch from other relays" for an
+ * author the node does not keep, "Unpin" for one kept only because they were
+ * pinned. The note of the last action stays, whichever button is shown.
+ */
+function PinControl(
+  { pubkey, kept, pinned, onChanged }: {
+    pubkey: string;
+    kept: boolean;
+    pinned: boolean;
+    onChanged: () => void;
+  },
 ) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const run = async (action: () => Promise<string>) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      setNote(await action());
+      onChanged();
+    } catch (error) {
+      setNote(
+        error instanceof ApiError
+          ? error.message
+          : "That failed: " + (error as Error).message,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  const fetchNow = () =>
+    run(async () => {
+      const result = await fetchAuthor(pubkey);
+      const found = result.found === 0
+        ? "Nothing found on other relays yet."
+        : `Fetched ${result.stored} new ${
+          result.stored === 1 ? "event" : "events"
+        }.`;
+      return result.pinned
+        ? `${found} Kept from now on; the limit is now ${result.maxAuthors.toLocaleString()} authors.`
+        : found;
+    });
+  const unpin = () =>
+    run(async () => {
+      const result = await unpinAuthor(pubkey);
+      return result.unpinned
+        ? `Unpinned; the limit is back to ${result.maxAuthors.toLocaleString()} authors.`
+        : "They were not pinned.";
+    });
   return (
     <>
-      <Button
-        variant="primary"
-        size="sm"
-        loading={busy}
-        disabled={busy}
-        icon={<CloudDownload size={16} />}
-        title="Fetch their profile and latest posts from other relays, and keep them from now on"
-        onClick={async () => {
-          setBusy(true);
-          setNote(null);
-          try {
-            const result = await fetchAuthor(pubkey);
-            setNote(
-              result.found === 0
-                ? "Nothing found on other relays yet; the node keeps looking."
-                : `Fetched ${result.stored} new ${
-                  result.stored === 1 ? "event" : "events"
-                }. The node keeps them from now on (up to ${result.maxAuthors.toLocaleString()} authors).`,
-            );
-            onFetched();
-          } catch (error) {
-            setNote(
-              error instanceof ApiError
-                ? error.message
-                : "Fetching failed: " + (error as Error).message,
-            );
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        Fetch from other relays
-      </Button>
+      {!kept && (
+        <Button
+          variant="primary"
+          size="sm"
+          loading={busy}
+          disabled={busy}
+          icon={<CloudDownload size={16} />}
+          title="Fetch their profile and latest posts from other relays, and keep them from now on"
+          onClick={fetchNow}
+        >
+          Fetch from other relays
+        </Button>
+      )}
+      {kept && pinned && (
+        <Button
+          variant="ghost"
+          size="sm"
+          loading={busy}
+          disabled={busy}
+          icon={<PinOff size={16} />}
+          title="Stop keeping them unless the social graph does; the limit goes down by one"
+          onClick={unpin}
+        >
+          Unpin
+        </Button>
+      )}
       {note && <p class="muted profile-header__fetch-note">{note}</p>}
     </>
   );
@@ -331,9 +344,18 @@ function ProfilePage({ pubkey }: { pubkey: string }) {
     stats.reload();
     followed.reload();
   };
-  const fetchAction = hops === undefined && !isMine && isOwner.value
-    ? <FetchButton pubkey={pubkey} onFetched={onFetched} />
+  const isPinned = graph.value?.pinned?.includes(pubkey) ?? false;
+  const pinControl = !isMine && isOwner.value
+    ? (
+      <PinControl
+        pubkey={pubkey}
+        kept={hops !== undefined}
+        pinned={isPinned}
+        onChanged={onFetched}
+      />
+    )
     : undefined;
+  const fetchAction = hops === undefined ? pinControl : undefined;
 
   const counted = stats.data;
   const unknown = !isMine && profile.loaded && !hasProfileFields(profile) &&
@@ -351,7 +373,7 @@ function ProfilePage({ pubkey }: { pubkey: string }) {
         viewer={viewer}
         hops={hops}
         reach={cut}
-        standingAction={unknown ? undefined : fetchAction}
+        standingAction={unknown ? undefined : pinControl}
         stats={counted}
         statsFailed={stats.error !== undefined}
         followedBy={followed.data}
@@ -367,7 +389,6 @@ function ProfilePage({ pubkey }: { pubkey: string }) {
             name={name}
             named={hasProfileFields(profile)}
             isOwnerViewer={isOwner.value}
-            reach={cut}
             action={fetchAction}
           />
         )

@@ -193,6 +193,20 @@ Deno.test("pinned authors are kept, and a raised cap displaces nobody", async ()
     await f.graph.recompute();
     assertEquals(f.graph.distance(far.pubkey), 3);
 
+    // A pin the selection keeps anyway takes no second place.
+    f.config.replication.pinned = [a.pubkey];
+    f.config.replication.maxAuthors = 5;
+    await f.graph.recompute();
+    assertEquals(new Set(f.graph.authors().keys()), before);
+
+    // Pins never push the node over maxAuthors.
+    f.config.replication.pinned = [x.pubkey, y.pubkey, z.pubkey, far.pubkey];
+    f.config.replication.maxAuthors = 3;
+    await f.graph.recompute();
+    assertEquals(f.graph.authors().size, 3);
+
+    f.config.replication.pinned = [z.pubkey, far.pubkey];
+    f.config.replication.maxAuthors = 7;
     // A muted pinned author is not kept.
     await mute(f.events, owner, [far]);
     await f.graph.recompute();

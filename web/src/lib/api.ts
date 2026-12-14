@@ -73,6 +73,8 @@ export interface NodeGraph {
   hops: number;
   /** Follow-hop distance from the owner, by hex pubkey. */
   distances: Record<string, number>;
+  /** Authors the owner pinned (`replication.pinned`); absent on older nodes. */
+  pinned?: string[];
 }
 
 /** The changeable settings, as `GET` and `PUT /api/config` return them. */
@@ -215,6 +217,17 @@ export interface FetchAuthorResult {
  */
 export function fetchAuthor(pubkey: string): Promise<FetchAuthorResult> {
   return request("/api/authors/fetch", {
+    method: "POST",
+    body: { pubkey },
+    auth: true,
+  });
+}
+
+/** `POST /api/authors/unpin` (owner, NIP-98): undo a pin. */
+export function unpinAuthor(
+  pubkey: string,
+): Promise<{ pubkey: string; unpinned: boolean; maxAuthors: number }> {
+  return request("/api/authors/unpin", {
     method: "POST",
     body: { pubkey },
     auth: true,

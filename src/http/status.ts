@@ -141,12 +141,13 @@ function discussionOrigins(config: Config, base: string): string[] {
   return [own, ...config.discussions.origins.filter((o) => o !== own)];
 }
 
-/** The social graph document: `{ owner, hops, distances }`. */
+/** The social graph document: `{ owner, hops, distances, pinned }`. */
 export function graphDocument(config: Config, node: Node): unknown {
   return {
     owner: config.owner ?? null,
     hops: config.replication.hops,
     distances: Object.fromEntries(node.graph.authors()),
+    pinned: config.replication.pinned,
   };
 }
 

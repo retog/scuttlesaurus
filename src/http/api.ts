@@ -59,6 +59,7 @@ const ENDPOINTS = new Map<string, Partial<Record<string, Endpoint>>>([
   ["/api/config", { GET: getConfig, PUT: putConfig }],
   ["/api/translate", { POST: postTranslate }],
   ["/api/authors/fetch", { POST: postFetchAuthor }],
+  ["/api/authors/unpin", { POST: postUnpinAuthor }],
 ]);
 
 /** Create the shared state of the API for a node. */
@@ -99,7 +100,10 @@ export function handleApi(
   if (endpoint === undefined) {
     return Promise.resolve(methodNotAllowed(Object.keys(methods)));
   }
-  return endpoint(context, request);
+  return endpoint(context, request).catch((error) => {
+    if (error instanceof ResponseError) return error.response;
+    throw error;
+  });
 }
 
 /** `GET /api/status`: the public status of the node. */
@@ -188,11 +192,8 @@ async function putConfig(
   if (typeof owner !== "string") return owner;
 
   const patch = toPatch(parseJsonObject(body));
-  try {
-    await configManager.update(patch);
-  } catch (error) {
-    throw new HttpError(400, messageOf(error));
-  }
+  // One after another with pins and unpins, which read and raise maxAuthors.
+  await context.serialize(() => updateConfig(context, patch));
   return jsonResponse(configDocument(context));
 }
 
@@ -200,15 +201,25 @@ async function putConfig(
 const AUTHOR_LISTS = [0, 3, 10002];
 const AUTHOR_POSTS = [1, 6, 30023];
 const AUTHOR_POSTS_LIMIT = 50;
+/** The largest `replication.maxAuthors` the configuration accepts. */
+const MAX_AUTHORS_LIMIT = 100_000;
+
+/** Carries a ready response (such as a failed authorization) as an error. */
+class ResponseError extends Error {
+  constructor(readonly response: Response) {
+    super("response");
+  }
+}
 
 /**
  * `POST /api/authors/fetch` (owner) with `{ "pubkey": "<npub or hex>" }`: keep
  * an author the social graph does not (`docs/ARCHITECTURE.md`, "Node API").
- * Unless the graph keeps them already, they are added to
- * `replication.pinned` and `replication.maxAuthors` is raised by one, so that
- * nobody else is displaced. Then their profile, follow and relay lists and
- * latest posts are fetched from the bootstrap relays and stored, without
- * waiting for replication to reach them.
+ * Their profile, follow and relay lists and latest posts are fetched from the
+ * bootstrap relays and stored first, while replication runs undisturbed.
+ * Then, unless the graph keeps them already, they are added to
+ * `replication.pinned` and `replication.maxAuthors` is raised by one (unless
+ * locked or at its maximum), so that nobody else is displaced. Muted authors
+ * are refused with 409.
  */
 async function postFetchAuthor(
   context: ApiContext,
@@ -216,46 +227,22 @@ async function postFetchAuthor(
 ): Promise<Response> {
   const { node } = context;
   const { configManager } = node;
-  const body = await readBody(request, MAX_JSON_BODY);
-  const owner = await authorizeOwner(request, configManager.config, body);
-  if (typeof owner !== "string") return owner;
-  const raw = parseJsonObject(body).pubkey;
-  let pubkey: string;
-  try {
-    pubkey = toPubkey(raw);
-  } catch {
-    throw new HttpError(400, "pubkey must be an npub or a hex public key");
-  }
+  const pubkey = await authorizedPubkey(context, request);
+  const owner = configManager.config.owner!;
   if (pubkey === owner) throw new HttpError(400, "that is the owner");
-
-  const pinned = await context.serialize(async () => {
-    const { replication } = configManager.config;
-    if (
-      node.graph.distance(pubkey) !== undefined ||
-      replication.pinned.includes(pubkey)
-    ) return false;
-    const patch: Partial<ReplicationConfig> = {
-      pinned: [...replication.pinned, pubkey],
-    };
-    if (!configManager.locked.has("replication.maxAuthors")) {
-      patch.maxAuthors = replication.maxAuthors + 1;
-    }
-    try {
-      await configManager.update({ replication: patch });
-    } catch (error) {
-      throw new HttpError(400, messageOf(error));
-    }
-    return true;
-  });
+  if ((await node.events.mutes(owner)).includes(pubkey)) {
+    throw new HttpError(409, "the owner has muted this author");
+  }
 
   const filters: Filter[] = [
     { authors: [pubkey], kinds: AUTHOR_LISTS },
     { authors: [pubkey], kinds: AUTHOR_POSTS, limit: AUTHOR_POSTS_LIMIT },
   ];
-  const found = await node.replicator.lookup(filters);
+  const found = (await node.replicator.lookup(filters)).filter((event) =>
+    event.pubkey === pubkey
+  );
   let stored = 0;
   for (const event of found) {
-    if (event.pubkey !== pubkey) continue;
     try {
       const result = await node.events.add(event, {
         verified: true,
@@ -266,14 +253,95 @@ async function postFetchAuthor(
       console.error("fetching an author: an event was not stored:", error);
     }
   }
-  const { replication } = configManager.config;
+
+  const pinned = await context.serialize(async () => {
+    const { replication } = configManager.config;
+    if (
+      node.graph.distance(pubkey) !== undefined ||
+      replication.pinned.includes(pubkey)
+    ) return false;
+    const patch: Partial<ReplicationConfig> = {
+      pinned: [...replication.pinned, pubkey],
+    };
+    if (
+      !configManager.locked.has("replication.maxAuthors") &&
+      replication.maxAuthors < MAX_AUTHORS_LIMIT
+    ) {
+      patch.maxAuthors = replication.maxAuthors + 1;
+    }
+    await updateConfig(context, { replication: patch });
+    return true;
+  });
   return jsonResponse({
     pubkey,
     pinned,
-    maxAuthors: replication.maxAuthors,
+    maxAuthors: configManager.config.replication.maxAuthors,
     found: found.length,
     stored,
   });
+}
+
+/**
+ * `POST /api/authors/unpin` (owner) with `{ "pubkey": "<npub or hex>" }`: the
+ * reverse of a pin. Removes the author from `replication.pinned` and lowers
+ * `replication.maxAuthors` by one (unless locked). Answers `{ pubkey, unpinned,
+ * maxAuthors }`; `unpinned` is false when they were not pinned.
+ */
+async function postUnpinAuthor(
+  context: ApiContext,
+  request: Request,
+): Promise<Response> {
+  const { configManager } = context.node;
+  const pubkey = await authorizedPubkey(context, request);
+  const unpinned = await context.serialize(async () => {
+    const { replication } = configManager.config;
+    if (!replication.pinned.includes(pubkey)) return false;
+    const patch: Partial<ReplicationConfig> = {
+      pinned: replication.pinned.filter((p) => p !== pubkey),
+    };
+    if (
+      !configManager.locked.has("replication.maxAuthors") &&
+      replication.maxAuthors > 1
+    ) {
+      patch.maxAuthors = replication.maxAuthors - 1;
+    }
+    await updateConfig(context, { replication: patch });
+    return true;
+  });
+  return jsonResponse({
+    pubkey,
+    unpinned,
+    maxAuthors: configManager.config.replication.maxAuthors,
+  });
+}
+
+/** The `pubkey` of an owner-signed JSON body; HTTP errors otherwise. */
+async function authorizedPubkey(
+  context: ApiContext,
+  request: Request,
+): Promise<string> {
+  const { configManager } = context.node;
+  const body = await readBody(request, MAX_JSON_BODY);
+  const owner = await authorizeOwner(request, configManager.config, body);
+  if (typeof owner !== "string") throw new ResponseError(owner);
+  try {
+    return toPubkey(parseJsonObject(body).pubkey);
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(400, "pubkey must be an npub or a hex public key");
+  }
+}
+
+/** Apply a patch; a rejected value is a 400. */
+async function updateConfig(
+  context: ApiContext,
+  patch: ConfigPatch,
+): Promise<void> {
+  try {
+    await context.node.configManager.update(patch);
+  } catch (error) {
+    throw new HttpError(400, messageOf(error));
+  }
 }
 
 /** A hex public key from an npub or hex string. */

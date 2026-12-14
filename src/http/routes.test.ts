@@ -196,6 +196,7 @@ Deno.test("GET /api/graph returns the owner and the distances", async () => {
       owner: owner.pubkey,
       hops: 3,
       distances: { [owner.pubkey]: 0, aa: 1 },
+      pinned: [],
     });
   } finally {
     await fixture.close();

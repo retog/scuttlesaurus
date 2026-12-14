@@ -419,7 +419,7 @@ function hashOf(text: string): Promise<string> {
   return sha256Hex(new TextEncoder().encode(text));
 }
 
-Deno.test("POST /api/authors/fetch pins an author, raises the cap by one and stores what it finds", async () => {
+Deno.test("POST /api/authors/fetch and /unpin pin an author, move the cap by one and store what is found", async () => {
   const owner = newSigner();
   const stranger = newSigner();
   const other = newSigner();
@@ -436,15 +436,15 @@ Deno.test("POST /api/authors/fetch pins an author, raises the cap by one and sto
     asked.push(filters);
     return Promise.resolve([profile, note, foreign]);
   };
-  const post = async (signer: typeof owner, body: string) =>
+  const post = async (signer: typeof owner, body: string, target = url) =>
     fixture.handler(
-      new Request(url, {
+      new Request(target, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: nip98Header(
             nip98Event(signer, {
-              url,
+              url: target,
               method: "POST",
               payload: await hashOf(body),
             }),
@@ -490,6 +490,32 @@ Deno.test("POST /api/authors/fetch pins an author, raises the cap by one and sto
     const bad = await post(owner, JSON.stringify({ pubkey: "nope" }));
     assertEquals(bad.status, 400);
     await bad.text();
+
+    // Unpinning gives the place back, once.
+    const unpin = async () =>
+      await jsonOf(
+        await post(owner, body, `${BASE}/api/authors/unpin`),
+        200,
+      ) as Record<string, unknown>;
+    const undone = await unpin();
+    assertEquals(undone.unpinned, true);
+    assertEquals(undone.maxAuthors, before);
+    assertEquals(fixture.node.configManager.config.replication.pinned, []);
+    assertEquals((await unpin()).unpinned, false);
+    assertEquals(
+      fixture.node.configManager.config.replication.maxAuthors,
+      before,
+    );
+
+    // A muted author is refused, and neither pinned nor fetched.
+    await fixture.events.add(
+      signEvent(owner, 10000, "", [["p", stranger.pubkey]]),
+    );
+    const muted = await post(owner, body);
+    assertEquals(muted.status, 409);
+    await muted.text();
+    assertEquals(fixture.node.configManager.config.replication.pinned, []);
+    assertEquals(asked.length, 2);
   } finally {
     await fixture.close();
   }
