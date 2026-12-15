@@ -87,3 +87,22 @@ export function nextMuteList(
     tags,
   };
 }
+
+/**
+ * Runs at most one load per key at a time: a caller asking for a key whose
+ * load is in flight gets that same promise, so its result, and its failure,
+ * reach every caller. Once settled, the next call starts a new load.
+ */
+export function sharedLoad<K>(
+  load: (key: K) => Promise<void>,
+): (key: K) => Promise<void> {
+  let current: { key: K; done: Promise<void> } | undefined;
+  return (key) => {
+    if (current?.key === key) return current.done;
+    const done = load(key).finally(() => {
+      if (current?.done === done) current = undefined;
+    });
+    current = { key, done };
+    return done;
+  };
+}

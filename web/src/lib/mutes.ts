@@ -17,7 +17,12 @@
  * @module
  */
 import { signal } from "@preact/signals";
-import { MUTE_LIST_KIND, mutedPubkeys, nextMuteList } from "./mute_list.ts";
+import {
+  MUTE_LIST_KIND,
+  mutedPubkeys,
+  nextMuteList,
+  sharedLoad,
+} from "./mute_list.ts";
 import { type Event, fetchEvents } from "./relay.ts";
 import { publish, session } from "./session.ts";
 
@@ -25,8 +30,6 @@ import { publish, session } from "./session.ts";
 const viewerMutes = signal<
   { viewer: string; set: ReadonlySet<string> } | null
 >(null);
-
-let loadingFor: string | undefined;
 
 /** The newest kind 10000 of `pubkey` the node holds; rejects when unreadable. */
 async function newestMuteList(pubkey: string): Promise<Event | undefined> {
@@ -41,21 +44,21 @@ async function newestMuteList(pubkey: string): Promise<Event | undefined> {
 }
 
 /**
- * Load the mute list of `viewer` once; a no-op when it is loaded or loading.
- * Errors leave it unloaded (nothing is hidden, the mute button stays
- * disabled) and reject.
+ * Load the mute list of `viewer` once. Resolves at once when it is loaded;
+ * while a load for the same viewer is in flight, every caller gets that same
+ * promise, so a failure reaches all of them. Errors leave it unloaded
+ * (nothing is hidden, the mute button offers a retry) and reject.
  */
-export async function loadViewerMutes(viewer: string): Promise<void> {
-  if (viewerMutes.peek()?.viewer === viewer || loadingFor === viewer) return;
-  loadingFor = viewer;
-  try {
-    const latest = await newestMuteList(viewer);
-    if (viewerMutes.peek()?.viewer === viewer) return;
-    viewerMutes.value = { viewer, set: mutedPubkeys(latest?.tags ?? []) };
-  } finally {
-    if (loadingFor === viewer) loadingFor = undefined;
-  }
+export function loadViewerMutes(viewer: string): Promise<void> {
+  if (viewerMutes.peek()?.viewer === viewer) return Promise.resolve();
+  return loadOnce(viewer);
 }
+
+const loadOnce = sharedLoad(async (viewer: string) => {
+  const latest = await newestMuteList(viewer);
+  if (viewerMutes.peek()?.viewer === viewer) return;
+  viewerMutes.value = { viewer, set: mutedPubkeys(latest?.tags ?? []) };
+});
 
 /**
  * Whether `viewer` mutes `pubkey`; `undefined` while the viewer's mute list

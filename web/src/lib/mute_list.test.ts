@@ -1,10 +1,11 @@
 /// <reference lib="deno.ns" />
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertRejects } from "@std/assert";
 import {
   MUTE_LIST_KIND,
   mutedPubkeys,
   muteListWith,
   nextMuteList,
+  sharedLoad,
 } from "./mute_list.ts";
 
 const A = "a".repeat(64);
@@ -92,4 +93,31 @@ Deno.test("nextMuteList: a first list, and no-ops", () => {
     nextMuteList({ tags: [["p", A]], content: "", created_at: 1 }, A, true, 5),
     undefined,
   );
+});
+
+Deno.test("sharedLoad: a second caller joins the load in flight and sees its failure", async () => {
+  let calls = 0;
+  let fail!: (reason: Error) => void;
+  const load = sharedLoad((_key: string) => {
+    calls++;
+    return new Promise<void>((_, reject) => (fail = reject));
+  });
+  const first = load("v");
+  const second = load("v");
+  assertEquals(calls, 1);
+  fail(new Error("relay down"));
+  await assertRejects(() => first, Error, "relay down");
+  await assertRejects(() => second, Error, "relay down");
+});
+
+Deno.test("sharedLoad: after settling, the next call loads again; other keys load on their own", async () => {
+  const seen: string[] = [];
+  const load = sharedLoad((key: string) => {
+    seen.push(key);
+    return Promise.resolve();
+  });
+  await load("v");
+  await load("v");
+  await Promise.all([load("v"), load("w")]);
+  assertEquals(seen, ["v", "v", "v", "w"]);
 });
