@@ -79,6 +79,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
       forward: "all",
       allowPrivateRelays: false,
       pinned: [],
+      blobFilter: true,
     },
     store: { kind: "embedded" },
     blossom: { enabled: true, maxBlobSize: 50 * 1024 * 1024 },

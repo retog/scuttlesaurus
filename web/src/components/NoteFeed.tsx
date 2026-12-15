@@ -1,7 +1,9 @@
 /**
  * An endless list of notes: pages of {@link NoteRow}s rendered as
  * {@link NoteItem}s (counts, like / repost / reply / delete wired), loaded as
- * the reader scrolls. The Home, Search and Profile views use it.
+ * the reader scrolls. The Home, Search and Profile views use it. Notes by
+ * people on the signed-in person's mute list, and reposts by them, are not
+ * shown (`lib/mutes.ts`), except where `showMuted` says so.
  *
  * @module
  */
@@ -9,6 +11,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import { hiddenNotes, loadStats } from "../lib/actions.ts";
 import type { NoteRow } from "../lib/feed.ts";
+import { isMutedByViewer } from "../lib/mutes.ts";
 import { NoteItem } from "./NoteItem.tsx";
 import { noteFeedSource } from "../lib/read_aloud.ts";
 import { play } from "../lib/speech.ts";
@@ -41,6 +44,11 @@ export interface NoteFeedProps {
    * Without it the feed has no "Read aloud" button.
    */
   readAloudTitle?: string;
+  /**
+   * Show the notes of people the viewer mutes too (a muted person's own
+   * profile, which the viewer opened on purpose).
+   */
+  showMuted?: boolean;
 }
 
 /**
@@ -64,9 +72,13 @@ function firstVisible(
   return undefined;
 }
 
-const hidden = (note: NoteRow) =>
+const deleted = (note: NoteRow) =>
   hiddenNotes.value.has(note.id) ||
   (note.repostedBy !== undefined && hiddenNotes.value.has(note.repostedBy.id));
+
+const deletedOrMuted = (note: NoteRow) =>
+  deleted(note) || isMutedByViewer(note.pubkey) ||
+  (note.repostedBy !== undefined && isMutedByViewer(note.repostedBy.pubkey));
 
 /**
  * Infinite feed of notes. The next page is requested when the end of the list
@@ -75,6 +87,7 @@ const hidden = (note: NoteRow) =>
  */
 export function NoteFeed(props: NoteFeedProps) {
   const { load, resetKey, empty, pageSize, prepend, readAloudTitle } = props;
+  const hidden = props.showMuted ? deleted : deletedOrMuted;
   const container = useRef<HTMLDivElement>(null);
   const added = prepend?.map((n) => n.id).join(",");
   useEffect(() => {

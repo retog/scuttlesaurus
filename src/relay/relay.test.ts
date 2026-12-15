@@ -9,6 +9,7 @@ import {
   assertStringIncludes,
 } from "@std/assert";
 import { delay } from "@std/async";
+import { encodeBase64 } from "@std/encoding";
 import denoJson from "../../deno.json" with { type: "json" };
 import type { NostrEvent } from "../types.ts";
 import {
@@ -758,3 +759,37 @@ Deno.test("Nostr Connect: too many p tags are refused, and a flood from one conn
     // Another connection is not affected.
     await publishConnect(harness, harness.friend.pubkey);
   }));
+
+Deno.test("EVENT refuses opaque blob notes, except from the owner", () =>
+  withRelay(
+    async ({ owner, friend, connect, accepted, blobFilter, config }) => {
+      const client = await connect();
+      const blob = () =>
+        encodeBase64(crypto.getRandomValues(new Uint8Array(300)));
+
+      const spam = signedEvent(friend, { content: blob() });
+      client.send(["EVENT", spam]);
+      assertEquals(await client.next(), [
+        "OK",
+        spam.id,
+        false,
+        "blocked: the content is an opaque blob, which this relay does not take",
+      ]);
+
+      const own = signedEvent(owner, { content: blob() });
+      client.send(["EVENT", own]);
+      assertEquals(await client.next(), ["OK", own.id, true, ""]);
+
+      // The switch is read at every event.
+      config.replication.blobFilter = false;
+      const allowed = signedEvent(friend, { content: blob() });
+      client.send(["EVENT", allowed]);
+      assertEquals(await client.next(), ["OK", allowed.id, true, ""]);
+
+      assertEquals(accepted.map((event) => event.id), [own.id, allowed.id]);
+      assertEquals(blobFilter.status().refused, 1);
+      assertEquals(blobFilter.status().topAuthors, [
+        { pubkey: friend.pubkey, refused: 1 },
+      ]);
+    },
+  ));

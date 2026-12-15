@@ -1,12 +1,14 @@
 /**
  * The node, explained: its habitat (who it keeps, by social distance), its
- * replication (the relays it listens to), how to connect to it, and a SPARQL
- * console over the graph. Visible to everybody; no sign-in needed.
+ * replication (the relays it listens to, and the opaque blob notes it
+ * refused, with their authors), how to connect to it, and a SPARQL console
+ * over the graph. Visible to everybody; no sign-in needed.
  *
  * @module
  */
 import { Network as NetworkIcon } from "lucide-preact";
 import { useEffect } from "preact/hooks";
+import { AuthorName } from "../components/AuthorName.tsx";
 import { CopyField } from "../components/CopyField.tsx";
 import { EmptyState } from "../components/EmptyState.tsx";
 import { HopRings } from "../components/HopRings.tsx";
@@ -15,6 +17,7 @@ import { RelayTable } from "../components/RelayTable.tsx";
 import { replicationSummary } from "../components/HabitatCard.tsx";
 import { SparqlConsole } from "../components/SparqlConsole.tsx";
 import { Skeleton } from "../components/Spinner.tsx";
+import type { BlobFilterStatus } from "../lib/api.ts";
 import { formatCount } from "../lib/format.ts";
 import { useDocumentTitle } from "../lib/hooks.ts";
 import { hopCounts, nodeError, status, watchStatus } from "../lib/node.ts";
@@ -134,6 +137,7 @@ export default function NetworkView() {
           </p>
         )}
         {relays.length > 0 && <RelayTable relays={relays} />}
+        {s.blobFilter && <BlobFilterReport report={s.blobFilter} />}
       </section>
 
       <section class="card net-section" aria-labelledby="net-connect">
@@ -167,6 +171,46 @@ export default function NetworkView() {
         </p>
         <SparqlConsole />
       </section>
+    </div>
+  );
+}
+
+/**
+ * What the blob filter refused since the node started, and from whom: the
+ * owner can open the profiles and mute the authors there.
+ */
+function BlobFilterReport({ report }: { report: BlobFilterStatus }) {
+  if (!report.enabled) {
+    return (
+      <p class="muted net-blobs">
+        Opaque blob notes are not refused.{" "}
+        <Link to="/settings">Turn the filter on in Settings</Link>.
+      </p>
+    );
+  }
+  if (report.refused === 0) {
+    return (
+      <p class="muted net-blobs">
+        No opaque blob notes were refused since the node started.
+      </p>
+    );
+  }
+  return (
+    <div class="net-blobs">
+      <p class="muted">
+        Refused {formatCount(report.refused)} opaque blob{" "}
+        {report.refused === 1 ? "note" : "notes"}{" "}
+        (one long run of base64 or hex) since the node started. Open a profile
+        to mute its author.
+      </p>
+      <ul class="net-blobs__authors">
+        {report.topAuthors.map((author) => (
+          <li key={author.pubkey}>
+            <AuthorName pubkey={author.pubkey} showNip05={false} />
+            <strong>{formatCount(author.refused)}</strong>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

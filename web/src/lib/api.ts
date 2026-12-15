@@ -6,6 +6,7 @@
  * @module
  */
 import type {
+  BlobFilterStatus,
   CommunityConfig,
   CommunityInfo,
   ConfigPatch,
@@ -18,6 +19,7 @@ import type {
 import { getAuthorization } from "./auth.ts";
 
 export type {
+  BlobFilterStatus,
   CommunityConfig,
   CommunityInfo,
   ConfigPatch,
@@ -64,6 +66,11 @@ export interface NodeStatus {
    * them.
    */
   messages?: { enabled: boolean; powBits: number };
+  /**
+   * Opaque blob notes refused since the node started; absent on a node that
+   * predates the blob filter.
+   */
+  blobFilter?: BlobFilterStatus;
 }
 
 /** Response of `GET /api/graph`. */

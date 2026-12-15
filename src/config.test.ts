@@ -70,6 +70,7 @@ Deno.test("defaults with an empty environment", () =>
       forward: "all",
       allowPrivateRelays: false,
       pinned: [],
+      blobFilter: true,
     });
     assertEquals(config.store, { kind: "embedded" });
     assertEquals(config.blossom, {
@@ -111,6 +112,7 @@ Deno.test("each environment variable sets its setting", () =>
       FORWARD: "owner",
       REPLICATION: "off",
       ALLOW_PRIVATE_RELAYS: "on",
+      BLOB_FILTER: "off",
       SPARQL_PUBLIC: "0",
       SPARQL_TIMEOUT_SECONDS: "3",
       SPARQL_WORKERS: "2",
@@ -141,6 +143,7 @@ Deno.test("each environment variable sets its setting", () =>
       forward: "owner",
       allowPrivateRelays: true,
       pinned: [],
+      blobFilter: false,
     });
     assertEquals(c.publicSparql, false);
     assertEquals(c.sparqlTimeoutMs, 3000);
@@ -211,6 +214,7 @@ Deno.test("invalid environment values throw, naming the variable", async () => {
     ["PUBLIC_URL", "not a url"],
     ["REPLICATION", "maybe"],
     ["ALLOW_PRIVATE_RELAYS", "maybe"],
+    ["BLOB_FILTER", "sometimes"],
     ["BLOSSOM", "maybe"],
     ["SPARQL_PUBLIC", "maybe"],
     ["NOSTR_CONNECT", "maybe"],
@@ -335,6 +339,7 @@ Deno.test("locked lists exactly the changeable settings given by the environment
       FORWARD: "none",
       REPLICATION: "on",
       ALLOW_PRIVATE_RELAYS: "off",
+      BLOB_FILTER: "on",
       // Not changeable through update, so not locked.
       PORT: "9000",
       BLOSSOM: "off",
@@ -355,6 +360,7 @@ Deno.test("locked lists exactly the changeable settings given by the environment
         "replication.maxRelays",
         "replication.forward",
         "replication.allowPrivateRelays",
+        "replication.blobFilter",
       ].sort(),
     );
   }));

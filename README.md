@@ -48,8 +48,9 @@ Then open <http://localhost:7777>. See
 
 - **Relay.** A NIP-01 relay on the node's port. It accepts an event only when
   its author is in the social graph, which is the owner and the people within a
-  few follow hops of the owner, or is a member of the node's community.
-  Everybody may read.
+  few follow hops of the owner, or is a member of the node's community. Notes
+  that are nothing but one long run of base64 or hex, which nobody can read, are
+  refused from everybody but the owner (`BLOB_FILTER`). Everybody may read.
 - **Proactive replication.** The node fetches the notes, profiles, follows,
   articles and reactions of the people in its graph from the relays they publish
   to (the NIP-65 outbox model). It fetches recent history, then stays
@@ -119,33 +120,33 @@ events become triples.
 
 ### Supported NIPs and BUDs
 
-| Spec           | What the node does with it                                                                                                                                                       |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| NIP-01         | The basic protocol: events, subscriptions and the relay's messages on `/`.                                                                                                       |
-| NIP-02         | Follow lists (kind 3). They define the social graph.                                                                                                                             |
-| NIP-09         | Deletion requests (kind 5). The event stops being served; it stays in the log.                                                                                                   |
-| NIP-10         | Reply threads of notes, from the `e` and `p` tags.                                                                                                                               |
-| NIP-11         | The relay information document, at `/` with `Accept: application/nostr+json`.                                                                                                    |
-| NIP-13         | Proof of work, asked of comments held for moderation when `DISCUSSION_POW_BITS` is above 0, and of gift wraps from strangers when `MESSAGE_POW_BITS` is above 0 (16 by default). |
-| NIP-17         | Private messages: gift wraps are kept for the owner and the community's members, served to their recipient only, and sent on for members to other people's relays (kind 10050).  |
-| NIP-18         | Reposts (kind 6), stored and shown.                                                                                                                                              |
-| NIP-22         | Comments (kind 1111) on articles, and the discussions of sites.                                                                                                                  |
-| NIP-23         | Long-form articles (kind 30023), with the editor.                                                                                                                                |
-| NIP-25         | Reactions (kind 7), stored and counted.                                                                                                                                          |
-| NIP-42         | Authentication: asked when a client reads gift wraps, or a member sends one to somebody without a mailbox on the node.                                                           |
-| NIP-44         | Encryption of private messages, in the web client and the element library.                                                                                                       |
-| NIP-45         | `COUNT` requests on the relay.                                                                                                                                                   |
-| NIP-46         | Nostr Connect: the relay carries kind 24133 events from any author, unstored, and the web client signs through a signer app. `NOSTR_CONNECT=off` disables it.                    |
-| NIP-50         | Search, as a case-insensitive substring match.                                                                                                                                   |
-| NIP-51         | Follow sets (kind 30000) list a community's members; the owner's mute list (kind 10000) keeps people out of the social graph and refuses their comments.                         |
-| NIP-59         | Gift wraps (kind 1059), never stored in the graph; seals (kind 13) and chat messages (kind 14) are refused there too.                                                            |
-| NIP-65         | Relay lists (kind 10002). They tell the replicator where each author publishes.                                                                                                  |
-| NIP-72         | Only the community definition (kind 34550): it names a community and its moderators, and comments on the community use its address. Approvals (kind 4550) are not used.          |
-| NIP-73         | Web pages as the roots of comment threads (`I` and `i` tags with the page URL).                                                                                                  |
-| NIP-05, NIP-98 | Not on the list above, but used: the owner's NIP-05 identity at `/.well-known/nostr.json`, and NIP-98 authorization for the API of the owner, the moderators and the mailboxes.  |
-| BUD-01         | Fetching blobs by hash: `GET` and `HEAD` on `/<sha256>`.                                                                                                                         |
-| BUD-02         | Uploading, listing and deleting blobs: `PUT /upload`, `GET /list/<pubkey>`, `DELETE /<sha256>`.                                                                                  |
-| BUD-06         | Asking whether an upload would be accepted: `HEAD /upload`.                                                                                                                      |
+| Spec           | What the node does with it                                                                                                                                                                                                                                 |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| NIP-01         | The basic protocol: events, subscriptions and the relay's messages on `/`.                                                                                                                                                                                 |
+| NIP-02         | Follow lists (kind 3). They define the social graph.                                                                                                                                                                                                       |
+| NIP-09         | Deletion requests (kind 5). The event stops being served; it stays in the log.                                                                                                                                                                             |
+| NIP-10         | Reply threads of notes, from the `e` and `p` tags.                                                                                                                                                                                                         |
+| NIP-11         | The relay information document, at `/` with `Accept: application/nostr+json`.                                                                                                                                                                              |
+| NIP-13         | Proof of work, asked of comments held for moderation when `DISCUSSION_POW_BITS` is above 0, and of gift wraps from strangers when `MESSAGE_POW_BITS` is above 0 (16 by default).                                                                           |
+| NIP-17         | Private messages: gift wraps are kept for the owner and the community's members, served to their recipient only, and sent on for members to other people's relays (kind 10050).                                                                            |
+| NIP-18         | Reposts (kind 6), stored and shown.                                                                                                                                                                                                                        |
+| NIP-22         | Comments (kind 1111) on articles, and the discussions of sites.                                                                                                                                                                                            |
+| NIP-23         | Long-form articles (kind 30023), with the editor.                                                                                                                                                                                                          |
+| NIP-25         | Reactions (kind 7), stored and counted.                                                                                                                                                                                                                    |
+| NIP-42         | Authentication: asked when a client reads gift wraps, or a member sends one to somebody without a mailbox on the node.                                                                                                                                     |
+| NIP-44         | Encryption of private messages, in the web client and the element library.                                                                                                                                                                                 |
+| NIP-45         | `COUNT` requests on the relay.                                                                                                                                                                                                                             |
+| NIP-46         | Nostr Connect: the relay carries kind 24133 events from any author, unstored, and the web client signs through a signer app. `NOSTR_CONNECT=off` disables it.                                                                                              |
+| NIP-50         | Search, as a case-insensitive substring match.                                                                                                                                                                                                             |
+| NIP-51         | Follow sets (kind 30000) list a community's members; mute lists (kind 10000): the web client mutes and unmutes people from their profile and hides muted people's notes; the owner's list keeps people out of the social graph and refuses their comments. |
+| NIP-59         | Gift wraps (kind 1059), never stored in the graph; seals (kind 13) and chat messages (kind 14) are refused there too.                                                                                                                                      |
+| NIP-65         | Relay lists (kind 10002). They tell the replicator where each author publishes.                                                                                                                                                                            |
+| NIP-72         | Only the community definition (kind 34550): it names a community and its moderators, and comments on the community use its address. Approvals (kind 4550) are not used.                                                                                    |
+| NIP-73         | Web pages as the roots of comment threads (`I` and `i` tags with the page URL).                                                                                                                                                                            |
+| NIP-05, NIP-98 | Not on the list above, but used: the owner's NIP-05 identity at `/.well-known/nostr.json`, and NIP-98 authorization for the API of the owner, the moderators and the mailboxes.                                                                            |
+| BUD-01         | Fetching blobs by hash: `GET` and `HEAD` on `/<sha256>`.                                                                                                                                                                                                   |
+| BUD-02         | Uploading, listing and deleting blobs: `PUT /upload`, `GET /list/<pubkey>`, `DELETE /<sha256>`.                                                                                                                                                            |
+| BUD-06         | Asking whether an upload would be accepted: `HEAD /upload`.                                                                                                                                                                                                |
 
 ## Configuration
 
