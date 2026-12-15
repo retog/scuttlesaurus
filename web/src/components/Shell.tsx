@@ -6,6 +6,7 @@
  */
 import type { ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";
+import { loadViewerMutes } from "../lib/mutes.ts";
 import {
   Bell,
   Bookmark,
@@ -136,6 +137,10 @@ export function Shell({ children }: ShellProps) {
   );
   // Opened messages belong to one identity: forget them when it changes.
   useEffect(() => () => closeInbox(), [viewer]);
+  // The viewer's mute list hides muted people's notes in the feeds.
+  useEffect(() => {
+    if (viewer) void loadViewerMutes(viewer).catch(() => undefined);
+  }, [viewer]);
   const unreadMessages = unreadConversations.value > 0;
   if (setupRequired.value || setupFinished.value) {
     // A node without an owner has one screen only: the first-run setup.

@@ -252,6 +252,16 @@ export class ClientConnection {
           "blocked: this relay has no owner yet",
         ]);
       }
+      // Opaque blob notes (src/spam/) are refused from anybody but the
+      // owner, before a hosted discussion could hold one for moderation.
+      if (this.#options.blobFilter?.refuses(event)) {
+        return this.#send([
+          "OK",
+          id,
+          false,
+          "blocked: the content is an opaque blob, which this relay does not take",
+        ]);
+      }
       // Comments of hosted discussions: admitted, held or refused (2.11).
       const decision = discussions
         ? await this.#submit(event)

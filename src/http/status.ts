@@ -6,6 +6,7 @@
  */
 import denoJson from "../../deno.json" with { type: "json" };
 import type {
+  BlobFilterStatus,
   Config,
   EventStore,
   Lane,
@@ -56,6 +57,8 @@ export interface StatusDocument {
   };
   /** Whether `POST /api/translate` translates (`TRANSLATE_URL` is set). */
   translate: boolean;
+  /** Opaque blob notes refused since the node started (`src/spam/`). */
+  blobFilter: BlobFilterStatus;
 }
 
 /** How long store statistics are reused, in milliseconds. */
@@ -119,6 +122,7 @@ export async function statusDocument(
       powBits: config.messages.powBits,
     },
     translate: config.translate.url !== undefined,
+    blobFilter: node.blobFilter.status(),
   };
 }
 

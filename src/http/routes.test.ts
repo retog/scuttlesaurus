@@ -1,6 +1,11 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import denoJson from "../../deno.json" with { type: "json" };
-import { makeFixture, newSigner, sha256Hex } from "./test_helpers.ts";
+import {
+  makeFixture,
+  newSigner,
+  sha256Hex,
+  signEvent,
+} from "./test_helpers.ts";
 
 const BASE = "http://127.0.0.1:7777";
 
@@ -47,6 +52,29 @@ Deno.test("GET /api/status reports no site, no community and the own origin", as
     assertEquals(status.site, false);
     assertEquals(status.community, null);
     assertEquals(status.discussions, { origins: [BASE], visitors: "off" });
+  } finally {
+    await fixture.close();
+  }
+});
+
+Deno.test("GET /api/status reports the blob filter and who it refused", async () => {
+  const fixture = await makeFixture();
+  try {
+    const spammer = newSigner();
+    const blob = btoa(
+      String.fromCharCode(...crypto.getRandomValues(new Uint8Array(300))),
+    );
+    fixture.node.blobFilter.refuses(
+      signEvent(spammer, 1, blob),
+    );
+    const response = await fixture.handler(new Request(`${BASE}/api/status`));
+    const status = JSON.parse(await body(response));
+    assertEquals(status.blobFilter.enabled, true);
+    assertEquals(status.blobFilter.refused, 1);
+    assertEquals(typeof status.blobFilter.since, "number");
+    assertEquals(status.blobFilter.topAuthors, [
+      { pubkey: spammer.pubkey, refused: 1 },
+    ]);
   } finally {
     await fixture.close();
   }

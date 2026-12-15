@@ -14,6 +14,7 @@ import {
 import type {
   AddOptions,
   AddResult,
+  BlobFilter,
   CommunityRoles,
   Config,
   Discussions,
@@ -29,6 +30,7 @@ import type {
 } from "../types.ts";
 import { staticGraph, testConfig } from "../testing/mod.ts";
 import { createRelayServer } from "./mod.ts";
+import { createBlobFilter } from "../spam/mod.ts";
 import { rememberClient } from "../client_address.ts";
 import { ownerOnlyRoles } from "../community/mod.ts";
 import { openDiscussions } from "../discussions/mod.ts";
@@ -426,6 +428,8 @@ export interface RelayHarness extends RelayKeys {
   /** Events handed to `onAccepted`, in order. */
   readonly accepted: NostrEvent[];
   readonly relay: RelayServer;
+  /** The blob filter the relay uses (`src/spam/`). */
+  readonly blobFilter: BlobFilter;
   readonly url: string;
   /** Opens a client that is closed when the harness is torn down. */
   connect(): Promise<RelayClient>;
@@ -478,6 +482,7 @@ export async function withRelay(
     : undefined;
   const mailbox = options.messages ? await openMailbox(dataDir) : undefined;
   const accepted: NostrEvent[] = [];
+  const blobFilter = createBlobFilter(config);
   const relay = createRelayServer({
     events: store,
     graph,
@@ -486,6 +491,7 @@ export async function withRelay(
     discussions,
     mailbox,
     deliver: options.deliver,
+    blobFilter,
     onAccepted: options.onAccepted ?? ((event) => accepted.push(event)),
   });
   const server = Deno.serve(
@@ -511,6 +517,7 @@ export async function withRelay(
     mailbox,
     accepted,
     relay,
+    blobFilter,
     url: `ws://127.0.0.1:${server.addr.port}/`,
     origin: `http://127.0.0.1:${server.addr.port}`,
     async connect() {

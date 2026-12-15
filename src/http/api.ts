@@ -243,6 +243,7 @@ async function postFetchAuthor(
   );
   let stored = 0;
   for (const event of found) {
+    if (node.blobFilter.refuses(event)) continue;
     try {
       const result = await node.events.add(event, {
         verified: true,

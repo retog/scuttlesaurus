@@ -63,6 +63,7 @@ const DEFAULTS: Raw = {
     forward: "all",
     allowPrivateRelays: false,
     pinned: [],
+    blobFilter: true,
   },
   blossom: { enabled: true, maxBlobSize: 50 * MEGABYTE },
   publicSparql: true,
@@ -98,6 +99,7 @@ const CHANGEABLE = [
   "replication.forward",
   "replication.allowPrivateRelays",
   "replication.pinned",
+  "replication.blobFilter",
   "discussions.origins",
   "discussions.visitors",
   "discussions.powBits",
@@ -150,6 +152,11 @@ const ENV_SETTINGS: readonly EnvSetting[] = [
   {
     variable: "ALLOW_PRIVATE_RELAYS",
     key: "replication.allowPrivateRelays",
+    parse: parseToggle,
+  },
+  {
+    variable: "BLOB_FILTER",
+    key: "replication.blobFilter",
     parse: parseToggle,
   },
   {
@@ -263,6 +270,7 @@ const CHECKS: Record<string, Check> = {
   "replication.forward": checkOneOf(["none", "owner", "all"]),
   "replication.allowPrivateRelays": checkBoolean,
   "replication.pinned": checkPubkeys,
+  "replication.blobFilter": checkBoolean,
   "store.queryUrl": checkHttpUrl,
   "store.updateUrl": checkHttpUrl,
   "store.credentials": checkCredentials,
@@ -539,6 +547,7 @@ function assemble(dataDir: string, file: Raw, env: Raw): Config {
       forward: at("replication.forward"),
       allowPrivateRelays: at("replication.allowPrivateRelays"),
       pinned: at("replication.pinned"),
+      blobFilter: at("replication.blobFilter"),
     },
     store: buildStore(dataDir, env),
     blossom: {

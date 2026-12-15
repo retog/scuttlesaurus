@@ -66,6 +66,7 @@ src/social/             SocialGraph
 src/community/          CommunityRoles: owner, moderators and members from NIP-51 sets
 src/discussions/        hosted discussions: admission, the moderation store, acts of moderators
 src/replication/        Replicator: relay selection, backfill, live subscriptions, publishing
+src/spam/               the blob filter: refuses opaque blob notes at both ways in
 src/relay/              RelayServer: NIP-01 over WebSocket, NIP-11
 src/blossom/            BlossomServer
 src/http/               routing, /sparql, /api, NIP-98, the web client, the library, the site
@@ -442,12 +443,14 @@ hold the members. The owner's community definition (kind 34550) comes with the
 owner's events, which include every kind, and with the owner's discovery from
 bootstrap relays.
 
-**Admission.** Every new event from a relay is verified and then offered to the
-admission gate of hosted discussions before it is stored. A comment the gate
-holds goes to the moderation store; one it refuses is dropped without a message.
-Either way the event counts as refused for the page it came in, so paging goes
-on. The checks of the relay that depend on the client (the clock window, the
-limit per client address) do not apply here.
+**Admission.** Every new event from a relay is verified, checked by the
+[blob filter](#blob-filter-srcspam) (a refused event is dropped like one the
+gate refuses) and then offered to the admission gate of hosted discussions
+before it is stored. A comment the gate holds goes to the moderation store; one
+it refuses is dropped without a message. Either way the event counts as refused
+for the page it came in, so paging goes on. The checks of the relay that depend
+on the client (the clock window, the limit per client address) do not apply
+here.
 
 **Publishing.** Events that clients publish to this node's relay are forwarded
 to the author's write relays, or to the bootstrap relays when the author has no
@@ -491,6 +494,11 @@ A NIP-01 relay on the WebSocket endpoint `/`.
   its outcome and written it durably, which with qlever-dir can be well before
   queries see it (while the index is rebuilt); its forwarding starts then too.
   Events from clients are committed ahead of a replication backlog.
+- A text note or comment whose content is an opaque blob is refused with
+  `["OK", id, false, "blocked: the content is an opaque blob, which this relay
+  does not take"]`,
+  unless its author is the owner or `replication.blobFilter` is off; see
+  [Blob filter](#blob-filter-srcspam).
 - Comments of hosted discussions are decided first, as described under
   [Discussions](#discussions-srcdiscussions). Admitted is `OK true`. Held is
   `["OK", id, true, "pending: held for moderation"]`; the comment is not stored,
@@ -521,6 +529,49 @@ first, then the bootstrap relays, through the replicator's `lookup`) and
 publishes to up to eight of its relays (`publishTo`), at a rate per member, and
 only to relays whose names resolve to public addresses unless
 `replication.allowPrivateRelays`.
+
+## Blob filter (`src/spam/`)
+
+A node in a well-connected neighbourhood can be reached by authors who post
+nothing anybody can read. One author within three hops of an owner published
+about 150,000 notes in twelve days, each a single run of 300 to 500 random
+base64 characters, and filled the store with them. The filter refuses such
+events one by one, before they are stored, on every way in: replication
+(`Ingest`), the relay's `EVENT` and `POST /api/authors/fetch`.
+
+**The rule** (`src/spam/blob_note.ts`). It applies to kinds 1 (notes) and 1111
+(comments); legacy direct messages (kind 4), articles and every other kind are
+never checked. The content, trimmed, is a blob when all of these hold:
+
+1. it is at least 200 characters long and contains no whitespace;
+2. it consists of `A–Z a–z 0–9 + / - _` only, optionally followed by up to two
+   `=`, so base64, base64url and hex all fit;
+3. it contains at least one digit and one letter;
+4. it does not have the shape of bech32 (BIP-173: one case, its last `1` among
+   the first 84 characters, only bech32 characters after it), which leaves out
+   Lightning invoices (`lnbc…`), NIP-19 entities and LNURLs;
+5. it does not start with `cashu`, which leaves out Cashu ecash tokens;
+6. its characters have a Shannon entropy of at least 3.5 bits each (random hex
+   has about 4, random base64 about 5.9).
+
+Anything with a space, a `:` or `.` (URLs, `nostr:` references, data URIs),
+punctuation or non-ASCII characters therefore never matches; nor does a blob
+inside a sentence or a code block. The owner's own events are never refused.
+
+**Per event, not per author.** The filter keeps no verdict on authors: an author
+whose blobs are refused still has their other notes stored, and the social graph
+is not changed. Refusing the blobs is what keeps the store from filling; muting
+an author is the owner's decision, made on their profile in the web client (the
+owner's mute list then removes them from the graph as before). To make that
+decision possible, the filter counts what it refused since the node started, in
+memory: `blobFilter` in `GET /api/status` is
+`{ enabled, refused, since, topAuthors: [{ pubkey, refused }] }` with the five
+authors with the most refusals, and the Network page shows it with links to
+their profiles. At most 1,000 authors are counted one by one; beyond that the
+one with the fewest refusals is forgotten (the total still counts it).
+
+`replication.blobFilter` (`BLOB_FILTER`, on by default) switches the filter. It
+is read at every event, so a change applies at once.
 
 ## Blossom (`src/blossom/`)
 
@@ -579,15 +630,15 @@ answered for CORS preflight.
 
 ### Node API
 
-| Endpoint                  | Auth          | Purpose                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/status`         | none          | `{ name, description, version, owner, setupRequired, relayUrl, publicUrl, hops, publicSparql, blossom, stats, authorsByHop, replication, connections, site, community, discussions, messages, translate }`                                                                                                                                                        |
-| `GET /api/graph`          | none          | `{ owner, hops, distances: { <pubkey>: <hops> }, pinned: [<pubkey>], heldOut: { count, top: [{ pubkey, follows, mutes, net }] } }` (see [Social graph](#social-graph-srcsocial))                                                                                                                                                                                  |
-| `POST /api/setup`         | none, once    | `{ owner: <npub or hex> }`; only while the node has no owner                                                                                                                                                                                                                                                                                                      |
-| `GET /api/config`         | owner, NIP-98 | The changeable settings and which are locked by environment variables                                                                                                                                                                                                                                                                                             |
-| `PUT /api/config`         | owner, NIP-98 | A `ConfigPatch`                                                                                                                                                                                                                                                                                                                                                   |
-| `POST /api/authors/fetch` | owner, NIP-98 | `{ pubkey: <npub or hex> }`: fetches their profile, follow and relay lists and latest 50 posts from the bootstrap relays and stores them; then, unless kept already, adds them to `replication.pinned` and raises `replication.maxAuthors` by one (unless locked or at 100,000). A muted author is a 409. Answers `{ pubkey, pinned, maxAuthors, found, stored }` |
-| `POST /api/authors/unpin` | owner, NIP-98 | `{ pubkey }`: removes them from `replication.pinned` and lowers `replication.maxAuthors` by one (unless locked). Answers `{ pubkey, unpinned, maxAuthors }`                                                                                                                                                                                                       |
+| Endpoint                  | Auth          | Purpose                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/status`         | none          | `{ name, description, version, owner, setupRequired, relayUrl, publicUrl, hops, publicSparql, blossom, stats, authorsByHop, replication, connections, site, community, discussions, messages, translate, blobFilter }`                                                                                                                                                                              |
+| `GET /api/graph`          | none          | `{ owner, hops, distances: { <pubkey>: <hops> }, pinned: [<pubkey>], heldOut: { count, top: [{ pubkey, follows, mutes, net }] } }` (see [Social graph](#social-graph-srcsocial))                                                                                                                                                                                                                    |
+| `POST /api/setup`         | none, once    | `{ owner: <npub or hex> }`; only while the node has no owner                                                                                                                                                                                                                                                                                                                                        |
+| `GET /api/config`         | owner, NIP-98 | The changeable settings and which are locked by environment variables                                                                                                                                                                                                                                                                                                                               |
+| `PUT /api/config`         | owner, NIP-98 | A `ConfigPatch`                                                                                                                                                                                                                                                                                                                                                                                     |
+| `POST /api/authors/fetch` | owner, NIP-98 | `{ pubkey: <npub or hex> }`: fetches their profile, follow and relay lists and latest 50 posts from the bootstrap relays and stores them; then, unless kept already, adds them to `replication.pinned` and raises `replication.maxAuthors` by one (unless locked or at 100,000). A muted author is a 409; opaque blob notes are not stored. Answers `{ pubkey, pinned, maxAuthors, found, stored }` |
+| `POST /api/authors/unpin` | owner, NIP-98 | `{ pubkey }`: removes them from `replication.pinned` and lowers `replication.maxAuthors` by one (unless locked). Answers `{ pubkey, unpinned, maxAuthors }`                                                                                                                                                                                                                                         |
 
 `owner` is the hex public key, or `null`. NIP-98 authorization is a kind 27235
 event in the `Authorization: Nostr <base64>` header, signed by the owner.
@@ -673,6 +724,7 @@ the environment is locked: the settings page shows it but cannot change it.
 | `FORWARD`                     | `replication.forward`                                                          | `all`                                                                                       |
 | `REPLICATION`                 | `replication.enabled` (`off` disables)                                         | on                                                                                          |
 | `ALLOW_PRIVATE_RELAYS`        | `replication.allowPrivateRelays`                                               | off                                                                                         |
+| `BLOB_FILTER`                 | `replication.blobFilter`: refuse opaque blob notes (`off` disables)            | on                                                                                          |
 | `SPARQL_ENDPOINT_QUERY`       | `store.queryUrl`; selects the endpoint store                                   | embedded store                                                                              |
 | `SPARQL_ENDPOINT_UPDATE`      | `store.updateUrl`                                                              | the query URL                                                                               |
 | `SPARQL_ENDPOINT_CREDENTIALS` | `store.credentials`                                                            | none                                                                                        |
@@ -757,6 +809,24 @@ overwritten. Paged lists (`PagedList`, `ArticleList`) remember the rows they
 loaded per history entry (`lib/list_memory.ts`), so Back from a note or an
 article shows the same rows and the router restores the scroll position
 (retrying until the restored list is tall enough).
+
+**Muting (`lib/mute_list.ts`, `lib/mutes.ts`, `components/MuteButton.tsx`).** On
+somebody else's profile, a signed-in person who can sign (a key in the browser,
+an extension or a signer app) has a Mute button, "Muted" when the person is on
+their list. Both directions ask first in a dialog, which also shows any error.
+The change edits the viewer's public NIP-51 mute list (kind 10000) the way the
+follow list is edited: the newest list is read from the node's relay, exactly
+one `["p", <hex>]` tag is added or removed, every other tag and the `content`
+(which may hold the encrypted private part of the list) are kept, and the next
+version is published with a `created_at` later than the previous one. If the
+current list cannot be read, nothing is published. Changes run one after
+another. Only the node's relay is read and written; the node forwards the new
+list to the viewer's write relays as `replication.forward` allows. For the owner
+the dialog says that the node then stops keeping the person's events: the
+owner's mute list removes them from the [social graph](#social-graph-srcsocial),
+so the relay refuses their events and replication stops fetching them. The feeds
+(`components/NoteFeed.tsx`) hide notes and reposts by people on the signed-in
+person's public mute list, except on the muted person's own profile.
 
 **Settings and profiles for sites.** For the owner, the settings page has a
 section for discussions (`components/DiscussionSettings.tsx`: origins, visitor
