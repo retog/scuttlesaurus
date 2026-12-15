@@ -3,9 +3,9 @@
  * ("you", "owner", "following", "2 hops", "2 hops · not on this relay
  * currently" or "outside your habitat"), the bio,
  * the website, the npub with a copy button, the counts, and who among the
- * viewer's follows follows this person. The actions are the follow button and
- * "Message" (a private message), or "Edit profile" on the viewer's own
- * profile.
+ * viewer's follows follows this person. The actions are the follow button,
+ * "Message" (a private message) and "Mute", or "Edit profile" on the viewer's
+ * own profile.
  *
  * @module
  */
@@ -20,6 +20,7 @@ import { copyText } from "./LoginDialog.tsx";
 import { EditProfileDialog } from "./EditProfileDialog.tsx";
 import { FollowButton } from "./FollowButton.tsx";
 import { CommunityMemberButton } from "./CommunityMemberButton.tsx";
+import { MuteButton } from "./MuteButton.tsx";
 import { Avatar, gradientFor } from "./Avatar.tsx";
 import { Button, IconButton } from "./Button.tsx";
 import { NoteContent } from "./NoteContent.tsx";
@@ -196,6 +197,7 @@ export function ProfileHeader(props: ProfileHeaderProps) {
               : (
                 <>
                   <CommunityMemberButton pubkey={pubkey} name={name} />
+                  <MuteButton pubkey={pubkey} name={name} />
                   {viewer && (
                     <IconButton
                       label={`Send ${name} a private message`}

@@ -355,3 +355,10 @@
   font-size: 0.875rem;
   max-width: 62ch;
 }
+
+/* The mute button's own error (its mute list could not be read). */
+.mute-button__error {
+  flex-basis: 100%;
+  margin: 0;
+  text-align: end;
+}

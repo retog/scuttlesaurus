@@ -96,6 +96,7 @@ function Panel(
     case "replies":
       return (
         <NoteFeed
+          showMuted
           resetKey={key}
           load={(until) =>
             fetchAuthorNotes({
