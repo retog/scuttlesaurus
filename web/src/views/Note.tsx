@@ -169,6 +169,7 @@ function ThreadBody(
       <div class="card thread__compose">
         <Composer
           compact
+          draftKey={`reply:${focus.id}`}
           placeholder="Write a reply"
           submitLabel="Reply"
           onSubmit={async (content) => {

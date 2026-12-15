@@ -56,6 +56,7 @@ export function CommentThread(
   return (
     <div class="comments__body">
       <Composer
+        draftKey={`comment:${article.kind}:${article.pubkey}:${article.identifier}`}
         placeholder="Add a comment"
         submitLabel="Comment"
         onSubmit={(content) => post(content)}
@@ -116,6 +117,7 @@ export function CommentThread(
                   <div class="comment__reply">
                     <Composer
                       autoFocus
+                      draftKey={`reply:${comment.id}`}
                       placeholder="Write a reply"
                       submitLabel="Reply"
                       onCancel={() => setReplying(undefined)}
