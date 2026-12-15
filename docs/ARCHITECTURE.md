@@ -816,23 +816,36 @@ loaded per history entry (`lib/list_memory.ts`), so Back from a note or an
 article shows the same rows and the router restores the scroll position
 (retrying until the restored list is tall enough).
 
-**Muting (`lib/mute_list.ts`, `lib/mutes.ts`, `components/MuteButton.tsx`).** On
+**Profile actions (`components/ProfileHeader.tsx`, `components/Menu.tsx`,
+`lib/profile_actions.ts`).** Somebody else's profile shows "Add to
+<community>" (for moderators of the community), a "⋯" menu and Follow in one row
+beside the avatar. The menu (an accessible menu button: arrow keys, Escape and
+outside clicks close it, focus goes back to the trigger) holds "Send a private
+message" for any signed-in viewer and, for one who can sign, "Mute
+<name>" or "Unmute <name>"; it is not shown when it has no items. One's own
+profile shows "Edit profile" instead.
+
+**Muting (`lib/mute_list.ts`, `lib/mutes.ts`, `components/MuteAction.tsx`).** On
 somebody else's profile, a signed-in person who can sign (a key in the browser,
-an extension or a signer app) has a Mute button, "Muted" when the person is on
-their list. Both directions ask first in a dialog, which also shows any error.
-The change edits the viewer's public NIP-51 mute list (kind 10000) the way the
-follow list is edited: the newest list is read from the node's relay, exactly
-one `["p", <hex>]` tag is added or removed, every other tag and the `content`
-(which may hold the encrypted private part of the list) are kept, and the next
-version is published with a `created_at` later than the previous one. If the
-current list cannot be read, nothing is published. Changes run one after
-another. Only the node's relay is read and written; the node forwards the new
-list to the viewer's write relays as `replication.forward` allows. For the owner
-the dialog says that the node then stops keeping the person's events: the
-owner's mute list removes them from the [social graph](#social-graph-srcsocial),
-so the relay refuses their events and replication stops fetching them. The feeds
-(`components/NoteFeed.tsx`) hide notes and reposts by people on the signed-in
-person's public mute list, except on the muted person's own profile.
+an extension or a signer app) mutes or unmutes them from the "⋯" menu; a "Muted"
+badge next to the distance shows that they are on the viewer's list. While the
+viewer's mute list loads, the item reads "Loading…" and is disabled; when it
+could not be read, the item reads "Mute list unavailable — try again", shows the
+reason and reads the list again when chosen. Both directions ask first in a
+dialog, which also shows any error. The change edits the viewer's public NIP-51
+mute list (kind 10000) the way the follow list is edited: the newest list is
+read from the node's relay, exactly one `["p", <hex>]` tag is added or removed,
+every other tag and the `content` (which may hold the encrypted private part of
+the list) are kept, and the next version is published with a `created_at` later
+than the previous one. If the current list cannot be read, nothing is published.
+Changes run one after another. Only the node's relay is read and written; the
+node forwards the new list to the viewer's write relays as `replication.forward`
+allows. For the owner the dialog says that the node then stops keeping the
+person's events: the owner's mute list removes them from the
+[social graph](#social-graph-srcsocial), so the relay refuses their events and
+replication stops fetching them. The feeds (`components/NoteFeed.tsx`) hide
+notes and reposts by people on the signed-in person's public mute list, except
+on the muted person's own profile.
 
 **Settings and profiles for sites.** For the owner, the settings page has a
 section for discussions (`components/DiscussionSettings.tsx`: origins, visitor

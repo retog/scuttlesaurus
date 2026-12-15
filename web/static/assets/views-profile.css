@@ -356,9 +356,23 @@
   max-width: 62ch;
 }
 
-/* The mute button's own error (its mute list could not be read). */
-.mute-button__error {
-  flex-basis: 100%;
-  margin: 0;
-  text-align: end;
+/* The distance and, when the viewer mutes the person, the "Muted" badge. */
+.profile-header__badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+.muted-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  margin: var(--s-1) 0 0;
+  padding: 4px var(--s-2);
+  border-radius: var(--radius-pill);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.3;
 }

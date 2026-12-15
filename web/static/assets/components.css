@@ -1354,3 +1354,81 @@ body:has(dialog[open]) .signer-status--page {
 .bookmarks__missing {
   margin-top: var(--s-4);
 }
+
+/* --- Menu (components/Menu.tsx) ------------------------------------------------------- */
+
+.menu {
+  position: relative;
+  display: inline-flex;
+}
+.menu .icon-btn {
+  border: 1px solid var(--border);
+}
+.menu .icon-btn.is-open {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.menu__list {
+  position: absolute;
+  top: calc(100% + var(--s-1));
+  right: 0;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  min-width: 14rem;
+  /* Never wider than the screen, whichever edge the trigger is near. */
+  max-width: min(20rem, calc(100vw - 2 * var(--s-3)));
+  padding: var(--s-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-pop);
+}
+.menu__list--above {
+  top: auto;
+  bottom: calc(100% + var(--s-1));
+}
+.menu__item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  width: 100%;
+  padding: var(--s-2) var(--s-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9375rem;
+  text-align: start;
+  cursor: pointer;
+}
+.menu__item:hover:not(:disabled),
+.menu__item:focus-visible {
+  background: var(--surface-2);
+  outline: none;
+}
+.menu__item:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+.menu__icon {
+  display: inline-flex;
+  flex: none;
+  padding-top: 2px;
+  color: var(--text-muted);
+}
+.menu__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.menu__label {
+  overflow-wrap: anywhere;
+}
+.menu__detail {
+  color: var(--danger);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}

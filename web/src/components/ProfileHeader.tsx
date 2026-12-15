@@ -3,13 +3,24 @@
  * ("you", "owner", "following", "2 hops", "2 hops · not on this relay
  * currently" or "outside your habitat"), the bio,
  * the website, the npub with a copy button, the counts, and who among the
- * viewer's follows follows this person. The actions are the follow button,
- * "Message" (a private message) and "Mute", or "Edit profile" on the viewer's
- * own profile.
+ * viewer's follows follows this person. The actions are "Add to <community>"
+ * (for moderators), a "⋯" menu and the follow button, or "Edit profile" on
+ * the viewer's own profile. The menu holds what fits in no row: "Send a
+ * private message" and "Mute <name>" / "Unmute <name>" (which items show is
+ * `lib/profile_actions.ts`); it is not shown when it would be empty. A
+ * "Muted" badge next to the distance says that the viewer mutes the person.
  *
  * @module
  */
-import { Copy, Globe, Mail, Pencil } from "lucide-preact";
+import {
+  Copy,
+  Ellipsis,
+  Globe,
+  Mail,
+  Pencil,
+  Volume2,
+  VolumeX,
+} from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { conversationPath } from "../lib/messages.ts";
@@ -20,14 +31,18 @@ import { copyText } from "./LoginDialog.tsx";
 import { EditProfileDialog } from "./EditProfileDialog.tsx";
 import { FollowButton } from "./FollowButton.tsx";
 import { CommunityMemberButton } from "./CommunityMemberButton.tsx";
-import { MuteButton } from "./MuteButton.tsx";
+import { useMuteAction } from "./MuteAction.tsx";
+import { muteState } from "../lib/mutes.ts";
+import { Menu, type MenuItem } from "./Menu.tsx";
+import { profileMenuItems } from "../lib/profile_actions.ts";
+import { navigate } from "../lib/router.tsx";
 import { Avatar, gradientFor } from "./Avatar.tsx";
 import { Button, IconButton } from "./Button.tsx";
 import { NoteContent } from "./NoteContent.tsx";
 import { profilePath, shortNpub, toNpub } from "../lib/nostr.ts";
 import { displayNameOf, type Profile, useProfile } from "../lib/profiles.ts";
 import { Link } from "../lib/router.tsx";
-import { canSign } from "../lib/session.ts";
+import { canSign, session } from "../lib/session.ts";
 import { openLogin } from "../lib/ui.ts";
 
 /** The tabs a profile can show; the counts link to some of them. */
@@ -145,6 +160,67 @@ function FollowedBy({ pubkeys }: { pubkeys: readonly string[] }) {
   );
 }
 
+/**
+ * The "⋯" menu of somebody else's profile: a private message and muting.
+ * Nothing when it has no items (signed out). Renders the mute dialog too.
+ */
+function MoreMenu(
+  { pubkey, name, viewer }: {
+    pubkey: string;
+    name: string;
+    viewer: string | null;
+  },
+) {
+  const mute = useMuteAction(pubkey, name);
+  const items: MenuItem[] = profileMenuItems({
+    viewer,
+    canSign: mute.available,
+    pubkey,
+    name,
+    muted: mute.muted,
+    muteLoadError: mute.loadError,
+  }).map((item) =>
+    item.kind === "message"
+      ? {
+        key: "message",
+        label: item.label,
+        icon: <Mail size={16} />,
+        onSelect: () => navigate(conversationPath([pubkey])),
+      }
+      : {
+        key: "mute",
+        label: item.label,
+        detail: item.detail,
+        disabled: item.disabled,
+        icon: mute.muted ? <Volume2 size={16} /> : <VolumeX size={16} />,
+        onSelect: mute.open,
+      }
+  );
+  return (
+    <>
+      <Menu
+        class="profile-header__more"
+        label={`More actions for ${name}`}
+        icon={<Ellipsis size={20} />}
+        items={items}
+      />
+      {mute.dialog}
+    </>
+  );
+}
+
+/** "Muted", when the signed-in viewer mutes the person. */
+function MutedBadge({ pubkey, name }: { pubkey: string; name: string }) {
+  const viewer = session.value?.pubkey;
+  if (muteState(viewer, pubkey) !== true) return null;
+  return (
+    <span class="muted-badge" title={`You mute ${name}`}>
+      <VolumeX size={14} aria-hidden="true" />
+      Muted
+    </span>
+  );
+}
+
 /** The profile header; see the module comment. */
 export function ProfileHeader(props: ProfileHeaderProps) {
   const { pubkey, profile, viewer, hops, stats, statsFailed, followedBy } =
@@ -197,14 +273,7 @@ export function ProfileHeader(props: ProfileHeaderProps) {
               : (
                 <>
                   <CommunityMemberButton pubkey={pubkey} name={name} />
-                  <MuteButton pubkey={pubkey} name={name} />
-                  {viewer && (
-                    <IconButton
-                      label={`Send ${name} a private message`}
-                      to={conversationPath([pubkey])}
-                      icon={<Mail size={18} />}
-                    />
-                  )}
+                  <MoreMenu pubkey={pubkey} name={name} viewer={viewer} />
                   <FollowButton
                     pubkey={pubkey}
                     name={name}
@@ -218,7 +287,10 @@ export function ProfileHeader(props: ProfileHeaderProps) {
         <div class="profile-header__identity">
           <h1 class="profile-header__name">{name}</h1>
           {nip05 && <p class="profile-header__nip05">{nip05}</p>}
-          <Standing hops={hops} reach={props.reach} isMine={isMine} />
+          <span class="profile-header__badges">
+            <Standing hops={hops} reach={props.reach} isMine={isMine} />
+            {!isMine && <MutedBadge pubkey={pubkey} name={name} />}
+          </span>
           {props.standingAction}
         </div>
 
