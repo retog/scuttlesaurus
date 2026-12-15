@@ -341,9 +341,13 @@ async function muteListsOf(
 
 /**
  * Everybody within `hops`, breadth-first, when they all fit under `capacity`;
- * `undefined` as soon as a hop shows they do not. Mutes count one vote each:
- * a candidate at hop `h` is kept when more kept authors at `h - 1` follow it
- * than kept authors closer than `h` (the owner aside) mute it. A muter at the
+ * `undefined` when they do not. Whether they fit is decided without mutes
+ * (mutes only take authors away), from follow lists alone, so that a mute
+ * list is read only of an author this pass then keeps.
+ *
+ * Mutes count one vote each: a candidate at hop `h` is kept when more kept
+ * authors at `h - 1` follow it than kept authors closer than `h` (the owner
+ * aside, and those who follow nobody but themselves) mute it. A muter at the
  * same hop or farther does not count, since it is decided at the same time or
  * later. A candidate held out stays out, also when a later hop follows it.
  */
@@ -351,6 +355,7 @@ async function breadthFirst(
   context: Context,
   capacity: number,
 ): Promise<Selection | undefined> {
+  if (!await fitsWithoutMutes(context, capacity)) return undefined;
   const { input, owner, hops, muted, immune } = context;
   const distances = new Map([[owner, 0]]);
   const heldOut = new Map<string, HeldOut>();
@@ -358,14 +363,13 @@ async function breadthFirst(
   const mutedBy = new Map<string, number>();
   let frontier = [owner];
   for (let hop = 1; hop <= hops && frontier.length > 0; hop++) {
-    const [follows, mutes] = await Promise.all([
-      input.follows(frontier),
-      muteListsOf(context, frontier),
-    ]);
-    for (const [author, list] of mutes) {
-      // As in the weighted pass, a mute is worth a follow of the same
-      // author: one who follows nobody has none to give.
-      if ((follows.get(author) ?? []).length === 0) continue;
+    const follows = await input.follows(frontier);
+    // As in the weighted pass, a mute is worth a follow of the same author:
+    // one who follows nobody has none to give, and their list is not read.
+    const muters = frontier.filter((p) =>
+      hasFollowShare(p, follows.get(p) ?? [])
+    );
+    for (const [author, list] of await muteListsOf(context, muters)) {
       for (const target of new Set(list)) {
         if (target !== author) {
           mutedBy.set(target, (mutedBy.get(target) ?? 0) + 1);
@@ -392,10 +396,46 @@ async function breadthFirst(
       distances.set(followed, hop);
       next.push(followed);
     }
-    if (distances.size > capacity) return undefined;
     frontier = next;
   }
   return { distances, heldOut };
+}
+
+/**
+ * Whether everybody within `hops` but the owner's mutes fits under
+ * `capacity`, read hop by hop from follow lists (which the passes cache).
+ */
+async function fitsWithoutMutes(
+  context: Context,
+  capacity: number,
+): Promise<boolean> {
+  const { input, owner, hops, muted } = context;
+  const seen = new Set([owner]);
+  let frontier = [owner];
+  for (let hop = 1; hop <= hops && frontier.length > 0; hop++) {
+    const next: string[] = [];
+    for (const list of (await input.follows(frontier)).values()) {
+      for (const followed of list) {
+        if (
+          !HEX_PUBKEY.test(followed) || seen.has(followed) ||
+          muted.has(followed)
+        ) continue;
+        seen.add(followed);
+        next.push(followed);
+      }
+    }
+    if (seen.size > capacity) return false;
+    frontier = next;
+  }
+  return true;
+}
+
+/**
+ * Whether an author's follow list gives a follow share: it names somebody
+ * other than the author. Only then do the author's mutes weigh anything.
+ */
+function hasFollowShare(pubkey: string, follows: readonly string[]): boolean {
+  return follows.some((p) => p !== pubkey);
 }
 
 /** The weighted, best-first selection for when the cap binds. */
@@ -424,8 +464,12 @@ async function weighted(
   const heap = new Heap();
   // Follow lists read so far; an author not in here has not been read.
   const lists = new Map<string, string[]>();
-  // Mute lists, read with the follow lists.
-  const muteLists = new Map<string, string[]>();
+  // Kept muters whose mute lists are not read and applied yet, with the
+  // follow share (`unit`) each mute takes away. Read in one batch right
+  // before the next candidate that is not immune is kept, so a mute list is
+  // read only of a kept author, and counts against everybody decided after
+  // its author was kept.
+  const pendingMutes = new Map<string, number>();
   // Follows and mutes of kept authors that counted, per target.
   const counted = new Map<string, HeldOut>();
   const count = (target: string, what: keyof HeldOut) => {
@@ -444,15 +488,27 @@ async function weighted(
 
   const priority = (c: Candidate) => c.received * c.recency;
 
-  /** Read the follow and mute lists of `pubkeys`. */
+  /** Read the follow lists of `pubkeys`. */
   async function load(pubkeys: string[]): Promise<void> {
-    const [follows, mutes] = await Promise.all([
-      input.follows(pubkeys),
-      muteListsOf(context, pubkeys),
-    ]);
-    for (const p of pubkeys) {
-      lists.set(p, follows.get(p) ?? []);
-      muteLists.set(p, mutes.get(p) ?? []);
+    const follows = await input.follows(pubkeys);
+    for (const p of pubkeys) lists.set(p, follows.get(p) ?? []);
+  }
+
+  /**
+   * Read the mute lists of the pending muters and take a follow share from
+   * each author they mute (not from the immune ones). A mute only lowers a
+   * candidate or an author not reached yet; a kept author stays kept.
+   */
+  async function applyMutes(): Promise<void> {
+    const muters = [...pendingMutes];
+    pendingMutes.clear();
+    const mutes = await muteListsOf(context, muters.map(([p]) => p));
+    for (const [pubkey, unit] of muters) {
+      for (const target of new Set(mutes.get(pubkey))) {
+        if (target === pubkey || immune.has(target)) continue;
+        if (!distances.has(target)) count(target, "mutes");
+        offer(target, -unit * FOLLOW_WEIGHT);
+      }
     }
   }
 
@@ -509,23 +565,24 @@ async function weighted(
   }
 
   /**
-   * Pass an author's follow shares on, and take a follow share from each
-   * author it mutes (not from the immune ones). A mute only lowers a
-   * candidate or an author not reached yet; a kept author stays kept.
+   * Pass an author's follow shares on, and queue its mutes (see
+   * {@link applyMutes}). An author without a follow share (no follows, only
+   * engagement) has no mute weight either, and its mute list is not read.
    */
   function expand(pubkey: string, unit: number): void {
     expanded.add(pubkey);
     const distance = distances.get(pubkey)! + 1;
-    for (const followed of new Set(lists.get(pubkey))) {
+    const follows = lists.get(pubkey) ?? [];
+    for (const followed of new Set(follows)) {
       if (followed === pubkey) continue;
       if (!distances.has(followed)) count(followed, "follows");
       offer(followed, unit * FOLLOW_WEIGHT, distance);
     }
-    if (pubkey === owner) return;
-    for (const target of new Set(muteLists.get(pubkey))) {
-      if (target === pubkey || immune.has(target)) continue;
-      if (!distances.has(target)) count(target, "mutes");
-      offer(target, -unit * FOLLOW_WEIGHT);
+    if (
+      pubkey !== owner && unit > 0 && input.muteLists &&
+      hasFollowShare(pubkey, follows)
+    ) {
+      pendingMutes.set(pubkey, unit);
     }
   }
 
@@ -579,6 +636,13 @@ async function weighted(
       }
       await load(batch);
       heap.set(pubkey, priority(candidate));
+      continue;
+    }
+    if (pendingMutes.size > 0 && !immune.has(pubkey)) {
+      // Mutes of authors kept since the last decision count first; then
+      // look again, since they may have lowered it or others.
+      heap.set(pubkey, priority(candidate));
+      await applyMutes();
       continue;
     }
     keep(pubkey, priority(candidate), candidate.distance);

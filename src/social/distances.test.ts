@@ -168,9 +168,11 @@ for (const pass of PASSES) {
         Promise.resolve(pubkey === key("owner") ? [key("y")] : []),
     });
     assertEquals(kept(selection, NAMES), { owner: 0, a: 1, b: 2, c: 3 });
-    const read = input.readMutes.flat();
-    assert(!read.includes(key("y")));
-    assert(!read.includes(key("z")));
+    // Read only of kept authors with follows: a and b (c is at hops).
+    assertEquals(
+      new Set(input.readMutes.flat()),
+      new Set([key("a"), key("b")]),
+    );
   });
 
   Deno.test(`${pass.name}: one mute from a farther muter does not outweigh a closer follow`, async () => {
@@ -303,5 +305,54 @@ for (const pass of PASSES) {
     );
     const selection = await selectAuthors(input);
     assertEquals(kept(selection, NAMES), { owner: 0, a: 1, b: 1, x: 2 });
+  });
+}
+
+Deno.test("weighted: the mute list of an author who loses the capacity race is never read", async () => {
+  // Room for owner, a, b and one of x and y. x (followed by a and b) wins
+  // the last place over y (followed by b only); y's follow list is read to
+  // decide its shares, but y is not kept, so its mute list is not read.
+  const input = world(
+    { owner: ["a", "b"], a: ["x"], b: ["x", "y"], x: ["z"], y: ["z"] },
+    { a: ["z"], x: ["z"], y: ["x", "z"] },
+    { maxAuthors: 4 },
+  );
+  const selection = await selectAuthors(input);
+  assertEquals(kept(selection, NAMES), { owner: 0, a: 1, b: 1, x: 2 });
+  const read = input.readMutes.flat();
+  assert(!read.includes(key("y")), "y's mute list was read");
+  // Every author whose mute list was read is kept.
+  for (const p of read) assert(selection.distances.has(p));
+});
+
+for (const pass of PASSES) {
+  Deno.test(`${pass.name}: an author who only engages (follows nobody) has no mute weight`, async () => {
+    // b follows nobody but reacts to y's notes, and mutes x and y. Without a
+    // follow share, b's mutes weigh nothing: x stays (one follow by a), and
+    // b's mute list is never read.
+    const input = world(
+      { owner: ["a", "b"], a: ["x", "y"] },
+      { b: ["x", "y"] },
+      {
+        weightedOnly: pass.weightedOnly,
+        engagement: () =>
+          Promise.resolve(
+            new Map([[
+              key("b"),
+              new Map([[key("y"), { reactions: 5, reposts: 1, zaps: 0 }]]),
+            ]]),
+          ),
+      },
+    );
+    const selection = await selectAuthors(input);
+    assertEquals(kept(selection, NAMES), {
+      owner: 0,
+      a: 1,
+      b: 1,
+      x: 2,
+      y: 2,
+    });
+    assertEquals(selection.heldOut.size, 0);
+    assert(!input.readMutes.flat().includes(key("b")));
   });
 }

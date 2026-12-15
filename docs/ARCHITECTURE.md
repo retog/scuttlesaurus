@@ -264,24 +264,27 @@ follows (and engagement, when the cap binds) do not outweigh the mutes they get
 is not kept, even when there is room, and its follows do not extend the graph.
 Two exceptions: the owner's direct follows (distance 1) and the pinned authors
 are never reduced by anybody's mutes but the owner's, and an author who follows
-nobody within `hops` has no follow share, so their mutes weigh nothing. Only
-kept authors' mute lists count; those of authors who are not kept, or are at
-`hops` (whose follows count neither), play no part. Equal weight is deliberate:
-it holds out an author whom the neighbourhood mutes about as much as it follows
-them (typically spam that follow-back bots carried into range), while a
-controversial author whom some mute and more follow stays.
+nobody within `hops` has no follow share, so their mutes weigh nothing, even
+when they pass weight through reactions, reposts or zaps. Only kept authors'
+mute lists count, and only theirs are read; those of authors who are not kept,
+or are at `hops` (whose follows count neither), play no part. Equal weight is
+deliberate: it holds out an author whom the neighbourhood mutes about as much as
+it follows them (typically spam that follow-back bots carried into range), while
+a controversial author whom some mute and more follow stays.
 
 **When everybody fits.** If all candidates within `hops` fit under
 `replication.maxAuthors`, all of them are kept with their breadth-first
-distances. The node first tries exactly that, hop by hop, and reads no
-engagement or activity. Mutes count there as one vote per kept author: a
-candidate at hop `h` is kept when more kept authors at `h - 1` follow it than
-kept authors closer than `h` (the owner aside, and those who follow nobody) mute
-it. A muter at the same hop or farther does not count, since it is decided at
-the same time or later, and a candidate held out stays out even when a later hop
-follows it. Counting votes rather than weights keeps this pass as cheap as
-before; in the weighted pass a mute by a well-connected author weighs more than
-one by a weakly connected author, as their follows do.
+distances. The node first tries exactly that, hop by hop from the follow lists
+alone (mutes can only take authors away), and reads no engagement or activity.
+Then it reads the mute lists of the kept authors, hop by hop. Mutes count there
+as one vote per kept author: a candidate at hop `h` is kept when more kept
+authors at `h - 1` follow it than kept authors closer than `h` (the owner aside,
+and those who follow nobody) mute it. A muter at the same hop or farther does
+not count, since it is decided at the same time or later, and a candidate held
+out stays out even when a later hop follows it. Counting votes rather than
+weights keeps this pass as cheap as before; in the weighted pass a mute by a
+well-connected author weighs more than one by a weakly connected author, as
+their follows do.
 
 **When the cap binds.** Then a weight that cascades from the owner decides who
 is kept, across all hops at once (best-first rather than hop by hop), so a
@@ -314,7 +317,10 @@ two hops:
    and only kept authors pass any on, so nothing negative spreads.
 5. The selection is best-first, so the order matters: a mute lowers only a
    candidate that is not kept yet. Somebody kept before the muter is expanded
-   stays kept.
+   stays kept. Follow lists are read ahead, in batches of the best candidates,
+   to decide their shares; a mute list is read only once its author is kept,
+   together with those of the others kept since, just before the next candidate
+   that mutes can lower is decided.
 
 **Pinned authors.** `replication.pinned` lists authors the owner chose to keep
 (`POST /api/authors/fetch`, the profile's "Fetch from other relays"). Unless the
