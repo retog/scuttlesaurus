@@ -48,8 +48,9 @@ Then open <http://localhost:7777>. See
 
 - **Relay.** A NIP-01 relay on the node's port. It accepts an event only when
   its author is in the social graph, which is the owner and the people within a
-  few follow hops of the owner, or is a member of the node's community.
-  Everybody may read.
+  few follow hops of the owner, or is a member of the node's community. Notes
+  that are nothing but one long run of base64 or hex, which nobody can read, are
+  refused from everybody but the owner (`BLOB_FILTER`). Everybody may read.
 - **Proactive replication.** The node fetches the notes, profiles, follows,
   articles and reactions of the people in its graph from the relays they publish
   to (the NIP-65 outbox model). It fetches recent history, then stays

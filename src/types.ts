@@ -83,6 +83,12 @@ export interface ReplicationConfig {
    * first.
    */
   pinned: string[];
+  /**
+   * Whether text notes and comments whose content is an opaque blob (one
+   * long run of base64 or hex, see `src/spam/blob_note.ts`) are refused from
+   * everybody but the owner, by replication and by the relay.
+   */
+  blobFilter: boolean;
 }
 
 export interface BlossomConfig {
@@ -823,6 +829,31 @@ export interface ReplicatorLinks {
   community?: CommunityRoles;
   /** Admission of comments of hosted discussions. */
   gate?: IngestGate;
+  /** Refuses opaque blob notes before they are stored (`src/spam/`). */
+  blobFilter?: BlobFilter;
+}
+
+/** What {@link BlobFilter.status} reports, for `GET /api/status`. */
+export interface BlobFilterStatus {
+  /** `replication.blobFilter`. */
+  enabled: boolean;
+  /** Events refused as blobs since the node started. */
+  refused: number;
+  /** When the counting started (the node's start), in unix seconds. */
+  since: number;
+  /** The authors with the most refused events, most first. */
+  topAuthors: { pubkey: string; refused: number }[];
+}
+
+/**
+ * Refuses text notes and comments whose content is an opaque blob, from
+ * anybody but the owner, while `replication.blobFilter` is on, and counts
+ * them per author.
+ */
+export interface BlobFilter {
+  /** Whether `event` is to be refused; a refusal is counted. */
+  refuses(event: NostrEvent): boolean;
+  status(): BlobFilterStatus;
 }
 
 /** Proactively pulls the events of the social graph and pushes local ones. */
@@ -880,4 +911,5 @@ export interface Node {
   replicator: Replicator;
   relay: RelayServer;
   blossom: BlossomServer;
+  blobFilter: BlobFilter;
 }

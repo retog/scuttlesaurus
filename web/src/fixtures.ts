@@ -299,6 +299,7 @@ export const CONFIG: ConfigResponse = {
       forward: "owner",
       allowPrivateRelays: false,
       pinned: [],
+      blobFilter: true,
     },
     discussions: {
       origins: ["https://blog.example.org"],

@@ -75,7 +75,11 @@ export class Run {
 
   constructor(deps: RunDependencies) {
     this.#deps = deps;
-    this.#ingest = new Ingest(deps.events, deps.links?.gate);
+    this.#ingest = new Ingest(
+      deps.events,
+      deps.links?.gate,
+      deps.links?.blobFilter,
+    );
     this.#replan = coalesce(() => this.#planAndApply());
   }
 

@@ -10,6 +10,7 @@
  * @module
  */
 import type {
+  BlobFilter,
   CommunityRoles,
   Config,
   Discussions,
@@ -53,6 +54,11 @@ export interface RelayServerOptions {
    * without a mailbox here. Without it such gift wraps are refused.
    */
   deliver?: MessageDelivery;
+  /**
+   * Refuses opaque blob notes (`src/spam/`) with `blocked:`. Without it they
+   * take the normal policy.
+   */
+  blobFilter?: BlobFilter;
 }
 
 /**

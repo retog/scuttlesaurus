@@ -28,6 +28,7 @@ import type {
 import { openMailbox } from "../messages/mod.ts";
 import { openDiscussions } from "../discussions/mod.ts";
 import { createHttpHandler } from "./mod.ts";
+import { createBlobFilter } from "../spam/mod.ts";
 
 /** A running test node with its handler and the directories it uses. */
 export interface Fixture {
@@ -123,6 +124,7 @@ export async function makeFixture(
     replicator,
     relay,
     blossom: createBlossomServer({ triples, graph, config }),
+    blobFilter: createBlobFilter(config),
   };
   return {
     node,

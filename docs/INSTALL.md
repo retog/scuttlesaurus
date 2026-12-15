@@ -667,6 +667,7 @@ settings page, except where the variable locks it.
 | `FORWARD`              | `all`              | Which events clients publish to the node are also sent to the author's write relays: `all`, `owner` or `none`.                |
 | `REPLICATION`          | on                 | `off` stops all replication. The node still serves what it has.                                                               |
 | `ALLOW_PRIVATE_RELAYS` | off                | Whether relay lists may name relays on private addresses. Bootstrap relays are always allowed.                                |
+| `BLOB_FILTER`          | on                 | `off` stops refusing notes that are nothing but one long run of base64 or hex (see ARCHITECTURE.md, "Blob filter").           |
 
 An example for a small community node that keeps only the owner's friends:
 

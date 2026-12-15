@@ -15,6 +15,7 @@ import { createReplicator } from "./replication/mod.ts";
 import { createRelayServer } from "./relay/mod.ts";
 import { createBlossomServer } from "./blossom/mod.ts";
 import { createHttpHandler } from "./http/mod.ts";
+import { createBlobFilter } from "./spam/mod.ts";
 import type {
   CommunityRoles,
   Config,
@@ -78,9 +79,11 @@ export async function startNode(
     discussions = await openDiscussions({ events, graph, community, config });
     mailbox = await openMailbox(config.dataDir);
 
+    const blobFilter = createBlobFilter(config);
     replicator = createReplicator(events, graph, config, undefined, {
       community,
       gate: discussions.gate,
+      blobFilter,
     });
     const replicating = replicator;
     relay = createRelayServer({
@@ -92,6 +95,7 @@ export async function startNode(
       onAccepted: (event) => forward(replicating, config, event),
       mailbox,
       deliver: createDelivery(events, replicating, config),
+      blobFilter,
     });
     const blossom = createBlossomServer({ triples, graph, config, community });
     const node: Node = {
@@ -104,6 +108,7 @@ export async function startNode(
       replicator,
       relay,
       blossom,
+      blobFilter,
     };
 
     server = Deno.serve(

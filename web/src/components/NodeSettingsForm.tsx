@@ -33,6 +33,7 @@ interface Draft {
   maxRelays: string;
   forward: "none" | "owner" | "all";
   allowPrivateRelays: boolean;
+  blobFilter: boolean;
   enabled: boolean;
 }
 
@@ -69,6 +70,8 @@ function fromSettings(settings: NodeSettings): Draft {
     maxRelays: String(r.maxRelays),
     forward: r.forward,
     allowPrivateRelays: r.allowPrivateRelays,
+    // Absent on a node that predates the blob filter, which was on there.
+    blobFilter: r.blobFilter ?? true,
     enabled: r.enabled,
   };
 }
@@ -148,6 +151,9 @@ function patchFor(saved: Draft, draft: Draft): ConfigPatch {
   if (draft.forward !== saved.forward) replication.forward = draft.forward;
   if (draft.allowPrivateRelays !== saved.allowPrivateRelays) {
     replication.allowPrivateRelays = draft.allowPrivateRelays;
+  }
+  if (draft.blobFilter !== saved.blobFilter) {
+    replication.blobFilter = draft.blobFilter;
   }
   if (draft.enabled !== saved.enabled) replication.enabled = draft.enabled;
   if (Object.keys(replication).length > 0) patch.replication = replication;
@@ -561,6 +567,25 @@ export function NodeSettingsForm({ config, onSaved }: NodeSettingsFormProps) {
             </small>
           </span>
           {lockedNote("replication.allowPrivateRelays")}
+        </label>
+
+        <label class="settings-toggle">
+          <input
+            type="checkbox"
+            checked={draft.blobFilter}
+            disabled={isLocked("replication.blobFilter")}
+            onChange={(e) =>
+              set("blobFilter", (e.target as HTMLInputElement).checked)}
+          />
+          <span>
+            <strong>Refuse opaque blob notes</strong>
+            <small class="muted">
+              Notes and comments that are nothing but one long run of base64 or
+              hex characters, which nobody can read, are refused from everybody
+              but you. The Network page shows who sent them.
+            </small>
+          </span>
+          {lockedNote("replication.blobFilter")}
         </label>
       </fieldset>
 

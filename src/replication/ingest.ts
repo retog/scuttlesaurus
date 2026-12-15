@@ -2,13 +2,19 @@
  * The way events enter the store: an event whose id is already known is never
  * verified again (NIP-01); the store only records the relay it came from as one
  * more `nostr:seenOn`, after checking that it is the event it claims to be.
- * Every other event is verified exactly once, offered to the admission gate
- * of hosted discussions (`docs/SITES.md`, 2.11) and stored with the relay it
- * came from as provenance.
+ * Every other event is verified exactly once, checked by the blob filter
+ * (`src/spam/`), offered to the admission gate of hosted discussions
+ * (`docs/SITES.md`, 2.11) and stored with the relay it came from as
+ * provenance.
  * @module
  */
 import { validateEvent, verifyEvent } from "@nostr/tools/pure";
-import type { EventStore, IngestGate, NostrEvent } from "../types.ts";
+import type {
+  BlobFilter,
+  EventStore,
+  IngestGate,
+  NostrEvent,
+} from "../types.ts";
 import { describe } from "./connection.ts";
 
 /**
@@ -27,8 +33,8 @@ export function parseEvent(raw: unknown): NostrEvent | undefined {
  * What became of an event offered to {@link Ingest.handle}. `error` means the
  * store failed, as opposed to `invalid` and `rejected`, which are verdicts on
  * the event: offering it again later may succeed, so the caller must not treat
- * it as fetched. An event the gate held for moderation or dropped is
- * `rejected`.
+ * it as fetched. An event the gate held for moderation or dropped, and one the
+ * blob filter refused, is `rejected`.
  */
 export type IngestOutcome =
   | "stored"
@@ -41,16 +47,20 @@ export type IngestOutcome =
 export class Ingest {
   readonly #events: EventStore;
   readonly #gate: IngestGate | undefined;
+  readonly #blobs: BlobFilter | undefined;
   readonly #inFlight = new Map<string, Promise<IngestOutcome>>();
   readonly #running = new Set<Promise<unknown>>();
 
   /**
    * @param gate Asked about every new, verified event before it is stored
    *   (`docs/SITES.md`, 2.11); events it holds or drops count as `rejected`.
+   * @param blobs Refuses opaque blob notes (`src/spam/`) before the gate is
+   *   asked; refused events count as `rejected`.
    */
-  constructor(events: EventStore, gate?: IngestGate) {
+  constructor(events: EventStore, gate?: IngestGate, blobs?: BlobFilter) {
     this.#events = events;
     this.#gate = gate;
+    this.#blobs = blobs;
   }
 
   /**
@@ -104,6 +114,7 @@ export class Ingest {
   async #store(relay: string, event: NostrEvent): Promise<IngestOutcome> {
     try {
       if (!verifyEvent(event)) return "invalid";
+      if (this.#blobs?.refuses(event)) return "rejected";
       if (this.#gate && await this.#gate(event, relay) !== "store") {
         return "rejected";
       }
