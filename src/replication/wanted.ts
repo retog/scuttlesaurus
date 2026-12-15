@@ -21,7 +21,11 @@ const OWNER_DISCOVERY = [0, 3, 10000, 10002, 10063, 34550];
 
 const NEAR_REPLACEABLE = [0, 3, 10000, 10002, 10050, 10063, 30023];
 const NEAR_REGULAR = [1, 5, 6, 7, 16, 1111];
-const FAR_REPLACEABLE = [0, 3, 10002, 10050, 10063, 30023];
+/**
+ * Mute lists (10000) of everybody: the mutes of kept authors count against
+ * their follows in the selection (`docs/ARCHITECTURE.md`, "Social graph").
+ */
+const FAR_REPLACEABLE = [0, 3, 10000, 10002, 10050, 10063, 30023];
 const FAR_REGULAR = [1, 5, 6, 16, 1111];
 
 /** A recipe for the filters of one class of authors. */

@@ -806,6 +806,9 @@ export function defineEventStoreTests(label: string, open: OpenStore): void {
       assertEquals(result.get(bob.pubkey), []);
       assertEquals(await store.mutes(alice.pubkey), [carol.pubkey]);
       assertEquals(await store.mutes(bob.pubkey), []);
+      const muteLists = await store.muteLists([alice.pubkey, bob.pubkey]);
+      assertEquals([...muteLists.keys()], [alice.pubkey]);
+      assertEquals(muteLists.get(alice.pubkey), [carol.pubkey]);
       const lists = await store.relayLists([alice.pubkey, bob.pubkey]);
       assertEquals([...lists.keys()], [alice.pubkey]);
       assertEquals(lists.get(alice.pubkey)!.read.sort(), [

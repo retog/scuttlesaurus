@@ -216,6 +216,10 @@ export class FakeEventStore implements EventStore {
     return Promise.resolve([]);
   }
 
+  muteLists(_pubkeys: string[]): Promise<Map<string, string[]>> {
+    return Promise.resolve(new Map());
+  }
+
   relayLists(
     _pubkeys: string[],
   ): Promise<Map<string, { read: string[]; write: string[] }>> {

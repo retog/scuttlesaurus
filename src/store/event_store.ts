@@ -705,7 +705,11 @@ class Store implements EventStore {
   }
 
   async mutes(pubkey: string): Promise<string[]> {
-    return (await this.#lists([pubkey], 10000, N("mutes"))).get(pubkey) ?? [];
+    return (await this.muteLists([pubkey])).get(pubkey) ?? [];
+  }
+
+  muteLists(pubkeys: string[]): Promise<Map<string, string[]>> {
+    return this.#lists(pubkeys, 10000, N("mutes"));
   }
 
   async relayLists(

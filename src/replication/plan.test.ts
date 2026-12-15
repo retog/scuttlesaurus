@@ -246,3 +246,14 @@ Deno.test("moderators are asked for their follow sets as well", () => {
   assertEquals(withFollowSets(owner), owner, "the owner gets every kind");
   assertEquals(withFollowSets(moderator), moderator, "added once");
 });
+
+Deno.test("mute lists are fetched from every author, near and far", () => {
+  // The mutes of kept authors count against their follows in the selection.
+  for (const distance of [1, 2, 3]) {
+    assertEquals(
+      fullWanted(distance, [0, 90, 14]).replaceable.includes(10000),
+      true,
+      `distance ${distance}`,
+    );
+  }
+});
