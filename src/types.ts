@@ -430,6 +430,8 @@ export interface EventStore {
   follows(pubkeys: string[]): Promise<Map<string, string[]>>;
   /** Current public mute list (NIP-51, kind 10000) of a pubkey. */
   mutes(pubkey: string): Promise<string[]>;
+  /** Current public mute list (NIP-51, kind 10000) of each given pubkey that has one. */
+  muteLists(pubkeys: string[]): Promise<Map<string, string[]>>;
   /** Current relay list (NIP-65) of each given pubkey that has one. */
   relayLists(
     pubkeys: string[],
@@ -497,6 +499,12 @@ export interface SocialGraph {
   distance(pubkey: string): number | undefined;
   /** All authors in range with their distance. */
   authors(): ReadonlyMap<string, number>;
+  /**
+   * Candidates within range that kept authors' mutes held out, with how many
+   * kept authors' follows and mutes counted for them (`docs/ARCHITECTURE.md`,
+   * "Social graph"). Absent where nothing is held out.
+   */
+  heldOut?(): ReadonlyMap<string, { follows: number; mutes: number }>;
   /** Recompute from the store; resolves when done. */
   recompute(): Promise<void>;
   /** Called after a recomputation changed the set of authors or a distance. */

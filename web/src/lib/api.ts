@@ -82,6 +82,14 @@ export interface NodeGraph {
   distances: Record<string, number>;
   /** Authors the owner pinned (`replication.pinned`); absent on older nodes. */
   pinned?: string[];
+  /**
+   * Candidates that kept authors' mutes held out: how many, and those with
+   * the most mutes. Absent on older nodes.
+   */
+  heldOut?: {
+    count: number;
+    top: { pubkey: string; follows: number; mutes: number; net: number }[];
+  };
 }
 
 /** The changeable settings, as `GET` and `PUT /api/config` return them. */

@@ -1,11 +1,12 @@
 /**
  * The social graph object: holds the current distances, recomputes them on
  * request and, debounced, when the store accepts a follow or mute list that
- * matters. Contract: `docs/ARCHITECTURE.md`, "Social graph".
+ * matters: a follow or mute list of the owner or of a kept author closer than
+ * `hops`. Contract: `docs/ARCHITECTURE.md`, "Social graph".
  * @module
  */
 import type { Config, EventStore, NostrEvent, SocialGraph } from "../types.ts";
-import { computeDistances } from "./distances.ts";
+import { type HeldOut, selectAuthors } from "./distances.ts";
 
 /** Tuning for {@link createSocialGraph}; the defaults suit production. */
 export interface SocialGraphOptions {
@@ -59,6 +60,7 @@ export class StoreSocialGraph implements SocialGraph {
   readonly #unsubscribeRepairs: () => void;
 
   #distances: ReadonlyMap<string, number> = new Map();
+  #heldOut: ReadonlyMap<string, HeldOut> = new Map();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
 
@@ -91,6 +93,10 @@ export class StoreSocialGraph implements SocialGraph {
     return this.#distances;
   }
 
+  heldOut(): ReadonlyMap<string, HeldOut> {
+    return this.#heldOut;
+  }
+
   recompute(): Promise<void> {
     const waiters = this.#next ??= deferred();
     void this.#pump();
@@ -111,15 +117,15 @@ export class StoreSocialGraph implements SocialGraph {
   }
 
   /**
-   * A follow list matters when its author is within reach of the next hop (or
-   * is the owner, whose list may arrive before the graph knows anybody); the
-   * owner's mute list matters because it removes authors. A deletion by one
-   * of these authors matters because it may retract such a list.
+   * A follow or mute list matters when its author is within reach of the next
+   * hop (or is the owner, whose lists may arrive before the graph knows
+   * anybody): follows add authors, mutes take them away. A deletion by one of
+   * these authors matters because it may retract such a list.
    */
   #isRelevant(event: NostrEvent): boolean {
     const { owner } = this.#config;
     if (!owner) return false;
-    if (event.kind === MUTE_LIST) return event.pubkey === owner;
+    if (event.kind === MUTE_LIST) return this.#listsMatter(event.pubkey);
     if (event.kind === DELETION) {
       // NIP-09: a deletion can retract a follow or mute list, which changes
       // what the store reports as current. An `e` tag does not say what it
@@ -138,7 +144,7 @@ export class StoreSocialGraph implements SocialGraph {
     return this.#listsMatter(event.pubkey);
   }
 
-  /** Whether this author's follow list (or, for the owner, mute list) is read. */
+  /** Whether this author's follow and mute lists are read. */
   #listsMatter(pubkey: string): boolean {
     const { owner, replication } = this.#config;
     if (pubkey === owner) return replication.hops > 0;
@@ -179,16 +185,18 @@ export class StoreSocialGraph implements SocialGraph {
 
   async #run(): Promise<void> {
     const { owner, replication } = this.#config;
-    const next = await computeDistances({
+    const { distances: next, heldOut } = await selectAuthors({
       owner,
       hops: replication.hops,
       maxAuthors: replication.maxAuthors,
       pinned: replication.pinned,
       follows: (pubkeys) => this.#events.follows(pubkeys),
       mutes: (pubkey) => this.#events.mutes(pubkey),
+      muteLists: (pubkeys) => this.#events.muteLists(pubkeys),
       engagement: (since) => this.#events.engagement(since),
       lastActive: () => this.#events.lastActive(),
     });
+    this.#heldOut = heldOut;
     if (sameDistances(this.#distances, next)) return;
     this.#distances = next;
     for (const listener of [...this.#listeners]) {

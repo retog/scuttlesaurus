@@ -145,13 +145,34 @@ function discussionOrigins(config: Config, base: string): string[] {
   return [own, ...config.discussions.origins.filter((o) => o !== own)];
 }
 
-/** The social graph document: `{ owner, hops, distances, pinned }`. */
+/** How many held-out candidates `/api/graph` lists one by one. */
+export const HELD_OUT_LISTED = 10;
+
+/**
+ * The social graph document: `{ owner, hops, distances, pinned, heldOut }`.
+ * `heldOut` is `{ count, top }`: the candidates that kept authors' mutes held
+ * out, and the {@link HELD_OUT_LISTED} with the most mutes, each with the
+ * follows and mutes that counted and their difference (`net`).
+ */
 export function graphDocument(config: Config, node: Node): unknown {
+  const held = node.graph.heldOut?.() ?? new Map();
+  const top = [...held]
+    .map(([pubkey, { follows, mutes }]) => ({
+      pubkey,
+      follows,
+      mutes,
+      net: follows - mutes,
+    }))
+    .sort((a, b) =>
+      b.mutes - a.mutes || a.net - b.net || (a.pubkey < b.pubkey ? -1 : 1)
+    )
+    .slice(0, HELD_OUT_LISTED);
   return {
     owner: config.owner ?? null,
     hops: config.replication.hops,
     distances: Object.fromEntries(node.graph.authors()),
     pinned: config.replication.pinned,
+    heldOut: { count: held.size, top },
   };
 }
 
