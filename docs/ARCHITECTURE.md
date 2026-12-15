@@ -247,18 +247,40 @@ of up to about ten thousand triples.
 ## Social graph (`src/social/`)
 
 The graph decides whose events the node keeps, and at which distance in follow
-hops from the owner. It reads _current_ follow lists (kind 3 events without
-`nostr:supersededBy`).
+hops from the owner. It reads _current_ follow lists and public mute lists (kind
+3 and 10000 events without `nostr:supersededBy` or `nostr:deletedBy`).
 
 **Candidates.** The owner is at distance 0. Everybody followed by a kept author
 closer than `replication.hops` is a candidate at one hop more, unless they are
-on the owner's public mute list (kind 10000). A distance is always the shortest
-path through kept authors.
+on the owner's public mute list (kind 10000), which excludes absolutely. A
+distance is always the shortest path through kept authors.
+
+**Mutes of kept authors.** The public mute lists of the other kept authors
+closer than `hops` count against their follows, with equal weight: a mute takes
+away from its target exactly what a follow of it by the same author gives. So an
+author who follows and mutes somebody passes them nothing, and a candidate whose
+follows (and engagement, when the cap binds) do not outweigh the mutes they get
+is not kept, even when there is room, and its follows do not extend the graph.
+Two exceptions: the owner's direct follows (distance 1) and the pinned authors
+are never reduced by anybody's mutes but the owner's, and an author who follows
+nobody within `hops` has no follow share, so their mutes weigh nothing. Only
+kept authors' mute lists count; those of authors who are not kept, or are at
+`hops` (whose follows count neither), play no part. Equal weight is deliberate:
+it holds out an author whom the neighbourhood mutes about as much as it follows
+them (typically spam that follow-back bots carried into range), while a
+controversial author whom some mute and more follow stays.
 
 **When everybody fits.** If all candidates within `hops` fit under
 `replication.maxAuthors`, all of them are kept with their breadth-first
-distances. The node first tries exactly that, hop by hop, and reads nothing
-else.
+distances. The node first tries exactly that, hop by hop, and reads no
+engagement or activity. Mutes count there as one vote per kept author: a
+candidate at hop `h` is kept when more kept authors at `h - 1` follow it than
+kept authors closer than `h` (the owner aside, and those who follow nobody) mute
+it. A muter at the same hop or farther does not count, since it is decided at
+the same time or later, and a candidate held out stays out even when a later hop
+follows it. Counting votes rather than weights keeps this pass as cheap as
+before; in the weighted pass a mute by a well-connected author weighs more than
+one by a weakly connected author, as their follows do.
 
 **When the cap binds.** Then a weight that cascades from the owner decides who
 is kept, across all hops at once (best-first rather than hop by hop), so a
@@ -274,7 +296,9 @@ two hops:
      the target is each pubkey in the event's `p` tags.
 
    An author who follows or engages with many others thus passes little to each
-   of them.
+   of them. Each author on their public mute list (other than the owner's direct
+   follows and the pins) loses one follow share of that same split. The mute
+   list does not enlarge the split: muting many people dilutes nobody's follows.
 3. Only kept authors pass weight on. The follow lists and engagement of authors
    who are dropped play no part, so the node needs no data beyond what it keeps
    anyway. Engagement can add weight to somebody who is not a candidate (yet);
@@ -283,32 +307,42 @@ two hops:
    (`RECENCY_HALF_LIFE_DAYS`) since the newest event the store holds from it;
    with none, it does not decay. The candidate with the highest priority is
    kept, with that priority as its own weight, until `maxAuthors` authors are
-   kept or no candidate is left. Ties go to the lower pubkey, so the result
-   depends only on the store.
+   kept, no candidate is left, or the best candidate's priority is 0 or less
+   (mutes took all it received). Ties go to the lower pubkey, so the result
+   depends only on the store. Weight never goes below what a kept author holds,
+   and only kept authors pass any on, so nothing negative spreads.
+5. The selection is best-first, so the order matters: a mute lowers only a
+   candidate that is not kept yet. Somebody kept before the muter is expanded
+   stays kept.
 
 **Pinned authors.** `replication.pinned` lists authors the owner chose to keep
-(`POST /api/authors/fetch`, the profile's "Fetch from other relays"). Unless
-muted, they are kept whatever the selection says, up to `maxAuthors - 1` of
-them. The selection fills the places they leave, and a pin it would keep anyway
-takes no extra place, so the endpoint, which raises `maxAuthors` by one when it
-pins somebody, displaces nobody. A pinned author may sit at `hops + 1`, which
-`authorsByHop` then counts. A pinned author the selection would not have kept
-gets the distance of the closest kept author closer than `hops` who follows
-them, plus one; with none, `hops + 1`. The list has no environment variable; it
-lives in `config.json`.
+(`POST /api/authors/fetch`, the profile's "Fetch from other relays"). Unless the
+owner muted them (other people's mutes do not count against pins), they are kept
+whatever the selection says, up to `maxAuthors - 1` of them. The selection fills
+the places they leave, and a pin it would keep anyway takes no extra place, so
+the endpoint, which raises `maxAuthors` by one when it pins somebody, displaces
+nobody. A pinned author may sit at `hops + 1`, which `authorsByHop` then counts.
+A pinned author the selection would not have kept gets the distance of the
+closest kept author closer than `hops` who follows them, plus one; with none,
+`hops + 1`. The list has no environment variable; it lives in `config.json`.
 
 The weights are internal: `/api/graph`, `authorsByHop` in `/api/status` and the
-settings still speak of hops. When the cap binds, `authorsByHop` can show
-authors at a hop beyond one that is not complete. The constants are in
-`src/social/distances.ts`; they are not settings.
+settings still speak of hops. `/api/graph` reports the candidates held out by
+mutes as `heldOut: { count, top }`, `top` being the ten with the most mutes,
+each `{ pubkey, follows, mutes, net }`: the number of kept authors whose follows
+and mutes counted for them, and their difference. In the weighted pass `net` is
+a count, not the weight that decided. There is no setting to switch the mutes of
+kept authors off, as there is none for engagement. When the cap binds,
+`authorsByHop` can show authors at a hop beyond one that is not complete. The
+constants are in `src/social/distances.ts`; they are not settings.
 
-The graph recomputes, debounced by two seconds, whenever a follow list of an
-author closer than `hops`, or the owner's mute list, is stored (reactions,
-reposts, zaps and new posts are read at each recomputation but do not cause
-one), when the configuration changes, and when the store has repaired
-bookkeeping that a failed insert left out (`EventStore.onRepaired`): until that
-repair an old and a new version of a list both count as current. Without an
-owner the graph is empty.
+The graph recomputes, debounced by two seconds, whenever a follow or mute list
+of the owner or of an author closer than `hops` is stored (reactions, reposts,
+zaps and new posts are read at each recomputation but do not cause one), when
+the configuration changes, and when the store has repaired bookkeeping that a
+failed insert left out (`EventStore.onRepaired`): until that repair an old and a
+new version of a list both count as current. Without an owner the graph is
+empty.
 
 Members of the community are not part of the graph: they have no distance and
 their follow lists do not extend it.
@@ -379,7 +413,7 @@ is how the graph is discovered in the first place.
 | ------------- | ------------------------------------------------------- | -------------------------- |
 | 0 (owner)     | everything                                              | everything                 |
 | 1             | 0, 3, 10000, 10002, 10063, 30023 · 1, 5, 6, 7, 16, 1111 | `horizonDays[1]` (90 days) |
-| 2 and further | 0, 3, 10002, 10063, 30023 · 1, 5, 6, 16, 1111           | `horizonDays[n]` (14 days) |
+| 2 and further | 0, 3, 10000, 10002, 10063, 30023 · 1, 5, 6, 16, 1111    | `horizonDays[n]` (14 days) |
 
 Replaceable and addressable kinds (before the `·`) are fetched without a time
 limit, since there is only one current version of each. Pages come newest first,
@@ -548,7 +582,7 @@ answered for CORS preflight.
 | Endpoint                  | Auth          | Purpose                                                                                                                                                                                                                                                                                                                                                           |
 | ------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/status`         | none          | `{ name, description, version, owner, setupRequired, relayUrl, publicUrl, hops, publicSparql, blossom, stats, authorsByHop, replication, connections, site, community, discussions, messages, translate }`                                                                                                                                                        |
-| `GET /api/graph`          | none          | `{ owner, hops, distances: { <pubkey>: <hops> }, pinned: [<pubkey>] }`                                                                                                                                                                                                                                                                                            |
+| `GET /api/graph`          | none          | `{ owner, hops, distances: { <pubkey>: <hops> }, pinned: [<pubkey>], heldOut: { count, top: [{ pubkey, follows, mutes, net }] } }` (see [Social graph](#social-graph-srcsocial))                                                                                                                                                                                  |
 | `POST /api/setup`         | none, once    | `{ owner: <npub or hex> }`; only while the node has no owner                                                                                                                                                                                                                                                                                                      |
 | `GET /api/config`         | owner, NIP-98 | The changeable settings and which are locked by environment variables                                                                                                                                                                                                                                                                                             |
 | `PUT /api/config`         | owner, NIP-98 | A `ConfigPatch`                                                                                                                                                                                                                                                                                                                                                   |

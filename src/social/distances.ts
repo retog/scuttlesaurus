@@ -1,10 +1,13 @@
 /**
  * Which authors the node keeps, and at which distance in follow hops from the
  * owner. Everybody within `hops` follow hops (NIP-02) is a candidate, minus the
- * owner's public mute list (NIP-51, kind 10000). When the candidates do not all
- * fit under `maxAuthors`, a weight that cascades from the owner decides which
- * are kept. A pure function of what the store answers, so it is tested without
- * any I/O of its own. Contract: `docs/ARCHITECTURE.md`, "Social graph".
+ * owner's public mute list (NIP-51, kind 10000). The public mute lists of the
+ * other kept authors count against their follows: a mute takes away what a
+ * follow by the same author gives, and a candidate left with nothing is not
+ * kept. When the candidates do not all fit under `maxAuthors`, a weight that
+ * cascades from the owner decides which are kept. A pure function of what the
+ * store answers, so it is tested without any I/O of its own. Contract:
+ * `docs/ARCHITECTURE.md`, "Social graph".
  * @module
  */
 
@@ -25,8 +28,14 @@ export interface DistanceInput {
   pinned?: readonly string[];
   /** Current follow list of each given pubkey that has one (NIP-02). */
   follows(pubkeys: string[]): Promise<Map<string, string[]>>;
-  /** Current public mute list of a pubkey (NIP-51). */
+  /** Current public mute list of a pubkey (NIP-51); used for the owner's. */
   mutes(pubkey: string): Promise<string[]>;
+  /**
+   * Current public mute list of each given pubkey that has one (NIP-51).
+   * Read for kept authors closer than `hops`, whose mutes count against
+   * their follows. Without it only the owner's mute list counts.
+   */
+  muteLists?(pubkeys: string[]): Promise<Map<string, string[]>>;
   /**
    * Engagement of every author with others since `since` (Unix seconds):
    * author to target to counts. Read once per computation, and only when the
@@ -41,6 +50,11 @@ export interface DistanceInput {
   lastActive?(): Promise<Map<string, number>>;
   /** The current time in Unix seconds; defaults to the clock. */
   now?: number;
+  /**
+   * Skip the breadth-first pass, as if the cap bound. For tests of the
+   * weighted pass with room to spare.
+   */
+  weightedOnly?: boolean;
 }
 
 /** Share of an author's weight that it passes on; the rest is its own. */
@@ -66,9 +80,28 @@ const HEX_PUBKEY = /^[0-9a-f]{64}$/;
 /** One candidate: its best distance and the weight passed to it so far. */
 interface Candidate {
   distance: number;
+  /** Net weight: follows and engagement minus mutes. Kept only above 0. */
   received: number;
   /** Factor for the time since the newest event, 1 for none. */
   recency: number;
+}
+
+/**
+ * A candidate within `hops` that was not kept because the mutes of kept
+ * authors took away all it was given: how many kept authors' follows and
+ * mutes counted for it.
+ */
+export interface HeldOut {
+  follows: number;
+  mutes: number;
+}
+
+/** The result of {@link selectAuthors}. */
+export interface Selection {
+  /** Pubkey to distance in follow hops; empty without an owner. */
+  distances: Map<string, number>;
+  /** Candidates held out by mutes, with the follows and mutes that counted. */
+  heldOut: Map<string, HeldOut>;
 }
 
 /**
@@ -158,7 +191,17 @@ class Heap {
 
 /**
  * Distances in follow hops from the owner, who is at distance 0, of the
- * authors the node keeps.
+ * authors the node keeps; see {@link selectAuthors}.
+ */
+export async function computeDistances(
+  input: DistanceInput,
+): Promise<Map<string, number>> {
+  return (await selectAuthors(input)).distances;
+}
+
+/**
+ * The authors the node keeps, with their distances in follow hops from the
+ * owner (distance 0), and the candidates that mutes held out.
  *
  * The selection is best-first. The owner holds weight 1 and is kept first.
  * Every kept author passes `DAMPING` times their weight on, split over their
@@ -172,10 +215,28 @@ class Heap {
  * weight, until `maxAuthors` are kept or no candidate is left; ties go to the
  * lower pubkey. A distance is the shortest path through kept authors.
  *
+ * Mutes (NIP-51 public mute lists) of kept authors closer than `hops`, other
+ * than the owner, count against their follows with equal weight: a mute of a
+ * target takes away exactly the `FOLLOW_WEIGHT` share that a follow of it by
+ * the same author passes, from the same split (the mute list does not enlarge
+ * it, so muting dilutes nobody's follows). Following and muting somebody thus
+ * passes them nothing. A candidate whose net weight is 0 or less is never
+ * kept, even with room left, and so passes nothing on. An author who follows
+ * nobody (within `hops`) has no follow share, so their mutes weigh nothing. A
+ * mute only lowers a
+ * candidate that is not kept yet: the selection is best-first, so a candidate
+ * kept before a muter is expanded stays kept. The owner's direct follows and
+ * the pinned authors are immune to anybody's mutes; the owner's own mute
+ * list excludes as before.
+ *
  * When everybody within `hops` fits under `maxAuthors`, all of them are kept
  * with their breadth-first distances, and neither engagement nor activity is
  * read: a hop that overflows the cap ends that pass and starts the weighted
- * one.
+ * one. That pass counts mutes too, one vote per kept author: a candidate at
+ * hop `h` is kept when the kept authors at `h - 1` who follow it outnumber
+ * the kept authors closer than `h` (the owner aside, and those who follow
+ * nobody) who mute it. One who is
+ * not is held out for good, and their follows do not extend the graph.
  *
  * Pinned authors who are not muted are kept in any case, up to
  * `maxAuthors - 1` of them. The selection fills the places they leave, so
@@ -183,14 +244,12 @@ class Heap {
  * the selection would keep anyway takes no extra place. A pinned author the selection did not keep gets the distance of the
  * closest kept author whose follow list names them, plus one; when there is
  * none, `hops + 1`.
- *
- * @returns Pubkey to distance; empty without an owner.
  */
-export async function computeDistances(
+export async function selectAuthors(
   input: DistanceInput,
-): Promise<Map<string, number>> {
+): Promise<Selection> {
   const { owner } = input;
-  if (!owner) return new Map();
+  if (!owner) return { distances: new Map(), heldOut: new Map() };
   const hops = Math.max(0, Math.floor(input.hops));
   const capacity = Math.max(1, Math.floor(input.maxAuthors));
   const muted = new Set(hops > 0 ? await input.mutes(owner) : []);
@@ -198,34 +257,54 @@ export async function computeDistances(
   const pinned = [...new Set(input.pinned ?? [])].filter((p) =>
     HEX_PUBKEY.test(p) && p !== owner && !muted.has(p)
   ).slice(0, capacity - 1);
-  // Both passes read follow lists; the weighted one reuses what the
+  // Both passes read follow and mute lists; the weighted one reuses what the
   // breadth-first one read.
   const read = new Map<string, string[]>();
+  const readMutes = new Map<string, string[]>();
+  const cachedReader = (
+    cache: Map<string, string[]>,
+    reader: (pubkeys: string[]) => Promise<Map<string, string[]>>,
+  ) =>
+  async (pubkeys: string[]) => {
+    const missing = pubkeys.filter((p) => !cache.has(p));
+    if (missing.length > 0) {
+      const lists = await reader(missing);
+      for (const p of missing) cache.set(p, lists.get(p) ?? []);
+    }
+    return new Map(pubkeys.map((p) => [p, cache.get(p)!]));
+  };
   const cached: DistanceInput = {
     ...input,
-    async follows(pubkeys) {
-      const missing = pubkeys.filter((p) => !read.has(p));
-      if (missing.length > 0) {
-        const lists = await input.follows(missing);
-        for (const p of missing) read.set(p, lists.get(p) ?? []);
-      }
-      return new Map(pubkeys.map((p) => [p, read.get(p)!]));
-    },
+    follows: cachedReader(read, input.follows),
+    muteLists: input.muteLists && cachedReader(readMutes, input.muteLists),
   };
+  // Nobody's mutes but the owner's reduce the owner's direct follows or pins.
+  const immune = new Set<string>([owner, ...pinned]);
+  if (hops > 0) {
+    for (const p of (await cached.follows([owner])).get(owner) ?? []) {
+      immune.add(p);
+    }
+  }
+  const context: Context = { input: cached, owner, hops, muted, immune };
   const select = async (room: number) =>
-    await breadthFirst(cached, owner, hops, room, muted) ??
-      await weighted(cached, owner, hops, room, muted);
+    (input.weightedOnly ? undefined : await breadthFirst(context, room)) ??
+      await weighted(context, room);
   const outside = (d: Map<string, number>) =>
     pinned.filter((p) => !d.has(p)).length;
   // Pins take their places first. A pin the selection keeps anyway gives its
   // place back: select once more with the room the other pins leave.
-  let distances = await select(Math.max(1, capacity - pinned.length));
-  if (pinned.length > 0 && outside(distances) < pinned.length) {
-    const wider = await select(Math.max(1, capacity - outside(distances)));
-    if (wider.size + outside(wider) <= capacity) distances = wider;
+  let selection = await select(Math.max(1, capacity - pinned.length));
+  if (pinned.length > 0 && outside(selection.distances) < pinned.length) {
+    const wider = await select(
+      Math.max(1, capacity - outside(selection.distances)),
+    );
+    if (wider.distances.size + outside(wider.distances) <= capacity) {
+      selection = wider;
+    }
   }
+  const { distances } = selection;
   const missing = pinned.filter((p) => !distances.has(p));
-  if (missing.length === 0) return distances;
+  if (missing.length === 0) return selection;
   const found = new Map<string, number>();
   for (const [author, list] of read) {
     const from = distances.get(author);
@@ -236,48 +315,95 @@ export async function computeDistances(
     }
   }
   for (const p of missing) distances.set(p, found.get(p) ?? hops + 1);
-  return distances;
+  return selection;
+}
+
+/** What both passes share. */
+interface Context {
+  input: DistanceInput;
+  owner: string;
+  hops: number;
+  /** The owner's mute list: never candidates. */
+  muted: ReadonlySet<string>;
+  /** The owner, the owner's direct follows and the pins: mutes do not count. */
+  immune: ReadonlySet<string>;
+}
+
+/** The mute lists of `pubkeys` (the owner's is not read here). */
+async function muteListsOf(
+  context: Context,
+  pubkeys: string[],
+): Promise<Map<string, string[]>> {
+  const wanted = pubkeys.filter((p) => p !== context.owner);
+  if (!context.input.muteLists || wanted.length === 0) return new Map();
+  return await context.input.muteLists(wanted);
 }
 
 /**
  * Everybody within `hops`, breadth-first, when they all fit under `capacity`;
- * `undefined` as soon as a hop shows they do not.
+ * `undefined` as soon as a hop shows they do not. Mutes count one vote each:
+ * a candidate at hop `h` is kept when more kept authors at `h - 1` follow it
+ * than kept authors closer than `h` (the owner aside) mute it. A muter at the
+ * same hop or farther does not count, since it is decided at the same time or
+ * later. A candidate held out stays out, also when a later hop follows it.
  */
 async function breadthFirst(
-  input: DistanceInput,
-  owner: string,
-  hops: number,
+  context: Context,
   capacity: number,
-  muted: ReadonlySet<string>,
-): Promise<Map<string, number> | undefined> {
+): Promise<Selection | undefined> {
+  const { input, owner, hops, muted, immune } = context;
   const distances = new Map([[owner, 0]]);
+  const heldOut = new Map<string, HeldOut>();
+  // Targets of the mutes of the kept authors decided so far, with how many.
+  const mutedBy = new Map<string, number>();
   let frontier = [owner];
   for (let hop = 1; hop <= hops && frontier.length > 0; hop++) {
-    const next: string[] = [];
-    for (const list of (await input.follows(frontier)).values()) {
-      for (const followed of list) {
+    const [follows, mutes] = await Promise.all([
+      input.follows(frontier),
+      muteListsOf(context, frontier),
+    ]);
+    for (const [author, list] of mutes) {
+      // As in the weighted pass, a mute is worth a follow of the same
+      // author: one who follows nobody has none to give.
+      if ((follows.get(author) ?? []).length === 0) continue;
+      for (const target of new Set(list)) {
+        if (target !== author) {
+          mutedBy.set(target, (mutedBy.get(target) ?? 0) + 1);
+        }
+      }
+    }
+    const followedBy = new Map<string, number>();
+    for (const list of follows.values()) {
+      for (const followed of new Set(list)) {
         if (
           !HEX_PUBKEY.test(followed) || distances.has(followed) ||
-          muted.has(followed)
+          muted.has(followed) || heldOut.has(followed)
         ) continue;
-        distances.set(followed, hop);
-        next.push(followed);
+        followedBy.set(followed, (followedBy.get(followed) ?? 0) + 1);
       }
+    }
+    const next: string[] = [];
+    for (const [followed, n] of followedBy) {
+      const m = immune.has(followed) ? 0 : mutedBy.get(followed) ?? 0;
+      if (n - m <= 0) {
+        heldOut.set(followed, { follows: n, mutes: m });
+        continue;
+      }
+      distances.set(followed, hop);
+      next.push(followed);
     }
     if (distances.size > capacity) return undefined;
     frontier = next;
   }
-  return distances;
+  return { distances, heldOut };
 }
 
 /** The weighted, best-first selection for when the cap binds. */
 async function weighted(
-  input: DistanceInput,
-  owner: string,
-  hops: number,
+  context: Context,
   capacity: number,
-  muted: ReadonlySet<string>,
-): Promise<Map<string, number>> {
+): Promise<Selection> {
+  const { input, owner, hops, muted, immune } = context;
   const distances = new Map<string, number>();
   const now = input.now ?? Math.floor(Date.now() / 1000);
   const since = now - ENGAGEMENT_WINDOW_DAYS * DAY;
@@ -298,6 +424,15 @@ async function weighted(
   const heap = new Heap();
   // Follow lists read so far; an author not in here has not been read.
   const lists = new Map<string, string[]>();
+  // Mute lists, read with the follow lists.
+  const muteLists = new Map<string, string[]>();
+  // Follows and mutes of kept authors that counted, per target.
+  const counted = new Map<string, HeldOut>();
+  const count = (target: string, what: keyof HeldOut) => {
+    const c = counted.get(target) ?? { follows: 0, mutes: 0 };
+    counted.set(target, c);
+    c[what]++;
+  };
   // Weight passed by engagement to authors that are not candidates yet.
   const pending = new Map<string, number>();
   // Authors whose follow list has passed its weight and set distances.
@@ -309,10 +444,16 @@ async function weighted(
 
   const priority = (c: Candidate) => c.received * c.recency;
 
-  /** Read the follow lists of `pubkeys`. */
+  /** Read the follow and mute lists of `pubkeys`. */
   async function load(pubkeys: string[]): Promise<void> {
-    const follows = await input.follows(pubkeys);
-    for (const p of pubkeys) lists.set(p, follows.get(p) ?? []);
+    const [follows, mutes] = await Promise.all([
+      input.follows(pubkeys),
+      muteListsOf(context, pubkeys),
+    ]);
+    for (const p of pubkeys) {
+      lists.set(p, follows.get(p) ?? []);
+      muteLists.set(p, mutes.get(p) ?? []);
+    }
   }
 
   /** Give `pubkey` weight; make it a candidate when `distance` is in range. */
@@ -367,11 +508,24 @@ async function weighted(
     if (distance < hops) expand(pubkey, unit);
   }
 
+  /**
+   * Pass an author's follow shares on, and take a follow share from each
+   * author it mutes (not from the immune ones). A mute only lowers a
+   * candidate or an author not reached yet; a kept author stays kept.
+   */
   function expand(pubkey: string, unit: number): void {
     expanded.add(pubkey);
     const distance = distances.get(pubkey)! + 1;
     for (const followed of new Set(lists.get(pubkey))) {
-      if (followed !== pubkey) offer(followed, unit * FOLLOW_WEIGHT, distance);
+      if (followed === pubkey) continue;
+      if (!distances.has(followed)) count(followed, "follows");
+      offer(followed, unit * FOLLOW_WEIGHT, distance);
+    }
+    if (pubkey === owner) return;
+    for (const target of new Set(muteLists.get(pubkey))) {
+      if (target === pubkey || immune.has(target)) continue;
+      if (!distances.has(target)) count(target, "mutes");
+      offer(target, -unit * FOLLOW_WEIGHT);
     }
   }
 
@@ -411,6 +565,9 @@ async function weighted(
     const pubkey = heap.pop();
     if (pubkey === undefined) break;
     const candidate = candidates.get(pubkey)!;
+    // The best has nothing left after mutes, so has everybody else: a
+    // candidate with a net weight of 0 or less is never kept.
+    if (priority(candidate) <= 0) break;
     if (candidate.distance < hops && !lists.has(pubkey)) {
       // Its follow list decides its shares. Read it with those of the next
       // best candidates that need theirs, then look again: the priorities
@@ -426,7 +583,12 @@ async function weighted(
     }
     keep(pubkey, priority(candidate), candidate.distance);
   }
-  return distances;
+  const heldOut = new Map<string, HeldOut>();
+  for (const [pubkey, candidate] of candidates) {
+    const c = counted.get(pubkey);
+    if (candidate.received <= 0 && c && c.mutes > 0) heldOut.set(pubkey, c);
+  }
+  return { distances, heldOut };
 }
 
 function units(e: Engagement): number {

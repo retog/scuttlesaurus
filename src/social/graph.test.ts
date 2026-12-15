@@ -49,9 +49,14 @@ async function follow(
   );
 }
 
-async function mute(events: EventStore, who: Identity, muted: Identity[]) {
+async function mute(
+  events: EventStore,
+  who: Identity,
+  muted: Identity[],
+  created_at = NOW,
+) {
   await events.add(
-    sign(who, 10000, { tags: muted.map((m) => ["p", m.pubkey]) }),
+    sign(who, 10000, { tags: muted.map((m) => ["p", m.pubkey]), created_at }),
   );
 }
 
@@ -352,7 +357,20 @@ Deno.test("a relevant list recomputes by itself, an irrelevant one does not", as
     await follow(f.events, a, [c, b], NOW + 1);
     await until(() => f.graph.distance(c.pubkey) === 2, "a's list");
 
-    // The mute list of the owner is relevant, anybody else's is not.
+    // The mute list of a kept author closer than hops is relevant: b's
+    // mute cancels a's follow of c (b follows somebody, so it has a follow
+    // share to take away).
+    await follow(f.events, b, [a]);
+    await mute(f.events, b, [c]);
+    await until(
+      () => f.graph.distance(c.pubkey) === undefined,
+      "b's mute list",
+    );
+    assertEquals(f.graph.heldOut?.().get(c.pubkey), { follows: 1, mutes: 1 });
+    await mute(f.events, b, [], NOW + 1);
+    await until(() => f.graph.distance(c.pubkey) === 2, "b's empty list");
+
+    // So is the owner's, which removes c whoever follows it.
     await mute(f.events, owner, [c]);
     await until(
       () => f.graph.distance(c.pubkey) === undefined,
