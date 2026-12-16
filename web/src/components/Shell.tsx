@@ -253,6 +253,13 @@ export function Shell({ children }: ShellProps) {
               {unreadMessages && <span class="unread-dot" />}
             </span>
           )}
+          {me && (
+            <IconButton
+              label="Bookmarks"
+              to="/bookmarks"
+              icon={<Bookmark size={20} />}
+            />
+          )}
           <IconButton label="Search" to="/search" icon={<Search size={20} />} />
           <IconButton
             label="Network"

@@ -349,3 +349,11 @@
     max-width: none;
   }
 }
+
+/* With Bookmarks the phone top bar holds six icons; next to the wordmark they
+   overflow a narrow phone, so there the logo mark alone links home. */
+@media (max-width: 479px) {
+  .topbar-brand .rail-brand__word {
+    display: none;
+  }
+}
