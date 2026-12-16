@@ -492,6 +492,63 @@ Deno.test("publish goes to the author's write relays, or to the bootstrap relays
   });
 });
 
+Deno.test("a reply also goes to the read relays of the people it tags", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, author, known, unknown] = people(4);
+    const outbox = await startUpstream([author]);
+    const knownInbox = await startUpstream([author]);
+    const unknownInbox = await startUpstream([author]);
+    // The bootstrap relay holds the relay list of somebody the store lacks.
+    const bootstrap = await startUpstream([unknown]);
+    for (const relay of [outbox, knownInbox, unknownInbox, bootstrap]) {
+      cleanup(() => relay.close());
+    }
+    const node = await startDownstream(owner, [bootstrap.url], {
+      start: false,
+    });
+    cleanup(() => node.close());
+    await node.events.add(writeRelays(author, [outbox.url]));
+    // A read relay, and the author's own outbox, which is not sent to twice.
+    await node.events.add(
+      sign(known, 10002, {
+        tags: [["r", knownInbox.url, "read"], ["r", outbox.url, "read"], [
+          "r",
+          bootstrap.url,
+          "write",
+        ]],
+      }),
+    );
+    await bootstrap.store.add(
+      sign(unknown, 10002, { tags: [["r", unknownInbox.url]] }),
+    );
+
+    const reply = sign(author, 1, {
+      content: "a reply",
+      tags: [["e", "a".repeat(64), "", "root"], ["p", known.pubkey], [
+        "p",
+        unknown.pubkey,
+      ], ["p", author.pubkey]],
+    });
+    const results = await node.replicator.publish(reply);
+    assertEquals(
+      results.map((r) => r.relay).sort(),
+      [outbox.url, knownInbox.url, unknownInbox.url].sort(),
+    );
+    assert(results.every((r) => r.ok), JSON.stringify(results));
+    assert(outbox.store.has(reply.id));
+    assert(knownInbox.store.has(reply.id));
+    assert(unknownInbox.store.has(reply.id));
+    // A write relay of a tagged person is not their inbox.
+    assertEquals(bootstrap.store.has(reply.id), false);
+
+    // A follow list tags people without addressing them.
+    const list = follows(author, [known, unknown]);
+    const listed = await node.replicator.publish(list);
+    assertEquals(listed.map((r) => r.relay), [outbox.url]);
+    assertEquals(knownInbox.store.has(list.id), false);
+  });
+});
+
 Deno.test("publish returns nothing while replication is disabled", async () => {
   await scenario(async (cleanup) => {
     const [owner, a] = people(2);
