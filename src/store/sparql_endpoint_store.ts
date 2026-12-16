@@ -1,12 +1,14 @@
 /**
  * A {@link TripleStore} on a remote SPARQL 1.1 Protocol endpoint (Oxigraph
- * server, Fuseki, QLever, …). The only thing ever sent to the update URL is
- * `INSERT DATA`.
+ * server, Fuseki, QLever, …). The update URL only ever gets `INSERT DATA`,
+ * and, for a cache graph, `DROP SILENT GRAPH` followed by `INSERT DATA` into
+ * that graph in the same request.
  *
  * @module
  */
 import type { QueryOptions, StoreConfig, TripleStore } from "../types.ts";
 import { type Backend, tripleStore } from "./backend.ts";
+import { iri } from "./ntriples.ts";
 import { SparqlClient } from "./sparql_client.ts";
 
 /** Triples per `INSERT DATA` request. */
@@ -43,6 +45,22 @@ class EndpointBackend implements Backend {
         "*/*",
       );
     }
+  }
+
+  async replaceGraph(graph: string, ntriples: string): Promise<void> {
+    iri(graph); // throws on anything that could break out of <…>
+    // One request, so the endpoint applies the drop and the insert together
+    // (QLever 0.6.0, Oxigraph and Fuseki run an update request atomically).
+    // A cache graph stays far below what fits in one request.
+    const body = ntriples.trim() === ""
+      ? `DROP SILENT GRAPH <${graph}>`
+      : `DROP SILENT GRAPH <${graph}> ;\nINSERT DATA { GRAPH <${graph}> {\n${ntriples}\n} }`;
+    await this.#client.post(
+      this.#updateUrl,
+      "application/sparql-update",
+      body,
+      "*/*",
+    );
   }
 
   evaluate(

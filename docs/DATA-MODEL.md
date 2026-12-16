@@ -9,8 +9,11 @@ machine-readable description is in [`vocab/nostr.ttl`](../vocab/nostr.ttl).
 
 ## The graph only grows
 
-No triple is ever removed or changed. The storage interface (`TripleStore` in
-[`src/types.ts`](../src/types.ts)) has a single write operation, `insert`.
+No triple of an event or its bookkeeping is ever removed or changed. The storage
+interface (`TripleStore` in [`src/types.ts`](../src/types.ts)) has one write
+operation for them, `insert`. The only other one, `replaceGraph`, serves a cache
+the node can always recompute and is kept in a named graph of its own (see
+[The social graph snapshot](#the-social-graph-snapshot)).
 
 Nostr, however, has events that replace or retract earlier ones. These are
 expressed by _adding_ knowledge:
@@ -310,6 +313,32 @@ Only these two kinds are stubbed; superseded versions of every other kind
 the newest when it arrives is stored in full, and keeps all its triples when a
 newer one supersedes it later. Stores written before this rule keep the stale
 versions they hold in full, with `tag:p` as well: nothing is removed.
+
+## The social graph snapshot
+
+The one exception to "the graph only grows" is a cache, not data: the node's
+last computed [social graph](ARCHITECTURE.md#social-graph-srcsocial), kept in
+the named graph `urn:scuttlesaurus:social-graph` and replaced as a whole
+whenever it changes. It can always be recomputed from the events, and nothing
+else refers to it. Its predicates appear in no other graph, so queries over
+events never match it. On QLever, whose default graph is the union of all
+graphs, it is visible over `/sparql` like everything else; it only says what the
+public follow and mute lists already imply.
+
+```turtle
+GRAPH <urn:scuttlesaurus:social-graph> {
+  <urn:scuttlesaurus:social-graph#snapshot>
+      nostr:snapshotOwner <nostr:npub1…owner> ;
+      # hops, maxAuthors and pinned (sorted), as JSON; the snapshot is used
+      # only while they are unchanged
+      nostr:snapshotSettings "{\"hops\":3,\"maxAuthors\":4000,\"pinned\":[]}" ;
+      nostr:snapshotComputedAt 1797000000 .
+  <nostr:npub1…owner>  nostr:distance 0 .
+  <nostr:npub1…kept>   nostr:distance 2 .
+  # a candidate held out by the mutes of kept authors
+  <nostr:npub1…held>   nostr:heldOutFollows 3 ; nostr:heldOutMutes 7 .
+}
+```
 
 ## Blobs
 

@@ -28,6 +28,8 @@ export interface Backend {
     options?: QueryOptions,
   ): Promise<string>;
   size(): Promise<number>;
+  /** See {@link TripleStore.replaceGraph}; optional like it. */
+  replaceGraph?(graph: string, ntriples: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -65,6 +67,12 @@ export function tripleStore(backend: Backend): TripleStore {
       return { contentType, body };
     },
     size: () => backend.size(),
+    ...(backend.replaceGraph
+      ? {
+        replaceGraph: (graph: string, ntriples: string) =>
+          backend.replaceGraph!(graph, ntriples),
+      }
+      : {}),
     close: () => backend.close(),
   };
 }

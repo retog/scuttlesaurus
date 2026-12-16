@@ -5,8 +5,15 @@
  * `hops`. Contract: `docs/ARCHITECTURE.md`, "Social graph".
  * @module
  */
-import type { Config, EventStore, NostrEvent, SocialGraph } from "../types.ts";
+import type {
+  Config,
+  EventStore,
+  NostrEvent,
+  SocialGraph,
+  TripleStore,
+} from "../types.ts";
 import { type HeldOut, selectAuthors } from "./distances.ts";
+import { loadSnapshot, saveSnapshot, type SnapshotKey } from "./snapshot.ts";
 
 /** Tuning for {@link createSocialGraph}; the defaults suit production. */
 export interface SocialGraphOptions {
@@ -16,6 +23,12 @@ export interface SocialGraphOptions {
    * Default 2000.
    */
   debounceMs?: number;
+  /**
+   * Where the last result is kept as a snapshot (`./snapshot.ts`), so that
+   * {@link StoreSocialGraph.restore} can seed the next start. Default: the
+   * event store's own triple store; `null` keeps no snapshot.
+   */
+  snapshotStore?: TripleStore | null;
 }
 
 const FOLLOW_LIST = 3;
@@ -58,9 +71,12 @@ export class StoreSocialGraph implements SocialGraph {
   readonly #listeners = new Set<() => void>();
   readonly #unsubscribe: () => void;
   readonly #unsubscribeRepairs: () => void;
+  readonly #snapshots: TripleStore | undefined;
 
   #distances: ReadonlyMap<string, number> = new Map();
   #heldOut: ReadonlyMap<string, HeldOut> = new Map();
+  /** Whether the snapshot in the store matches the current result. */
+  #saved = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
 
@@ -77,6 +93,9 @@ export class StoreSocialGraph implements SocialGraph {
     this.#events = events;
     this.#config = config;
     this.#debounceMs = options.debounceMs ?? 2000;
+    this.#snapshots = options.snapshotStore === null
+      ? undefined
+      : options.snapshotStore ?? events.triples;
     this.#unsubscribe = events.subscribe((event, info) => {
       if (info.stored && this.#isRelevant(event)) this.#schedule();
     });
@@ -95,6 +114,28 @@ export class StoreSocialGraph implements SocialGraph {
 
   heldOut(): ReadonlyMap<string, HeldOut> {
     return this.#heldOut;
+  }
+
+  /**
+   * Seed the distances from the snapshot of the last run, if there is one for
+   * the current owner and settings. Resolves to whether it did; the caller
+   * still recomputes (in the background) to catch up with what changed since.
+   * Never throws: a missing or unreadable snapshot only means a cold start.
+   */
+  async restore(): Promise<boolean> {
+    const key = this.#key();
+    if (!this.#snapshots || !key || this.#distances.size > 0) return false;
+    try {
+      const snapshot = await loadSnapshot(this.#snapshots, key);
+      if (!snapshot || this.#distances.size > 0) return false;
+      this.#distances = snapshot.distances;
+      this.#heldOut = snapshot.heldOut;
+      this.#notify();
+      return true;
+    } catch (error) {
+      console.error("social graph: could not read the snapshot:", error);
+      return false;
+    }
   }
 
   recompute(): Promise<void> {
@@ -196,9 +237,44 @@ export class StoreSocialGraph implements SocialGraph {
       engagement: (since) => this.#events.engagement(since),
       lastActive: () => this.#events.lastActive(),
     });
+    const unchanged = sameDistances(this.#distances, next) &&
+      sameHeldOut(this.#heldOut, heldOut);
     this.#heldOut = heldOut;
+    if (!unchanged || !this.#saved) await this.#save(next, heldOut);
     if (sameDistances(this.#distances, next)) return;
     this.#distances = next;
+    this.#notify();
+  }
+
+  /** Keep the result as the snapshot; a failure only costs the next start. */
+  async #save(
+    distances: ReadonlyMap<string, number>,
+    heldOut: ReadonlyMap<string, HeldOut>,
+  ): Promise<void> {
+    const key = this.#key();
+    if (!this.#snapshots || !key || this.#closed) return;
+    try {
+      await saveSnapshot(this.#snapshots, key, distances, heldOut);
+      this.#saved = true;
+    } catch (error) {
+      this.#saved = false;
+      console.error("social graph: could not save the snapshot:", error);
+    }
+  }
+
+  /** What a snapshot must have been computed for to be used now. */
+  #key(): SnapshotKey | undefined {
+    const { owner, replication } = this.#config;
+    if (!owner) return undefined;
+    return {
+      owner,
+      hops: replication.hops,
+      maxAuthors: replication.maxAuthors,
+      pinned: replication.pinned,
+    };
+  }
+
+  #notify(): void {
     for (const listener of [...this.#listeners]) {
       try {
         listener();
@@ -207,4 +283,18 @@ export class StoreSocialGraph implements SocialGraph {
       }
     }
   }
+}
+
+function sameHeldOut(
+  a: ReadonlyMap<string, HeldOut>,
+  b: ReadonlyMap<string, HeldOut>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const [pubkey, { follows, mutes }] of a) {
+    const other = b.get(pubkey);
+    if (!other || other.follows !== follows || other.mutes !== mutes) {
+      return false;
+    }
+  }
+  return true;
 }
