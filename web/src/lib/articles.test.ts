@@ -1,7 +1,12 @@
 /// <reference lib="deno.ns" />
 import { assertEquals } from "@std/assert";
 import { generateSecretKey, getPublicKey } from "@nostr/tools/pure";
-import { articleCommentTags } from "./articles.ts";
+import {
+  articleCommentTags,
+  publishedSeconds,
+  readEditable,
+  sortAtBind,
+} from "./articles.ts";
 import { toNpub } from "./nostr.ts";
 
 const author = getPublicKey(generateSecretKey());
@@ -52,4 +57,30 @@ Deno.test("articleCommentTags: a reply keeps its parent and adds mentions once",
 
 Deno.test("articleCommentTags: no mention, no extra tags", () => {
   assertEquals(articleCommentTags(article, "plain text").length, 7);
+});
+
+Deno.test("publishedSeconds: seconds stay, milliseconds are scaled down", () => {
+  assertEquals(publishedSeconds(1723729827), 1723729827);
+  assertEquals(publishedSeconds(1723691749797), 1723691749);
+  assertEquals(publishedSeconds(0), 0);
+});
+
+Deno.test("sortAtBind: the SPARQL bind scales milliseconds the same way", () => {
+  const bind = sortAtBind("?sortAt");
+  assertEquals(bind.includes("?publishedAt > 100000000000"), true);
+  assertEquals(bind.includes("FLOOR(?publishedAt / 1000)"), true);
+  assertEquals(bind.endsWith("AS ?sortAt)"), true);
+});
+
+Deno.test("readEditable: a published_at in milliseconds is read as seconds", () => {
+  const doc = readEditable({
+    kind: 30023,
+    pubkey: author,
+    created_at: 1723729827,
+    content: "",
+    tags: [["d", "x"], ["published_at", "1723691749797"]],
+    id: "c".repeat(64),
+    sig: "",
+  });
+  assertEquals(doc.publishedAt, 1723691749);
 });

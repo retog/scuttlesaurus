@@ -20,6 +20,7 @@ import { eventIdFromIri, pubkeyFromIri, tagTerm } from "../../../src/vocab.ts";
 import { distanceOf, graph } from "./node.ts";
 import { isHex64, type NoteEvent } from "./nostr.ts";
 import { seedProfile } from "./profiles.ts";
+import { publishedSeconds } from "./articles.ts";
 import { closeOf, peopleQuery, personOfRow, rankPeople } from "./mentions.ts";
 import {
   eventTerm,
@@ -980,7 +981,9 @@ export async function searchArticles(
       summary: r.summary,
       image: r.image,
       pubkey,
-      publishedAt: Number(r.publishedAt ?? r.createdAt),
+      publishedAt: r.publishedAt === undefined
+        ? Number(r.createdAt)
+        : publishedSeconds(Number(r.publishedAt)),
     }];
   });
 }

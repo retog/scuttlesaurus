@@ -153,6 +153,29 @@ export interface ArticleQuery {
 
 const NOSTR_PREFIX = "nostr:";
 
+/**
+ * Above this, a `published_at` is taken to be in milliseconds. NIP-23 asks
+ * for seconds, but some clients write milliseconds; read as seconds those
+ * articles would date from tens of thousands of years ahead and lead every
+ * list sorted by date. 10^11 seconds is the year 5138, 10^11 milliseconds
+ * March 1973.
+ */
+const MILLISECONDS_ABOVE = 100_000_000_000;
+
+/** A `published_at` in unix seconds, whether it was written in seconds or milliseconds. */
+export function publishedSeconds(value: number): number {
+  return value > MILLISECONDS_ABOVE ? Math.floor(value / 1000) : value;
+}
+
+/**
+ * Binds `target` to the publication time of `?version` in seconds:
+ * `?publishedAt` (bound by an `OPTIONAL`), scaled down when it is in
+ * milliseconds, else `?createdAt`. The SPARQL twin of {@link publishedSeconds}.
+ */
+export function sortAtBind(target: string): string {
+  return `BIND(COALESCE(IF(?publishedAt > ${MILLISECONDS_ABOVE}, FLOOR(?publishedAt / 1000), ?publishedAt), ?createdAt) AS ${target})`;
+}
+
 function num(value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
   const n = Number(value);
@@ -181,6 +204,12 @@ function topicsOf(json: string | undefined): string[] {
   }
 }
 
+/** The stored `published_at` in seconds, or `fallback` when there is none. */
+function publishedOr(value: string | undefined, fallback: number): number {
+  const n = num(value);
+  return n === undefined ? fallback : publishedSeconds(n);
+}
+
 function articleRow(row: Row): ArticleRow | undefined {
   if (!row.version || !row.address || !row.author) return undefined;
   try {
@@ -195,7 +224,7 @@ function articleRow(row: Row): ArticleRow | undefined {
       title: row.title?.trim() || "Untitled",
       summary: row.summary || undefined,
       image: row.image || undefined,
-      publishedAt: num(row.publishedAt) ?? createdAt,
+      publishedAt: publishedOr(row.publishedAt, createdAt),
       createdAt,
       tags: topicsOf(row.tagsJson),
       content: row.content,
@@ -230,7 +259,7 @@ function authorPattern(query: ArticleQuery): string | undefined {
 
 /**
  * The current versions of articles, newest first by `published_at` (falling
- * back to `created_at`). Restricted by author, topic and paging as asked.
+ * back to `created_at`; see {@link publishedSeconds}). Restricted by author, topic and paging as asked.
  */
 export async function fetchArticles(
   query: ArticleQuery,
@@ -250,7 +279,7 @@ export async function fetchArticles(
     notSuperseded("?version"),
     notDeleted("?version"),
     "OPTIONAL { ?version nostr:publishedAt ?publishedAt }",
-    "BIND(COALESCE(?publishedAt, ?createdAt) AS ?sortAt)",
+    sortAtBind("?sortAt"),
   );
   if (query.until !== undefined) {
     clauses.push(`FILTER(?sortAt < ${int(query.until)})`);
@@ -315,7 +344,7 @@ export async function fetchArticle(
     const createdAt = num(row.createdAt) ?? 0;
     const entry = seen.get(id) ?? {
       createdAt,
-      publishedAt: num(row.publishedAt) ?? createdAt,
+      publishedAt: publishedOr(row.publishedAt, createdAt),
       superseded: false,
     };
     if (row.newer) entry.superseded = true;
@@ -540,7 +569,7 @@ export function readEditable(event: Event): EditableDoc {
     ),
     content: event.content,
     publishedAt: Number.isFinite(published) && first("published_at") !== ""
-      ? published
+      ? publishedSeconds(published)
       : undefined,
     createdAt: event.created_at,
     versionId: event.id,
