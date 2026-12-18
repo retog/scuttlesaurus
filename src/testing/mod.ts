@@ -44,6 +44,17 @@ export class MemoryTripleStore implements TripleStore {
     return Promise.resolve(this.#store.size);
   }
 
+  replaceGraph(graph: string, ntriples: string): Promise<void> {
+    this.#store.update(`DROP SILENT GRAPH <${graph}>`);
+    if (ntriples.trim() !== "") {
+      this.#store.load(ntriples, {
+        format: "application/n-triples",
+        to_graph_name: oxigraph.namedNode(graph),
+      });
+    }
+    return Promise.resolve();
+  }
+
   close(): Promise<void> {
     return Promise.resolve();
   }

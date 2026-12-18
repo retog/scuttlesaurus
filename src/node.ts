@@ -72,7 +72,17 @@ export async function startNode(
   let reactions: { stop(): Promise<void> } | undefined;
   try {
     graph = createSocialGraph(events, config);
-    await graph.recompute();
+    // With the last result as a snapshot, the node serves at once and catches
+    // up in the background; the full recomputation can take minutes on a node
+    // with thousands of authors. Without one it is awaited, as before.
+    if (await graph.restore?.()) {
+      const restored = graph;
+      restored.recompute().catch((error) => {
+        console.error("social graph: recompute after restart failed:", error);
+      });
+    } else {
+      await graph.recompute();
+    }
     community = createCommunityRoles(events, config);
     await community.recompute();
 

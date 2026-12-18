@@ -40,14 +40,24 @@ function mockEndpoint(credentials?: string) {
           if (fail.updatesBeforeFailure-- <= 0) {
             return new Response("unavailable", { status: 503 });
           }
-          const match = /^INSERT DATA \{\n([\s\S]*)\n\}$/.exec(body);
           if (
-            !match ||
             request.headers.get("content-type") !== "application/sparql-update"
           ) {
+            return new Response("not a SPARQL update", { status: 400 });
+          }
+          const match = /^INSERT DATA \{\n([\s\S]*)\n\}$/.exec(body);
+          if (match) {
+            store.load(match[1] + "\n", { format: "application/n-triples" });
+            return new Response(null, { status: 204 });
+          }
+          // The one other update the store may send: a cache graph replaced.
+          const replace =
+            /^DROP SILENT GRAPH <([^>]+)>(?: ;\nINSERT DATA \{ GRAPH <\1> \{\n([\s\S]*)\n\} \})?$/
+              .exec(body);
+          if (!replace) {
             return new Response("only INSERT DATA is allowed", { status: 400 });
           }
-          store.load(match[1] + "\n", { format: "application/n-triples" });
+          store.update(body);
           return new Response(null, { status: 204 });
         }
         const format = request.headers.get("accept")!;
@@ -114,6 +124,39 @@ Deno.test("endpoint store: insert, select, ask, query, size", async () => {
     for (const entry of endpoint.log.filter((l) => l.path === "/query")) {
       assertEquals(entry.contentType, "application/sparql-query");
     }
+    await store.close();
+  } finally {
+    await endpoint.close();
+  }
+});
+
+Deno.test("endpoint store: replaceGraph swaps a named graph in one request", async () => {
+  const endpoint = mockEndpoint();
+  try {
+    const store = await openTripleStore(config(endpoint));
+    await store.insert('<urn:e> <urn:p> "event" .\n');
+    await store.replaceGraph!("urn:cache", '<urn:a> <urn:d> "1" .\n');
+    await store.replaceGraph!(
+      "urn:cache",
+      '<urn:b> <urn:d> "2" .\n<urn:c> <urn:d> "3" .\n',
+    );
+    const cached = await store.select(
+      "SELECT ?s WHERE { GRAPH <urn:cache> { ?s <urn:d> ?o } } ORDER BY ?s",
+    );
+    assertEquals(cached.map((r) => r.s.value), ["urn:b", "urn:c"]);
+    // The event triple is untouched.
+    assertEquals(await store.ask('ASK { <urn:e> <urn:p> "event" }'), true);
+    const updates = endpoint.log.filter((l) => l.path === "/update");
+    assertEquals(updates.length, 3, "one request per replacement");
+    await store.replaceGraph!("urn:cache", "");
+    assertEquals(
+      await store.ask("ASK { GRAPH <urn:cache> { ?s ?p ?o } }"),
+      false,
+    );
+    await assertRejects(
+      () => store.replaceGraph!("urn:x> } ; DROP ALL ; #", ""),
+      Error,
+    );
     await store.close();
   } finally {
     await endpoint.close();

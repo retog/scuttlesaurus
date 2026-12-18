@@ -142,6 +142,20 @@ export const TERMS = {
    * `restoredAt` is equal or greater.
    */
   removedAt: "removedAt",
+
+  // --- the social graph snapshot (a replaced cache graph, DATA-MODEL.md) ---
+  /** pubkey → xsd:integer, follow hops from the owner, as last computed */
+  distance: "distance",
+  /** held-out pubkey → xsd:integer, kept authors whose follows counted */
+  heldOutFollows: "heldOutFollows",
+  /** held-out pubkey → xsd:integer, kept authors whose mutes counted */
+  heldOutMutes: "heldOutMutes",
+  /** snapshot → pubkey IRI of the owner it was computed for */
+  snapshotOwner: "snapshotOwner",
+  /** snapshot → string, JSON of hops, maxAuthors and sorted pinned */
+  snapshotSettings: "snapshotSettings",
+  /** snapshot → xsd:integer, unix seconds */
+  snapshotComputedAt: "snapshotComputedAt",
 } as const;
 
 export type Term = keyof typeof TERMS;

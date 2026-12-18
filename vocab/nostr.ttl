@@ -355,3 +355,39 @@ nostr:restoredAt a rdf:Property ;
     rdfs:comment "Unix seconds. Added to a removed comment when a moderator restores it; a nostr:removedAt that is not greater no longer counts. The marker does not say who acted." ;
     rdfs:domain nostr:Event ;
     rdfs:range xsd:integer .
+
+# --- The social graph snapshot (a cache in the named graph
+# --- <urn:scuttlesaurus:social-graph>, replaced as a whole; see DATA-MODEL.md)
+
+nostr:distance a rdf:Property ;
+    rdfs:label "distance" ;
+    rdfs:comment "Follow hops from the node's owner at which the node keeps this author, as last computed. Only in the social graph snapshot." ;
+    rdfs:domain nostr:PublicKey ;
+    rdfs:range xsd:integer .
+
+nostr:heldOutFollows a rdf:Property ;
+    rdfs:label "held out: follows" ;
+    rdfs:comment "Number of kept authors whose follows counted for a candidate that the mutes of kept authors held out. Only in the social graph snapshot." ;
+    rdfs:domain nostr:PublicKey ;
+    rdfs:range xsd:integer .
+
+nostr:heldOutMutes a rdf:Property ;
+    rdfs:label "held out: mutes" ;
+    rdfs:comment "Number of kept authors whose mutes counted against a candidate that was held out. Only in the social graph snapshot." ;
+    rdfs:domain nostr:PublicKey ;
+    rdfs:range xsd:integer .
+
+nostr:snapshotOwner a rdf:Property ;
+    rdfs:label "snapshot owner" ;
+    rdfs:comment "The owner the social graph snapshot was computed for." ;
+    rdfs:range nostr:PublicKey .
+
+nostr:snapshotSettings a rdf:Property ;
+    rdfs:label "snapshot settings" ;
+    rdfs:comment "hops, maxAuthors and the sorted pinned authors the snapshot was computed for, as JSON. The snapshot is used only while they are unchanged." ;
+    rdfs:range xsd:string .
+
+nostr:snapshotComputedAt a rdf:Property ;
+    rdfs:label "snapshot computed at" ;
+    rdfs:comment "Unix seconds when the social graph snapshot was computed." ;
+    rdfs:range xsd:integer .

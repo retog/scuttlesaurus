@@ -324,6 +324,15 @@ export interface TripleStore {
   ): Promise<{ contentType: string; body: string }>;
   /** Number of triples in the graph. */
   size(): Promise<number>;
+  /**
+   * Replace the whole content of the named graph `graph` with the triples of
+   * an N-Triples document, atomically where the store can. The one exception
+   * to "the graph only grows" (`docs/DATA-MODEL.md`): such a graph holds a
+   * cache the node can always recompute from the events, never an event or
+   * its bookkeeping. Absent on stores that cannot do it; callers then go
+   * without the cache.
+   */
+  replaceGraph?(graph: string, ntriples: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -507,6 +516,12 @@ export interface SocialGraph {
   heldOut?(): ReadonlyMap<string, { follows: number; mutes: number }>;
   /** Recompute from the store; resolves when done. */
   recompute(): Promise<void>;
+  /**
+   * Seed the authors from the snapshot of the last computation, if one exists
+   * for the current owner and settings (`src/social/snapshot.ts`); resolves to
+   * whether it did. Lets a restarting node serve before `recompute` is done.
+   */
+  restore?(): Promise<boolean>;
   /** Called after a recomputation changed the set of authors or a distance. */
   onChange(listener: () => void): () => void;
   /** Stop listening to the store. */

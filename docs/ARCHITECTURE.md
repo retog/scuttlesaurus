@@ -343,6 +343,23 @@ kept authors off, as there is none for engagement. When the cap binds,
 `authorsByHop` can show authors at a hop beyond one that is not complete. The
 constants are in `src/social/distances.ts`; they are not settings.
 
+**Snapshot and restart.** On a node with thousands of authors the computation
+takes minutes, most of it waiting on the store. So the node keeps its last
+result in a named graph of its own, `urn:scuttlesaurus:social-graph`
+(`src/social/snapshot.ts`, format in
+[DATA-MODEL.md](DATA-MODEL.md#the-social-graph-snapshot)), replaced as a whole
+after every computation that changed a distance or a held-out count. At start
+the node reads it, provided it was computed for the same owner, `hops`,
+`maxAuthors` and `pinned`. It then serves and replicates at once with those
+authors, and recomputes in the background. When that finishes, the usual change
+notification updates replication. Without a usable snapshot, start-up waits for
+the computation as before. The snapshot is kept only by stores that can replace
+a graph (`TripleStore.replaceGraph`). So far that is the SPARQL endpoint store,
+which sends `DROP SILENT GRAPH` and `INSERT DATA` into that graph in one request
+(atomic on QLever 0.6.0, Oxigraph server and Fuseki). The embedded store and
+qlever-dir keep none: the former holds small graphs that compute quickly, and
+the latter would need a fixed file outside its day directories.
+
 The graph recomputes, debounced by two seconds, whenever a follow or mute list
 of the owner or of an author closer than `hops` is stored (reactions, reposts,
 zaps and new posts are read at each recomputation but do not cause one), when
