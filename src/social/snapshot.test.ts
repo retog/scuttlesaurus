@@ -119,6 +119,30 @@ Deno.test("a snapshot for other settings or another owner is not used", async ()
   await triples.close();
 });
 
+Deno.test("a settings change that keeps the same authors still renews the snapshot", async () => {
+  // The configuration is live: after `maxAuthors` is raised, the node
+  // recomputes; the authors are the same, but the snapshot must now be filed
+  // under the new settings, or the next start would reject it and start cold.
+  const { triples, config, events } = await setup();
+  const graph = createSocialGraph(events, config, { debounceMs: 10_000 });
+  await graph.recompute();
+  const before = graph.authors();
+
+  config.replication.maxAuthors += 1;
+  await graph.recompute();
+  assertEquals(graph.authors(), before, "the same authors as before");
+  graph.close();
+
+  const restarted = createSocialGraph(events, config, { debounceMs: 10_000 });
+  assert(
+    await restarted.restore!(),
+    "the snapshot matches the settings it was last computed for",
+  );
+  assertEquals(restarted.authors(), before);
+  restarted.close();
+  await triples.close();
+});
+
 Deno.test("without replaceGraph the store keeps no snapshot and nothing breaks", async () => {
   const { triples, config, events } = await setup();
   const plain: TripleStore = {

@@ -13,7 +13,12 @@ import type {
   TripleStore,
 } from "../types.ts";
 import { type HeldOut, selectAuthors } from "./distances.ts";
-import { loadSnapshot, saveSnapshot, type SnapshotKey } from "./snapshot.ts";
+import {
+  loadSnapshot,
+  saveSnapshot,
+  settingsOf,
+  type SnapshotKey,
+} from "./snapshot.ts";
 
 /** Tuning for {@link createSocialGraph}; the defaults suit production. */
 export interface SocialGraphOptions {
@@ -75,8 +80,12 @@ export class StoreSocialGraph implements SocialGraph {
 
   #distances: ReadonlyMap<string, number> = new Map();
   #heldOut: ReadonlyMap<string, HeldOut> = new Map();
-  /** Whether the snapshot in the store matches the current result. */
-  #saved = false;
+  /**
+   * The settings the snapshot in the store was written for, as
+   * {@link settingsOf} plus the owner, when it matches the current result;
+   * undefined when there is none or it may be stale.
+   */
+  #saved: string | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
 
@@ -225,6 +234,10 @@ export class StoreSocialGraph implements SocialGraph {
   }
 
   async #run(): Promise<void> {
+    // The key is read with the inputs: the configuration is live, and a
+    // change during the (long) computation must not file this result under
+    // the new settings.
+    const key = this.#key();
     const { owner, replication } = this.#config;
     const { distances: next, heldOut } = await selectAuthors({
       owner,
@@ -240,7 +253,11 @@ export class StoreSocialGraph implements SocialGraph {
     const unchanged = sameDistances(this.#distances, next) &&
       sameHeldOut(this.#heldOut, heldOut);
     this.#heldOut = heldOut;
-    if (!unchanged || !this.#saved) await this.#save(next, heldOut);
+    // Written again when the result changed, or when the stored snapshot was
+    // written for other settings (then the next start would not use it).
+    if (key && (!unchanged || this.#saved !== keyString(key))) {
+      await this.#save(key, next, heldOut);
+    }
     if (sameDistances(this.#distances, next)) return;
     this.#distances = next;
     this.#notify();
@@ -248,16 +265,16 @@ export class StoreSocialGraph implements SocialGraph {
 
   /** Keep the result as the snapshot; a failure only costs the next start. */
   async #save(
+    key: SnapshotKey,
     distances: ReadonlyMap<string, number>,
     heldOut: ReadonlyMap<string, HeldOut>,
   ): Promise<void> {
-    const key = this.#key();
-    if (!this.#snapshots || !key || this.#closed) return;
+    if (!this.#snapshots || this.#closed) return;
     try {
       await saveSnapshot(this.#snapshots, key, distances, heldOut);
-      this.#saved = true;
+      this.#saved = keyString(key);
     } catch (error) {
-      this.#saved = false;
+      this.#saved = undefined;
       console.error("social graph: could not save the snapshot:", error);
     }
   }
@@ -283,6 +300,11 @@ export class StoreSocialGraph implements SocialGraph {
       }
     }
   }
+}
+
+/** A snapshot key as one comparable string: the owner and the settings. */
+function keyString(key: SnapshotKey): string {
+  return `${key.owner} ${settingsOf(key)}`;
 }
 
 function sameHeldOut(
