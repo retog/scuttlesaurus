@@ -534,3 +534,67 @@ Deno.test("people search: the query orders before LIMIT, prefix then closeness",
     graph.value = null;
   }
 });
+
+Deno.test("article paging: articles sharing a second are not lost", async () => {
+  const g = new Graph();
+  // Five articles whose published_at, in milliseconds, all fall into one
+  // second, and one a second earlier. Pages of two must still show all six.
+  const second = (NOW - 1000) * 1000;
+  for (let i = 0; i < 5; i++) {
+    g.event(`ms-${i}`, "carol", 30023, [
+      ["d", `ms-${i}`],
+      ["title", `Same second ${i}`],
+      ["published_at", String(second + 100 * i)],
+    ]);
+  }
+  g.event("ms-earlier", "carol", 30023, [
+    ["d", "ms-earlier"],
+    ["title", "Earlier"],
+    ["published_at", String(NOW - 1001)],
+  ]);
+  await g.serve();
+  const seen = new Set<string>();
+  let until: number | undefined;
+  for (let page = 0; page < 10; page++) {
+    const rows = await articles.fetchArticles({
+      scope: "network",
+      until,
+      limit: 2,
+    });
+    const fresh = rows.filter((r) => !seen.has(r.naddr));
+    for (const r of rows) seen.add(r.naddr);
+    assert(rows.every((r) => r.publishedAt <= NOW), "a date in seconds");
+    if (rows.length < 2 || fresh.length === 0) break;
+    until = rows[rows.length - 1].publishedAt;
+  }
+  assertEquals(seen.size, 6);
+});
+
+Deno.test("article paging: an article sharing the cursor's published_at is not lost", async () => {
+  const g = new Graph();
+  // The first page ends inside a tie: the inclusive cursor brings the rest
+  // of the tie on the next page. (A tie longer than a page still ends the
+  // list; with seconds plus millisecond fractions that needs a page's worth
+  // of articles published in the same instant.)
+  g.event("tie-newer", "dave", 30023, [
+    ["d", "tie-newer"],
+    ["title", "Newer"],
+    ["published_at", String(NOW - 400)],
+  ]);
+  for (let i = 0; i < 2; i++) {
+    g.event(`tie-${i}`, "dave", 30023, [
+      ["d", `tie-${i}`],
+      ["title", `Tie ${i}`],
+      ["published_at", String(NOW - 500)],
+    ]);
+  }
+  await g.serve();
+  const first = await articles.fetchArticles({ scope: "network", limit: 2 });
+  const next = await articles.fetchArticles({
+    scope: "network",
+    until: first[1].publishedAt,
+    limit: 2,
+  });
+  const all = new Set([...first, ...next].map((r) => r.naddr));
+  assertEquals(all.size, 3);
+});

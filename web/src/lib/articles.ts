@@ -146,7 +146,13 @@ export interface ArticleQuery {
   author?: string;
   /** Restrict to one topic (`t` tag). */
   tag?: string;
-  /** Only articles published before this unix time (for paging). */
+  /**
+   * Only articles published at or before this unix time (for paging). The
+   * cursor is inclusive: the articles of the last second of the previous page
+   * come again, and the caller drops those it has (by `naddr`). A strict
+   * cursor would lose the articles of that second that did not fit on the
+   * page. May have a fraction (a `published_at` in milliseconds).
+   */
   until?: number;
   limit: number;
 }
@@ -162,9 +168,13 @@ const NOSTR_PREFIX = "nostr:";
  */
 const MILLISECONDS_ABOVE = 100_000_000_000;
 
-/** A `published_at` in unix seconds, whether it was written in seconds or milliseconds. */
+/**
+ * A `published_at` in unix seconds, whether it was written in seconds or
+ * milliseconds. Milliseconds keep their fraction, so articles of the same
+ * second stay distinct and in order (they page by this value).
+ */
 export function publishedSeconds(value: number): number {
-  return value > MILLISECONDS_ABOVE ? Math.floor(value / 1000) : value;
+  return value > MILLISECONDS_ABOVE ? value / 1000 : value;
 }
 
 /**
@@ -173,7 +183,13 @@ export function publishedSeconds(value: number): number {
  * milliseconds, else `?createdAt`. The SPARQL twin of {@link publishedSeconds}.
  */
 export function sortAtBind(target: string): string {
-  return `BIND(COALESCE(IF(?publishedAt > ${MILLISECONDS_ABOVE}, FLOOR(?publishedAt / 1000), ?publishedAt), ?createdAt) AS ${target})`;
+  return `BIND(COALESCE(IF(?publishedAt > ${MILLISECONDS_ABOVE}, ?publishedAt / 1000, ?publishedAt), ?createdAt) AS ${target})`;
+}
+
+/** A number as an `xsd:decimal` literal (paging cursors may have a fraction). */
+function decimal(n: number): string {
+  if (!Number.isFinite(n)) throw new Error(`Not a number: ${n}`);
+  return n.toFixed(3);
 }
 
 function num(value: string | undefined): number | undefined {
@@ -282,7 +298,7 @@ export async function fetchArticles(
     sortAtBind("?sortAt"),
   );
   if (query.until !== undefined) {
-    clauses.push(`FILTER(?sortAt < ${int(query.until)})`);
+    clauses.push(`FILTER(?sortAt <= ${decimal(query.until)})`);
   }
   // The page is picked first, from the few columns it is sorted by; the text
   // fields (the whole article body among them) are fetched for those rows only.
@@ -290,7 +306,7 @@ export async function fetchArticles(
     `SELECT ?version ?address ?author ?createdAt ?publishedAt WHERE {
     ${clauses.join("\n    ")}
   }
-  ORDER BY DESC(?sortAt)
+  ORDER BY DESC(?sortAt) ?version
   LIMIT ${int(query.limit)}`,
   );
   if (keys.length === 0) return [];

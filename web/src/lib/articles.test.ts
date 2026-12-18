@@ -59,16 +59,16 @@ Deno.test("articleCommentTags: no mention, no extra tags", () => {
   assertEquals(articleCommentTags(article, "plain text").length, 7);
 });
 
-Deno.test("publishedSeconds: seconds stay, milliseconds are scaled down", () => {
+Deno.test("publishedSeconds: seconds stay, milliseconds become seconds with a fraction", () => {
   assertEquals(publishedSeconds(1723729827), 1723729827);
-  assertEquals(publishedSeconds(1723691749797), 1723691749);
+  assertEquals(publishedSeconds(1723691749797), 1723691749.797);
   assertEquals(publishedSeconds(0), 0);
 });
 
 Deno.test("sortAtBind: the SPARQL bind scales milliseconds the same way", () => {
   const bind = sortAtBind("?sortAt");
   assertEquals(bind.includes("?publishedAt > 100000000000"), true);
-  assertEquals(bind.includes("FLOOR(?publishedAt / 1000)"), true);
+  assertEquals(bind.includes("?publishedAt / 1000"), true);
   assertEquals(bind.endsWith("AS ?sortAt)"), true);
 });
 
@@ -82,5 +82,5 @@ Deno.test("readEditable: a published_at in milliseconds is read as seconds", () 
     id: "c".repeat(64),
     sig: "",
   });
-  assertEquals(doc.publishedAt, 1723691749);
+  assertEquals(doc.publishedAt, 1723691749.797);
 });
