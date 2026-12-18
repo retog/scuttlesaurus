@@ -460,7 +460,22 @@ here.
 
 **Publishing.** Events that clients publish to this node's relay are forwarded
 to the author's write relays, or to the bootstrap relays when the author has no
-relay list (`replication.forward`: `all`, `owner` or `none`).
+relay list (`replication.forward`: `all`, `owner` or `none`), at most eight.
+Events that address people — notes (replies and mentions), reposts (kinds 6 and
+16), reactions (7), comments (1111) and articles (30023) — also go to the read
+relays of the people in their `p` tags (NIP-65), so that they reach them:
+
+- the first ten tagged people, the author left out;
+- up to two read relays of each, taken in turn so that everybody gets one before
+  anybody gets a second, and at most eight such relays in all;
+- a relay the event goes to anyway counts for the person and is not sent to
+  twice;
+- private relays are left out unless `replication.allowPrivateRelays` is on.
+
+A tagged person's relay list is read from the store, or else looked up on the
+bootstrap relays; somebody without one is skipped. Follow, mute and other lists
+tag people without addressing them and go to the author's relays only
+(`src/replication/publish.ts`).
 
 ## Relay (`src/relay/`)
 

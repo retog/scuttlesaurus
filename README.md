@@ -93,7 +93,8 @@ for `HOPS` steps (two by default), keeping at most `MAX_AUTHORS` authors. For
 each of them it fetches events from their write relays, keeps the events in one
 insert-only RDF graph and serves that graph to the relay, the web client and the
 SPARQL endpoint. Events that clients publish to the node are checked against the
-same graph and, by default, forwarded to the relays of their authors. The graph
+same graph and, by default, forwarded to the relays of their authors and, for
+replies and mentions, to the read relays of the people they address. The graph
 only grows: a newer version of a profile or an article is added beside the old
 one and marked as superseding it, and a deletion request is recorded the same
 way.
@@ -140,7 +141,7 @@ events become triples.
 | NIP-50         | Search, as a case-insensitive substring match.                                                                                                                                                                                                                                                                                            |
 | NIP-51         | Follow sets (kind 30000) list a community's members; mute lists (kind 10000): the web client mutes and unmutes people from their profile and hides muted people's notes; the owner's list keeps people out of the social graph and refuses their comments; the mute lists of the other people the node keeps count against their follows. |
 | NIP-59         | Gift wraps (kind 1059), never stored in the graph; seals (kind 13) and chat messages (kind 14) are refused there too.                                                                                                                                                                                                                     |
-| NIP-65         | Relay lists (kind 10002). They tell the replicator where each author publishes.                                                                                                                                                                                                                                                           |
+| NIP-65         | Relay lists (kind 10002). They tell the replicator where each author publishes, and where replies and mentions reach the people they tag.                                                                                                                                                                                                 |
 | NIP-72         | Only the community definition (kind 34550): it names a community and its moderators, and comments on the community use its address. Approvals (kind 4550) are not used.                                                                                                                                                                   |
 | NIP-73         | Web pages as the roots of comment threads (`I` and `i` tags with the page URL).                                                                                                                                                                                                                                                           |
 | NIP-05, NIP-98 | Not on the list above, but used: the owner's NIP-05 identity at `/.well-known/nostr.json`, and NIP-98 authorization for the API of the owner, the moderators and the mailboxes.                                                                                                                                                           |
