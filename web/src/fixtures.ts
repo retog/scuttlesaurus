@@ -300,6 +300,7 @@ export const CONFIG: ConfigResponse = {
       allowPrivateRelays: false,
       pinned: [],
       blobFilter: true,
+      recomputeMinSeconds: 300,
     },
     discussions: {
       origins: ["https://blog.example.org"],

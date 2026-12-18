@@ -71,6 +71,7 @@ Deno.test("defaults with an empty environment", () =>
       allowPrivateRelays: false,
       pinned: [],
       blobFilter: true,
+      recomputeMinSeconds: 300,
     });
     assertEquals(config.store, { kind: "embedded" });
     assertEquals(config.blossom, {
@@ -113,6 +114,7 @@ Deno.test("each environment variable sets its setting", () =>
       REPLICATION: "off",
       ALLOW_PRIVATE_RELAYS: "on",
       BLOB_FILTER: "off",
+      RECOMPUTE_MIN_SECONDS: "45",
       SPARQL_PUBLIC: "0",
       SPARQL_TIMEOUT_SECONDS: "3",
       SPARQL_WORKERS: "2",
@@ -144,6 +146,7 @@ Deno.test("each environment variable sets its setting", () =>
       allowPrivateRelays: true,
       pinned: [],
       blobFilter: false,
+      recomputeMinSeconds: 45,
     });
     assertEquals(c.publicSparql, false);
     assertEquals(c.sparqlTimeoutMs, 3000);
@@ -204,6 +207,7 @@ Deno.test("invalid environment values throw, naming the variable", async () => {
     ["PORT", "-1"],
     ["HOPS", "9"],
     ["MAX_AUTHORS", "0"],
+    ["RECOMPUTE_MIN_SECONDS", "-1"],
     ["MAX_RELAYS", "101"],
     ["HORIZON_DAYS", "0,-1"],
     ["HORIZON_DAYS", "x"],

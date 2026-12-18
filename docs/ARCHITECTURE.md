@@ -368,6 +368,24 @@ failed insert left out (`EventStore.onRepaired`): until that repair an old and a
 new version of a list both count as current. Without an owner the graph is
 empty.
 
+Two things keep that affordable on a node with thousands of authors, where some
+list arrives every few minutes:
+
+- **Lists are kept across recomputations.** The follow and mute lists one run
+  read stay in memory for the next, which reads only the authors it lacks. An
+  author's entry is dropped when the store accepts a new list of theirs (and, if
+  that happens while a run is reading, the run keeps nothing for that author); a
+  deletion or a repair drops them all, since neither says which list it retired.
+  So a recomputation after one new list costs one list read, not thousands. The
+  cache holds nothing the store does not; it is only the store's answers,
+  remembered.
+- **Recomputations the lists cause are at least
+  `replication.recomputeMinSeconds` apart** (`RECOMPUTE_MIN_SECONDS`, 300 by
+  default): a list that arrives sooner after the last such run waits for the
+  rest of the interval, and lists that arrive meanwhile share that one run.
+  Recomputations asked for explicitly, at start-up and after a settings change,
+  are not held back.
+
 Members of the community are not part of the graph: they have no distance and
 their follow lists do not extend it.
 
@@ -756,6 +774,7 @@ the environment is locked: the settings page shows it but cannot change it.
 | `RELAY_DESCRIPTION`           | `description`                                                                  | a short default                                                                             |
 | `HOPS`                        | `replication.hops`                                                             | `2`                                                                                         |
 | `MAX_AUTHORS`                 | `replication.maxAuthors`                                                       | `1500`                                                                                      |
+| `RECOMPUTE_MIN_SECONDS`       | `replication.recomputeMinSeconds`                                              | `300`                                                                                       |
 | `HORIZON_DAYS`                | `replication.horizonDays`                                                      | `0,90,14`                                                                                   |
 | `BOOTSTRAP_RELAYS`            | `replication.bootstrapRelays` (comma separated)                                | `wss://relay.damus.io/`, `wss://nos.lol/`, `wss://relay.primal.net/`, `wss://purplepag.es/` |
 | `MAX_RELAYS`                  | `replication.maxRelays`                                                        | `12`                                                                                        |
