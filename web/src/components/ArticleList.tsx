@@ -36,7 +36,8 @@ export interface ArticleListProps {
   /**
    * Loads one page. `until` is undefined for the first page, otherwise the
    * `publishedAt` of the last article shown: fetch the articles published
-   * before it. Must resolve with at most `limit` rows.
+   * at or before it (inclusive, so none of that second is lost; the list
+   * drops the ones it already shows). Must resolve with at most `limit` rows.
    */
   loadPage: (until: number | undefined, limit: number) => Promise<ArticleRow[]>;
   /** When this value changes, the list is emptied and the first page loaded again. */
@@ -159,7 +160,13 @@ export function ArticleList(
     try {
       const rows = await loader.current(last.publishedAt, pageSize);
       if (id !== generation.current) return;
-      show(merge(shown.current, rows, false), rows.length === pageSize);
+      const next = merge(shown.current, rows, false);
+      // The cursor is inclusive: a page of repeats only (a whole page within
+      // one second) would come back unchanged, so it ends the list.
+      show(
+        next,
+        rows.length === pageSize && next.length > shown.current.length,
+      );
     } catch (reason) {
       if (id === generation.current) setError(explainError(reason));
     } finally {
