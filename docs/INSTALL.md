@@ -657,17 +657,18 @@ an environment variable. The defaults are in
 [`src/config.ts`](../src/config.ts), and each can also be changed on the
 settings page, except where the variable locks it.
 
-| Variable               | Default            | What it does                                                                                                                  |
-| ---------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `HOPS`                 | `2`                | How many follow steps from the owner the node covers, 0 to 4. `1` keeps the owner's follows only.                             |
-| `MAX_AUTHORS`          | `1500`             | The most authors kept. Beyond the cap, the authors followed by the most people in the previous step win.                      |
-| `HORIZON_DAYS`         | `0,90,14`          | Days of history per distance: the owner (`0` = all), distance 1 (90 days), distance 2 and further (14 days).                  |
-| `BOOTSTRAP_RELAYS`     | four public relays | Comma-separated `wss://` relays asked for everybody's profile, follows and relay list. Used when an author has no relay list. |
-| `MAX_RELAYS`           | `12`               | The most relay connections at once.                                                                                           |
-| `FORWARD`              | `all`              | Which events clients publish to the node are also sent to the author's write relays: `all`, `owner` or `none`.                |
-| `REPLICATION`          | on                 | `off` stops all replication. The node still serves what it has.                                                               |
-| `ALLOW_PRIVATE_RELAYS` | off                | Whether relay lists may name relays on private addresses. Bootstrap relays are always allowed.                                |
-| `BLOB_FILTER`          | on                 | `off` stops refusing notes that are nothing but one long run of base64 or hex (see ARCHITECTURE.md, "Blob filter").           |
+| Variable                | Default            | What it does                                                                                                                  |
+| ----------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `HOPS`                  | `2`                | How many follow steps from the owner the node covers, 0 to 4. `1` keeps the owner's follows only.                             |
+| `MAX_AUTHORS`           | `1500`             | The most authors kept. Beyond the cap, the authors followed by the most people in the previous step win.                      |
+| `RECOMPUTE_MIN_SECONDS` | `300`              | The least time between two recomputations of the social graph that new follow or mute lists cause. `0` recomputes at once.    |
+| `HORIZON_DAYS`          | `0,90,14`          | Days of history per distance: the owner (`0` = all), distance 1 (90 days), distance 2 and further (14 days).                  |
+| `BOOTSTRAP_RELAYS`      | four public relays | Comma-separated `wss://` relays asked for everybody's profile, follows and relay list. Used when an author has no relay list. |
+| `MAX_RELAYS`            | `12`               | The most relay connections at once.                                                                                           |
+| `FORWARD`               | `all`              | Which events clients publish to the node are also sent to the author's write relays: `all`, `owner` or `none`.                |
+| `REPLICATION`           | on                 | `off` stops all replication. The node still serves what it has.                                                               |
+| `ALLOW_PRIVATE_RELAYS`  | off                | Whether relay lists may name relays on private addresses. Bootstrap relays are always allowed.                                |
+| `BLOB_FILTER`           | on                 | `off` stops refusing notes that are nothing but one long run of base64 or hex (see ARCHITECTURE.md, "Blob filter").           |
 
 An example for a small community node that keeps only the owner's friends:
 

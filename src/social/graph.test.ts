@@ -598,3 +598,162 @@ Deno.test("a repair after close does not recompute the graph", async () => {
     await events.close();
   }
 });
+
+/** A store whose `follows` and `muteLists` reads are counted, by author. */
+function countingStore(events: EventStore) {
+  const reads = { follows: [] as string[][], muteLists: [] as string[][] };
+  const store: EventStore = new Proxy(events, {
+    get(target, property) {
+      if (property === "follows" || property === "muteLists") {
+        return (pubkeys: string[]) => {
+          reads[property].push([...pubkeys].sort());
+          return target[property](pubkeys);
+        };
+      }
+      const value = Reflect.get(target, property);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { store, reads };
+}
+
+Deno.test("lists are kept across recomputes; a new list is read for its author only", async () => {
+  const f = await fixture(4, { hops: 2 });
+  const [owner, a, b, c] = f.people;
+  await follow(f.events, owner, [a, b]);
+  await follow(f.events, a, [c]);
+  const { store, reads } = countingStore(f.events);
+  const graph = createSocialGraph(store, f.config, { debounceMs: 20 });
+  try {
+    await graph.recompute();
+    assertEquals(graph.distance(c.pubkey), 2);
+    const firstRun = reads.follows.flat().length;
+    assert(firstRun >= 3, "the first run reads the owner's, a's and b's lists");
+
+    // Nothing changed: the second run reads no follow list at all.
+    reads.follows.length = 0;
+    await graph.recompute();
+    assertEquals(reads.follows.flat(), []);
+
+    // B publishes a new follow list: only B's list is read again, and the
+    // graph picks it up.
+    reads.follows.length = 0;
+    await follow(f.events, b, [c], NOW + 1);
+    await until(() => reads.follows.length > 0, "the automatic run");
+    await delay(50);
+    assertEquals(reads.follows.flat(), [b.pubkey]);
+    assertEquals(graph.distance(c.pubkey), 2);
+  } finally {
+    graph.close();
+    f.graph.close();
+    await f.events.close();
+  }
+});
+
+Deno.test("a deletion or a repair forgets every cached list", async () => {
+  const f = await fixture(3, { hops: 1 });
+  const [owner, a, b] = f.people;
+  await follow(f.events, owner, [a, b]);
+  const { store, reads } = countingStore(f.events);
+  const graph = createSocialGraph(store, f.config, { debounceMs: 20 });
+  try {
+    await graph.recompute();
+    assertEquals(graph.authors().size, 3);
+    reads.follows.length = 0;
+    // The owner retracts their follow list by coordinate (NIP-09).
+    await f.events.add(
+      sign(owner, 5, {
+        tags: [["a", `3:${owner.pubkey}:`]],
+        created_at: NOW + 1,
+      }),
+    );
+    await until(() => graph.authors().size === 1, "the emptied graph");
+    assert(
+      reads.follows.flat().includes(owner.pubkey),
+      "the owner's list was read again, not served from the cache",
+    );
+  } finally {
+    graph.close();
+    f.graph.close();
+    await f.events.close();
+  }
+});
+
+Deno.test("a list that arrives while a run reads is not kept stale", async () => {
+  const f = await fixture(3, { hops: 1 });
+  const [owner, a, b] = f.people;
+  await follow(f.events, owner, [a]);
+  let gate: (() => void) | undefined;
+  const slow: EventStore = new Proxy(f.events, {
+    get(target, property) {
+      if (property === "follows") {
+        return async (pubkeys: string[]) => {
+          const lists = await target.follows(pubkeys);
+          // Hold the answer until the test lets go: the store changes meanwhile.
+          await new Promise<void>((resolve) => gate = resolve);
+          return lists;
+        };
+      }
+      const value = Reflect.get(target, property);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const graph = createSocialGraph(slow, f.config, { debounceMs: 20 });
+  try {
+    const first = graph.recompute();
+    await until(() => gate !== undefined, "the run to read");
+    // The owner's new list arrives while the run holds the old answer.
+    await follow(f.events, owner, [a, b], NOW + 1);
+    gate!();
+    gate = undefined;
+    await first;
+    // The run saw the old list, as it must (a consistent read)...
+    assertEquals(graph.distance(b.pubkey), undefined);
+    // ...but did not cache it: the next run reads the new one and finds B.
+    const second = graph.recompute();
+    await until(() => gate !== undefined, "the second run to read");
+    gate!();
+    await second;
+    assertEquals(graph.distance(b.pubkey), 1);
+  } finally {
+    graph.close();
+    f.graph.close();
+    await f.events.close();
+  }
+});
+
+Deno.test("runs the lists cause keep the minimum interval; recompute() does not wait", async () => {
+  const f = await fixture(4, { hops: 1 });
+  const [owner, a, b, c] = f.people;
+  const graph = createSocialGraph(f.events, f.config, {
+    debounceMs: 10,
+    minIntervalMs: 400,
+  });
+  let changes = 0;
+  graph.onChange(() => changes++);
+  try {
+    // The first list: debounce only, no earlier automatic run to keep a distance from.
+    await follow(f.events, owner, [a]);
+    await until(() => graph.distance(a.pubkey) === 1, "the first run");
+    const firstAt = Date.now();
+    assertEquals(changes, 1);
+
+    // The second list, right after: held back for the rest of the interval.
+    await follow(f.events, owner, [a, b], NOW + 1);
+    await delay(150);
+    assertEquals(graph.distance(b.pubkey), undefined, "not yet");
+    await until(() => graph.distance(b.pubkey) === 1, "the held-back run");
+    assert(Date.now() - firstAt >= 350, "ran only after the interval");
+
+    // An explicit recompute is not held back.
+    await follow(f.events, owner, [a, b, c], NOW + 2);
+    const before = Date.now();
+    await graph.recompute();
+    assertEquals(graph.distance(c.pubkey), 1);
+    assert(Date.now() - before < 300, "did not wait for the interval");
+  } finally {
+    graph.close();
+    f.graph.close();
+    await f.events.close();
+  }
+});

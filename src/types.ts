@@ -89,6 +89,14 @@ export interface ReplicationConfig {
    * everybody but the owner, by replication and by the relay.
    */
   blobFilter: boolean;
+  /**
+   * Seconds that must pass between two recomputations of the social graph
+   * that stored follow or mute lists cause. A list that arrives sooner waits
+   * for the rest. Recomputations asked for explicitly (start-up, a changed
+   * setting) are not held back. `0` recomputes as soon as a list arrives
+   * (after the two-second debounce).
+   */
+  recomputeMinSeconds: number;
 }
 
 export interface BlossomConfig {

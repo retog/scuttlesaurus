@@ -2,7 +2,10 @@
  * The social graph object: holds the current distances, recomputes them on
  * request and, debounced, when the store accepts a follow or mute list that
  * matters: a follow or mute list of the owner or of a kept author closer than
- * `hops`. Contract: `docs/ARCHITECTURE.md`, "Social graph".
+ * `hops`. The follow and mute lists a run read are kept for the next one, so
+ * that a run after a single new list reads that list and not the thousands
+ * that did not change; and runs the lists cause are at least `minIntervalMs`
+ * apart. Contract: `docs/ARCHITECTURE.md`, "Social graph".
  * @module
  */
 import type {
@@ -28,6 +31,16 @@ export interface SocialGraphOptions {
    * Default 2000.
    */
   debounceMs?: number;
+  /**
+   * Milliseconds that must pass between the start of one recomputation the
+   * stored lists caused and the start of the next, so that a steady trickle
+   * of lists (on a node with thousands of authors, one every few minutes)
+   * cannot keep the recomputation running back to back. A list that arrives
+   * sooner waits for the rest of the interval; the debounce still applies on
+   * top. Explicit calls of `recompute()` (start-up, a configuration change)
+   * are not held back. Default `config.replication.recomputeMinSeconds`.
+   */
+  minIntervalMs?: number;
   /**
    * Where the last result is kept as a snapshot (`./snapshot.ts`), so that
    * {@link StoreSocialGraph.restore} can seed the next start. Default: the
@@ -73,7 +86,24 @@ export class StoreSocialGraph implements SocialGraph {
   readonly #events: EventStore;
   readonly #config: Config;
   readonly #debounceMs: number;
+  readonly #minIntervalMs: number | undefined;
   readonly #listeners = new Set<() => void>();
+  /**
+   * The follow and mute lists the last runs read, by author, kept across runs
+   * (`./distances.ts` keeps its own within one). An author's entry goes when
+   * the store accepts a new list of theirs; everything goes on a deletion or a
+   * repair, which do not say which list they retired. A run only reads the
+   * authors it lacks.
+   */
+  readonly #follows = new Map<string, string[]>();
+  readonly #muteLists = new Map<string, string[]>();
+  /**
+   * Authors whose list changed while a run was reading: what the run read may
+   * be the old list, so the run must not keep it.
+   */
+  #changedDuringRun: Set<string> | undefined;
+  /** When the last run the stored lists caused started (ms since epoch). */
+  #lastAutoRun = 0;
   readonly #unsubscribe: () => void;
   readonly #unsubscribeRepairs: () => void;
   readonly #snapshots: TripleStore | undefined;
@@ -102,15 +132,67 @@ export class StoreSocialGraph implements SocialGraph {
     this.#events = events;
     this.#config = config;
     this.#debounceMs = options.debounceMs ?? 2000;
+    this.#minIntervalMs = options.minIntervalMs;
     this.#snapshots = options.snapshotStore === null
       ? undefined
       : options.snapshotStore ?? events.triples;
     this.#unsubscribe = events.subscribe((event, info) => {
-      if (info.stored && this.#isRelevant(event)) this.#schedule();
+      if (!info.stored) return;
+      // Whatever the author's reach, their stored list is now stale in the
+      // cache; cheap, and it keeps the cache right when they come into reach.
+      if (event.kind === FOLLOW_LIST || event.kind === MUTE_LIST) {
+        this.#forget(event.pubkey);
+      } else if (event.kind === DELETION) {
+        this.#forgetAll();
+      }
+      if (this.#isRelevant(event)) this.#schedule();
     });
     // A repair can retire a follow or mute list that a recompute since the
     // failed insert has read as current; no further event says so.
-    this.#unsubscribeRepairs = events.onRepaired(() => this.#schedule());
+    this.#unsubscribeRepairs = events.onRepaired(() => {
+      this.#forgetAll();
+      this.#schedule();
+    });
+  }
+
+  #forget(pubkey: string): void {
+    this.#follows.delete(pubkey);
+    this.#muteLists.delete(pubkey);
+    this.#changedDuringRun?.add(pubkey);
+  }
+
+  #forgetAll(): void {
+    this.#follows.clear();
+    this.#muteLists.clear();
+    // A run in flight may have read anything: it keeps nothing.
+    if (this.#changedDuringRun) this.#changedDuringRun = new Set(["*"]);
+  }
+
+  /**
+   * The lists of `pubkeys`, from the cache where it has them, else from
+   * `reader`, which then fills the cache. Lists read during a run are kept
+   * only if no newer list of that author arrived meanwhile.
+   */
+  #cached(
+    cache: Map<string, string[]>,
+    reader: (pubkeys: string[]) => Promise<Map<string, string[]>>,
+  ): (pubkeys: string[]) => Promise<Map<string, string[]>> {
+    return async (pubkeys) => {
+      const missing = pubkeys.filter((p) => !cache.has(p));
+      if (missing.length > 0) {
+        const lists = await reader(missing);
+        const changed = this.#changedDuringRun;
+        for (const p of missing) {
+          if (changed?.has(p) || changed?.has("*")) continue;
+          cache.set(p, lists.get(p) ?? []);
+        }
+        // Serve this run what it just read, cached or not.
+        return new Map(
+          pubkeys.map((p) => [p, cache.get(p) ?? lists.get(p) ?? []]),
+        );
+      }
+      return new Map(pubkeys.map((p) => [p, cache.get(p)!]));
+    };
   }
 
   distance(pubkey: string): number | undefined {
@@ -205,12 +287,24 @@ export class StoreSocialGraph implements SocialGraph {
   #schedule(): void {
     if (this.#closed) return;
     clearTimeout(this.#timer);
+    // The debounce, or the rest of the interval since the last run the lists
+    // caused, whichever is longer. Every further list restarts this timer,
+    // as before; inside the interval the rest only shrinks, so a steady
+    // trickle of lists lands the run at the interval's end (plus at most one
+    // debounce), not ever later.
+    const minInterval = this.#minIntervalMs ??
+      this.#config.replication.recomputeMinSeconds * 1000;
+    const wait = Math.max(
+      this.#debounceMs,
+      this.#lastAutoRun + minInterval - Date.now(),
+    );
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
+      this.#lastAutoRun = Date.now();
       this.recompute().catch((error) => {
         console.error("social graph: recompute failed:", error);
       });
-    }, this.#debounceMs);
+    }, wait);
   }
 
   /** Run recomputations one after the other until nobody is waiting. */
@@ -239,17 +333,32 @@ export class StoreSocialGraph implements SocialGraph {
     // the new settings.
     const key = this.#key();
     const { owner, replication } = this.#config;
-    const { distances: next, heldOut } = await selectAuthors({
-      owner,
-      hops: replication.hops,
-      maxAuthors: replication.maxAuthors,
-      pinned: replication.pinned,
-      follows: (pubkeys) => this.#events.follows(pubkeys),
-      mutes: (pubkey) => this.#events.mutes(pubkey),
-      muteLists: (pubkeys) => this.#events.muteLists(pubkeys),
-      engagement: (since) => this.#events.engagement(since),
-      lastActive: () => this.#events.lastActive(),
-    });
+    this.#changedDuringRun = new Set();
+    let selection: Awaited<ReturnType<typeof selectAuthors>>;
+    try {
+      selection = await selectAuthors({
+        owner,
+        hops: replication.hops,
+        maxAuthors: replication.maxAuthors,
+        pinned: replication.pinned,
+        follows: this.#cached(
+          this.#follows,
+          (pubkeys) => this.#events.follows(pubkeys),
+        ),
+        // The owner's mute list is read once per run and is one list: not
+        // worth caching, and `mutes` is also what tests stub.
+        mutes: (pubkey) => this.#events.mutes(pubkey),
+        muteLists: this.#cached(
+          this.#muteLists,
+          (pubkeys) => this.#events.muteLists(pubkeys),
+        ),
+        engagement: (since) => this.#events.engagement(since),
+        lastActive: () => this.#events.lastActive(),
+      });
+    } finally {
+      this.#changedDuringRun = undefined;
+    }
+    const { distances: next, heldOut } = selection;
     const unchanged = sameDistances(this.#distances, next) &&
       sameHeldOut(this.#heldOut, heldOut);
     this.#heldOut = heldOut;

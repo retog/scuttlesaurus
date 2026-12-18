@@ -64,6 +64,7 @@ const DEFAULTS: Raw = {
     allowPrivateRelays: false,
     pinned: [],
     blobFilter: true,
+    recomputeMinSeconds: 300,
   },
   blossom: { enabled: true, maxBlobSize: 50 * MEGABYTE },
   publicSparql: true,
@@ -100,6 +101,7 @@ const CHANGEABLE = [
   "replication.allowPrivateRelays",
   "replication.pinned",
   "replication.blobFilter",
+  "replication.recomputeMinSeconds",
   "discussions.origins",
   "discussions.visitors",
   "discussions.powBits",
@@ -158,6 +160,11 @@ const ENV_SETTINGS: readonly EnvSetting[] = [
     variable: "BLOB_FILTER",
     key: "replication.blobFilter",
     parse: parseToggle,
+  },
+  {
+    variable: "RECOMPUTE_MIN_SECONDS",
+    key: "replication.recomputeMinSeconds",
+    parse: parseInteger,
   },
   {
     variable: "SPARQL_ENDPOINT_QUERY",
@@ -271,6 +278,7 @@ const CHECKS: Record<string, Check> = {
   "replication.allowPrivateRelays": checkBoolean,
   "replication.pinned": checkPubkeys,
   "replication.blobFilter": checkBoolean,
+  "replication.recomputeMinSeconds": checkRange(0, 86400),
   "store.queryUrl": checkHttpUrl,
   "store.updateUrl": checkHttpUrl,
   "store.credentials": checkCredentials,
@@ -548,6 +556,7 @@ function assemble(dataDir: string, file: Raw, env: Raw): Config {
       allowPrivateRelays: at("replication.allowPrivateRelays"),
       pinned: at("replication.pinned"),
       blobFilter: at("replication.blobFilter"),
+      recomputeMinSeconds: at("replication.recomputeMinSeconds"),
     },
     store: buildStore(dataDir, env),
     blossom: {
