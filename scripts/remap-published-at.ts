@@ -4,8 +4,8 @@
  * converted them on ingest (`publishedSeconds` in `src/store/event_triples.ts`).
  * Afterwards every value is in Unix seconds, as for articles stored since.
  *
- * This is the one deliberate change to existing triples (DATA-MODEL, "The graph
- * only grows"): the value was mapped wrongly, and the event it comes from is
+ * A migration in the sense of DATA-MODEL, "The graph only grows": it rewrites
+ * a derived triple to what the current mapping writes, and leaves the event
  * untouched. Run it once, with the node stopped:
  *
  *     deno run -A scripts/remap-published-at.ts --files <path>… [--dry-run]

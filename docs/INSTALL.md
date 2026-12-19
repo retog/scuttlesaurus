@@ -42,13 +42,13 @@ it with Ctrl+C.
 Everything the node keeps is in one directory, `./data` by default. Set
 `DATA_DIR` to put it elsewhere.
 
-| File / directory  | Contents                                                                            |
-| ----------------- | ----------------------------------------------------------------------------------- |
-| `graph.nt`        | The RDF graph as N-Triples. An append-only log: lines are only ever added.          |
-| `blobs/`          | Media files, named by their SHA-256.                                                |
-| `config.json`     | Settings changed in the setup screen or the settings page.                          |
-| `sync-state.json` | How far each author's events have been fetched, so a restart does not refetch them. |
-| `moderation.json` | Comments held for moderation, join requests and the moderation log.                 |
+| File / directory  | Contents                                                                                        |
+| ----------------- | ----------------------------------------------------------------------------------------------- |
+| `graph.nt`        | The RDF graph as N-Triples. An append-only log while the node runs; a migration may rewrite it. |
+| `blobs/`          | Media files, named by their SHA-256.                                                            |
+| `config.json`     | Settings changed in the setup screen or the settings page.                                      |
+| `sync-state.json` | How far each author's events have been fetched, so a restart does not refetch them.             |
+| `moderation.json` | Comments held for moderation, join requests and the moderation log.                             |
 
 To back up the node, stop it and copy the whole directory. To restore, copy the
 directory back and start the node.
