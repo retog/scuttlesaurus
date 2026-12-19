@@ -272,25 +272,38 @@ export function noteFeedSource(
 }
 
 /**
- * Reads a fixed list of notes in order: a thread view's note, then its
- * replies. The names of everyone in the list are loaded before the first.
+ * Reads a fixed list of notes in order (a thread: parents, the note, its
+ * replies). The names of everyone in the list are loaded before the first;
+ * a note `hidden` says is hidden by the time it is due is skipped.
  */
 export function noteListSource(
   title: string,
   notes: readonly NoteRow[],
+  hidden?: (note: NoteRow) => boolean,
 ): SpeechSource {
   let nameOf: NameOf | undefined;
-  return pagedSource<NoteRow>(title, {
-    load: () => Promise.resolve([]),
-    cursorOf: (n) => n.at,
-    keyOf: (n) => n.key,
-    pageSize: 1,
-    first: notes,
-    toItem: async (note) => {
-      nameOf ??= await namesFor(notes.flatMap(notePeople));
-      return withLanguage(noteItem(note, nameOf), writtenText(note.content));
+  let at = 0;
+  return {
+    title,
+    async next() {
+      while (at < notes.length) {
+        const note = notes[at];
+        if (hidden?.(note)) {
+          at++;
+          continue;
+        }
+        nameOf ??= await namesFor(notes.flatMap(notePeople));
+        const item = await withLanguage(
+          noteItem(note, nameOf),
+          writtenText(note.content),
+        );
+        // Only past a note once it is spoken for, so a failure is retried.
+        at++;
+        return item;
+      }
+      return null;
     },
-  });
+  };
 }
 
 /** Reads a list of articles one after the other, each in full. */

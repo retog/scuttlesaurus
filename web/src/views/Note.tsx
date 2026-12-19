@@ -242,17 +242,27 @@ export default function NoteView() {
       onClick={() => history.length > 1 ? history.back() : navigate("/")}
     />
   );
+  // Not offered for a note the view does not show (deleted, hidden).
   const focus = data?.thread.focus;
-  const listen = focus && (
+  const listen = focus && !hiddenNotes.value.has(focus.id) && (
     <ReadAloudButton
       look="icon"
-      label="Listen to this note and its replies"
+      label="Listen to this thread"
       onStart={() => {
-        const hidden = hiddenNotes.value;
-        const replies = data.thread.replies
-          .map((r) => r.note)
-          .filter((n) => !hidden.has(n.id));
-        play(noteListSource("Note", [focus, ...replies]));
+        // What the view shows, top to bottom: the parents, the note, the
+        // replies. Hidden is checked as each note comes up, so a note
+        // deleted while reading is not read either.
+        const parents = data.thread.ancestors.flatMap((a) =>
+          "missing" in a ? [] : [a]
+        );
+        const replies = data.thread.replies.map((r) => r.note);
+        play(
+          noteListSource(
+            "Thread",
+            [...parents, focus, ...replies],
+            (n) => hiddenNotes.value.has(n.id),
+          ),
+        );
       }}
     />
   );
