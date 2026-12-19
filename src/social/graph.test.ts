@@ -670,9 +670,9 @@ Deno.test("a deletion forgets the cached lists of its author only", async () => 
     await delay(50);
     assertEquals(reads.follows.flat(), [a.pubkey]);
     assertEquals(
-      reads.muteLists.flat().filter((p) => p !== a.pubkey),
-      [],
-      "nobody else's mute list was read again",
+      reads.muteLists.flat(),
+      [a.pubkey],
+      "A's mute list was read again, nobody else's",
     );
   } finally {
     graph.close();
