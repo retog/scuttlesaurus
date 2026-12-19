@@ -9,6 +9,7 @@
  */
 import { Marked, type Token as MdToken, type Tokens } from "marked";
 import { type Token, tokenize } from "./nostr.ts";
+import { speakMarkdownMath, speakMath } from "./speech_math.ts";
 
 /** Resolves a hex pubkey to the name to say. */
 export type NameOf = (pubkey: string) => string;
@@ -56,10 +57,33 @@ function speakToken(token: Token, nameOf: NameOf): string {
 /**
  * The content of a note as text to speak: links become "(link to host)",
  * media "(image)" or "(video)", mentions the name of the person, quotes
- * "(quoted note)". Line breaks are kept.
+ * "(quoted note)", formulas words ("x squared"). Line breaks are kept.
  */
 export function noteSpeechText(content: string, nameOf: NameOf): string {
-  return tidy(tokenize(content).map((t) => speakToken(t, nameOf)).join(""));
+  return speakContent(content, nameOf, true);
+}
+
+/**
+ * Tokens said one by one. With `math`, formulas in the text between links,
+ * mentions and hashtags are said as words; a URL is never searched for one.
+ */
+function speakContent(content: string, nameOf: NameOf, math: boolean): string {
+  const out: string[] = [];
+  let text = "";
+  const flush = () => {
+    out.push(math ? speakMath(text) : text);
+    text = "";
+  };
+  for (const token of tokenize(content)) {
+    if (token.type === "text" || token.type === "newline") {
+      text += speakToken(token, nameOf);
+    } else {
+      flush();
+      out.push(speakToken(token, nameOf));
+    }
+  }
+  flush();
+  return tidy(out.join(""));
 }
 
 const ENTITIES: Record<string, string> = {
@@ -184,14 +208,16 @@ const lexer = new Marked({ gfm: true, breaks: false });
 /**
  * The body of an article as paragraphs to speak. Markup is dropped, headings
  * and list items end with a full stop, code blocks are announced instead of
- * read, and links, media and `nostr:` references are said as in a note.
+ * read, and links, media, formulas and `nostr:` references are said as in a
+ * note.
  */
 export function markdownSpeechText(
   markdown: string,
   nameOf: NameOf,
 ): string[] {
-  return blocks(lexer.lexer(markdown))
-    .map((p) => noteSpeechText(p, nameOf))
+  return blocks(lexer.lexer(speakMarkdownMath(markdown)))
+    // Formulas were said before lexing; what is left are no formulas.
+    .map((p) => speakContent(p, nameOf, false))
     .filter((p) => p !== "");
 }
 

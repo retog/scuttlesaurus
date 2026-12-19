@@ -9,6 +9,7 @@ import type { NoteRow } from "./feed.ts";
 import { detectLanguage } from "./language.ts";
 import { articlePath, notePath, tokenize } from "./nostr.ts";
 import { displayNameOf, loadProfile, prefetchProfile } from "./profiles.ts";
+import { speakMath, withoutMath } from "./speech_math.ts";
 import type { SpeechItem, SpeechSource } from "./speech.ts";
 import {
   markdownSpeechText,
@@ -54,11 +55,11 @@ async function withLanguage(
 }
 
 /**
- * Only the words of a note, without links, mentions and hashtags, which
+ * Only the words of a note, without links, mentions, hashtags and formulas, which
  * would make every language look a little like English.
  */
 function writtenText(content: string): string {
-  return tokenize(content).map((t) =>
+  return tokenize(withoutMath(content)).map((t) =>
     t.type === "text" ? t.text : t.type === "newline" ? "\n" : " "
   ).join("");
 }
@@ -71,7 +72,7 @@ function writtenText(content: string): string {
 export function withoutAnnotations(text: string): string {
   return text
     .replace(
-      /\((?:link(?: to [^)]*)?|image(?:: [^)]*)?|video|quoted note|linked article|code example|no text)\)/g,
+      /\((?:link(?: to [^)]*)?|image(?:: [^)]*)?|video|quoted note|linked article|code example|no text|formula)\)/g,
       " ",
     )
     .replace(/\bhashtag \S+/g, " ");
@@ -83,7 +84,7 @@ export function withoutAnnotations(text: string): string {
  * player's own notes.
  */
 function articleWords(head: string[], body: string): string {
-  const text = markdownSpeechText(body, () => " ");
+  const text = markdownSpeechText(withoutMath(body), () => " ");
   return withoutAnnotations(
     [...head.map(writtenText), ...text].join("\n"),
   );
@@ -133,7 +134,11 @@ export async function articleItem(
   return withLanguage({
     key: article.naddr,
     label: article.title,
-    paragraphs: [...head, `By ${nameOf(article.pubkey)}.`, ...text],
+    paragraphs: [
+      ...head.map(speakMath),
+      `By ${nameOf(article.pubkey)}.`,
+      ...text,
+    ],
     path: articlePath(article.naddr),
   }, articleWords(head, body));
 }
