@@ -186,6 +186,12 @@ A kind 1 event with `nostr:replyTo` is a reply; one without is a top-level note.
 |                              | `r` tag without marker, or `write` | `nostr:writeRelay`    | Relay IRI |
 | 10063 (BUD-03)               | `server` tag                       | `nostr:blossomServer` | IRI       |
 
+A `published_at` above 10^11 is taken to be in milliseconds (some clients write
+it so, against NIP-23) and stored in whole seconds, rounded down; the event
+keeps the tag as written. Nodes that stored such values before this rule convert
+them once with `scripts/remap-published-at.ts`
+([INSTALL.md](INSTALL.md#troubleshooting)).
+
 Profile JSON that does not parse, and fields of the wrong type, are ignored. A
 value mapped to an IRI is written only if it is an absolute `http:`, `https:`,
 `ws:` or `wss:` IRI that is valid in N-Triples.

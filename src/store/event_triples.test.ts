@@ -311,6 +311,13 @@ Deno.test("kinds 30023 and 30024: address and article properties", () => {
   }));
   assertEquals(objects(draft, "title"), ['"Draft"']);
   assertEquals(objects(draft, "publishedAt"), []);
+  // A published_at in milliseconds is stored in seconds, rounded down.
+  const ms = eventToTriples(sign(alice, 30023, {
+    tags: [["d", "ms"], ["published_at", "1723691749797"]],
+  }));
+  assertEquals(objects(ms, "publishedAt"), [
+    '"1723691749"^^<http://www.w3.org/2001/XMLSchema#integer>',
+  ]);
   // No d tag: the identifier is the empty string.
   const noD = eventToTriples(sign(alice, 30023));
   assertEquals(objects(noD, "address"), [
