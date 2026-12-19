@@ -290,7 +290,7 @@ nostr:image a rdf:Property ;
 
 nostr:publishedAt a rdf:Property ;
     rdfs:label "published at" ;
-    rdfs:comment "The published_at tag of a long-form article in Unix seconds (NIP-23)." ;
+    rdfs:comment "The published_at tag of a long-form article in Unix seconds (NIP-23); a value written in milliseconds is converted." ;
     rdfs:domain nostr:Event ;
     rdfs:range xsd:integer ;
     skos:closeMatch dcterms:issued .

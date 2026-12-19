@@ -42,13 +42,13 @@ it with Ctrl+C.
 Everything the node keeps is in one directory, `./data` by default. Set
 `DATA_DIR` to put it elsewhere.
 
-| File / directory  | Contents                                                                            |
-| ----------------- | ----------------------------------------------------------------------------------- |
-| `graph.nt`        | The RDF graph as N-Triples. An append-only log: lines are only ever added.          |
-| `blobs/`          | Media files, named by their SHA-256.                                                |
-| `config.json`     | Settings changed in the setup screen or the settings page.                          |
-| `sync-state.json` | How far each author's events have been fetched, so a restart does not refetch them. |
-| `moderation.json` | Comments held for moderation, join requests and the moderation log.                 |
+| File / directory  | Contents                                                                                        |
+| ----------------- | ----------------------------------------------------------------------------------------------- |
+| `graph.nt`        | The RDF graph as N-Triples. An append-only log while the node runs; a migration may rewrite it. |
+| `blobs/`          | Media files, named by their SHA-256.                                                            |
+| `config.json`     | Settings changed in the setup screen or the settings page.                                      |
+| `sync-state.json` | How far each author's events have been fetched, so a restart does not refetch them.             |
+| `moderation.json` | Comments held for moderation, join requests and the moderation log.                             |
 
 To back up the node, stop it and copy the whole directory. To restore, copy the
 directory back and start the node.
@@ -791,3 +791,21 @@ editor starts from the current list, so publishing drops only what you removed.
 **A configuration value cannot be changed in the settings page.** It is set by
 an environment variable, which takes precedence over `config.json`. Remove the
 variable and restart the node to change it there.
+
+**Articles dated thousands of years ahead lead the article lists.** Some clients
+write the `published_at` tag of articles in milliseconds. The node stores it in
+seconds, but a node that ran an earlier version stored those values as they
+were. Convert them once, with the node stopped (`--dry-run` only lists what
+would change; running it again changes nothing):
+
+```bash
+# embedded store
+deno run -A scripts/remap-published-at.ts --files "${DATA_DIR:-./data}/graph.nt"
+# qlever-dir: the graph directory (qlever-dir rebuilds its index afterwards)
+deno run -A scripts/remap-published-at.ts --files /path/to/graph
+# an external SPARQL endpoint, or a plain QLever server
+deno run -A scripts/remap-published-at.ts --update-url http://localhost:7878/update
+```
+
+With Compose, run it in a one-off container of the node, as for
+[moving a graph](#move-a-graph-from-the-embedded-store).
