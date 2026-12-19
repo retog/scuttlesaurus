@@ -999,6 +999,13 @@ sent anywhere; in a browser without speech synthesis the buttons are not shown.
   announced rather than read, mentions become names, links become "link to
   host", media "image" or "video". A note starts with "Alice wrote:", "Alice
   replied:" or "Bob reposted Alice:".
+- Formulas (`lib/speech_math.ts`) are said as words: TeX between `\( \)`,
+  `\[ \]`, `$$ $$` or `$ $` (Pandoc's rule, so "$5 and $10" stays money) becomes
+  "y squared equals x cubed plus a x", in English like the player's other notes.
+  Covered are operators and relations, powers and indices, fractions, roots,
+  sums, Greek letters, fonts and text; an unknown command is said by its name.
+  In Markdown this happens before lexing, outside code. Formulas do not count
+  when the language is detected.
 - The text is spoken in chunks of a sentence or a few (at most 160 characters,
   fewer below normal speed), because browsers stall on long utterances. Pausing
   cancels the synthesizer and resuming repeats the current chunk, since
