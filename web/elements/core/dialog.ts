@@ -60,6 +60,7 @@ import { h } from "./bind.ts";
 import { nodeCommunity, nodeStatus, pageNode, relayOf } from "./node.ts";
 import {
   downscalePicture,
+  JoinRequestError,
   MAX_ABOUT,
   MAX_MESSAGE,
   MAX_NAME,
@@ -567,6 +568,11 @@ function signupSection(
     { type: "submit", class: "ss-button ss-signup-submit" },
     "Sign up",
   ) as HTMLButtonElement;
+  const failure = h(doc, "p", {
+    class: "ss-error ss-signup-failure",
+    role: "alert",
+  });
+  failure.hidden = true;
   const form = h(
     doc,
     "form",
@@ -578,6 +584,7 @@ function signupSection(
     field("Your website (optional)", websiteInput),
     messageField,
     note,
+    failure,
     submit,
   );
   form.addEventListener("submit", async (event) => {
@@ -586,6 +593,7 @@ function signupSection(
     busy = true;
     submit.disabled = true;
     say("");
+    failure.hidden = true;
     try {
       await signUp(node, {
         name: nameInput.value,
@@ -598,7 +606,15 @@ function signupSection(
     } catch (error) {
       // Signed in with the new key; trying again reuses it.
       retryKey = storedKeyPubkey() ?? undefined;
-      say(message(error));
+      say(error instanceof JoinRequestError ? error.detail : message(error));
+      if (error instanceof JoinRequestError) {
+        // The key exists but nobody was asked: keep the form, say so plainly
+        // next to the button, and make the button the retry.
+        failure.textContent =
+          "You are signed in, but the moderators have not received your request. Try again, or close this and ask later on the community page.";
+        failure.hidden = false;
+        submit.textContent = "Try again";
+      }
     } finally {
       busy = false;
       submit.disabled = false;
