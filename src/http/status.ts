@@ -71,33 +71,46 @@ export interface StatusDocument {
 export const STATS_TTL_MS = 300_000;
 
 /**
+ * How long a background recount may run before a later call gives up on it
+ * and starts another, in milliseconds: a store that stalls must not freeze
+ * the statistics for good.
+ */
+export const STATS_ABANDON_MS = 600_000;
+
+/**
  * A function returning the store statistics, computed at most every `ttlMs`
  * and never twice at once. Only the first call waits for a computation; later
  * calls get the last value at once, and an older one starts a computation in
  * the background whose result the next call gets (stale-while-revalidate). A
- * failed computation keeps the last value and is tried again on the next call.
+ * failed computation keeps the last value and is tried again on the next call;
+ * one still running after `abandonMs` is given up, and its late result is
+ * ignored. The value can be older than `ttlMs` when nobody asked meanwhile.
  */
 export function cachedStats(
   events: EventStore,
   ttlMs = STATS_TTL_MS,
   now: () => number = Date.now,
+  abandonMs = STATS_ABANDON_MS,
 ): () => Promise<StoreStats> {
   let last: { at: number; value: StoreStats } | undefined;
-  let running: Promise<StoreStats> | undefined;
+  let running: { since: number; value: Promise<StoreStats> } | undefined;
   const refresh = (): Promise<StoreStats> => {
-    running ??= events.stats().then(
-      (value) => {
-        last = { at: now(), value };
+    const run = {
+      since: now(),
+      value: events.stats().then((value) => {
+        if (running === run) last = { at: now(), value };
         return value;
-      },
-    ).finally(() => {
-      running = undefined;
-    });
-    return running;
+      }).finally(() => {
+        if (running === run) running = undefined;
+      }),
+    };
+    running = run;
+    return run.value;
   };
+  const busy = () => running !== undefined && now() - running.since < abandonMs;
   return () => {
-    if (last === undefined) return running ?? refresh();
-    if (now() - last.at >= ttlMs && running === undefined) {
+    if (last === undefined) return busy() ? running!.value : refresh();
+    if (now() - last.at >= ttlMs && !busy()) {
       refresh().catch(() => {
         // Kept the last value; the next call tries again.
       });

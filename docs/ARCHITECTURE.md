@@ -700,8 +700,14 @@ answered for CORS preflight.
 and every author, a full scan of the store, so it is not computed per request:
 the first request waits for a count, later ones get the last count at once, and
 one older than five minutes (`STATS_TTL_MS` in `src/http/status.ts`) is counted
-again in the background for the requests after it. The container health check
-(every 30 s) and an open Network page (every 5 s) both ask for the status.
+again in the background for the requests after it (so a count can be older when
+nobody asked meanwhile). A recount still running after ten minutes
+(`STATS_ABANDON_MS`) is given up and another one starts. The container health
+check (every 30 s) and an open Network page (every 5 s) both ask for the status.
+Since a request no longer waits for the store once a count exists, the health
+check says that the node answers, not that the store does: a store that goes
+down later shows in the replication status and the logs, not as an unhealthy
+container.
 
 `owner` is the hex public key, or `null`. NIP-98 authorization is a kind 27235
 event in the `Authorization: Nostr <base64>` header, signed by the owner.

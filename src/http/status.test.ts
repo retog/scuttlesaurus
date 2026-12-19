@@ -23,10 +23,12 @@ function store(answers: (StoreStats | Error)[]) {
   /** Let every computation that has started finish. */
   const settle = async () => {
     while (pending.length > 0) pending.shift()!();
-    await Promise.resolve();
-    await Promise.resolve();
+    // Let the promise chains behind the answers run to their end.
+    await new Promise((resolve) => setTimeout(resolve, 0));
   };
-  return { events, calls, settle };
+  /** Forget the computations that have started: they never answer. */
+  const hang = () => pending.splice(0);
+  return { events, calls, settle, hang };
 }
 
 const one: StoreStats = { events: 1, triples: 10, authors: 1 };
@@ -83,9 +85,45 @@ Deno.test("cachedStats: a first computation that fails is reported and tried aga
   const { events, settle } = store([new Error("down"), one]);
   const stats = cachedStats(events, 1000, () => 0);
   const failing = stats();
+  // Awaited at once, as statusDocument does, so the rejection is handled.
+  const rejected = assertRejects(() => failing, Error, "down");
   await settle();
-  await assertRejects(() => failing, Error, "down");
+  await rejected;
   const retry = stats();
   await settle();
   assertEquals(await retry, one);
+});
+
+Deno.test("cachedStats: a recount that never answers is given up after abandonMs", async () => {
+  const { events, calls, settle, hang } = store([one, two, two]);
+  let clock = 0;
+  const stats = cachedStats(events, 1000, () => clock, 5000);
+  const first = stats();
+  await settle();
+  await first;
+  clock = 1000;
+  assertEquals(await stats(), one);
+  assertEquals(calls.n, 2);
+  hang();
+  // Still within abandonMs: no second recount while the first may answer.
+  clock = 5999;
+  assertEquals(await stats(), one);
+  assertEquals(calls.n, 2);
+  // Past it: the hung recount is given up and a new one starts.
+  clock = 6000;
+  assertEquals(await stats(), one);
+  assertEquals(calls.n, 3);
+  await settle();
+  assertEquals(await stats(), two);
+});
+
+Deno.test("cachedStats: callers during a failing first count share its failure", async () => {
+  const { events, calls, settle } = store([new Error("down"), one]);
+  const stats = cachedStats(events, 1000, () => 0);
+  const a = assertRejects(() => stats(), Error, "down");
+  const b = assertRejects(() => stats(), Error, "down");
+  await settle();
+  await a;
+  await b;
+  assertEquals(calls.n, 1);
 });

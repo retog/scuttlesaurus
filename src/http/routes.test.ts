@@ -135,7 +135,7 @@ Deno.test("GET /api/status counts authors by hop and reports the owner", async (
   }
 });
 
-Deno.test("status caches store statistics for a few seconds", async () => {
+Deno.test("status reuses store statistics instead of counting per request", async () => {
   const fixture = await makeFixture();
   try {
     const original = fixture.node.events.stats.bind(fixture.node.events);
