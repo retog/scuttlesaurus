@@ -374,11 +374,13 @@ list arrives every few minutes:
 - **Lists are kept across recomputations.** The follow and mute lists one run
   read stay in memory for the next, which reads only the authors it lacks. An
   author's entry is dropped when the store accepts a new list of theirs (and, if
-  that happens while a run is reading, the run keeps nothing for that author); a
-  deletion or a repair drops them all, since neither says which list it retired.
-  So a recomputation after one new list costs one list read, not thousands. The
-  cache holds nothing the store does not; it is only the store's answers,
-  remembered.
+  that happens while a run is reading, the run keeps nothing for that author). A
+  deletion (kind 5) drops only its author's entries, since NIP-09 lets an author
+  retract their own events only (the store marks same-author targets alone, and
+  rejects a same-author target that arrives after its deletion); a repair drops
+  them all, since it does not say which list it retired. So a recomputation
+  after one new list costs one list read, not thousands. The cache holds nothing
+  the store does not; it is only the store's answers, remembered.
 - **Recomputations the lists cause are at least
   `replication.recomputeMinSeconds` apart** (`RECOMPUTE_MIN_SECONDS`, 300 by
   default): a list that arrives sooner after the last such run waits for the

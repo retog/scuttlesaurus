@@ -650,7 +650,38 @@ Deno.test("lists are kept across recomputes; a new list is read for its author o
   }
 });
 
-Deno.test("a deletion or a repair forgets every cached list", async () => {
+Deno.test("a deletion forgets the cached lists of its author only", async () => {
+  const f = await fixture(3, { hops: 2 });
+  const [owner, a, b] = f.people;
+  await follow(f.events, owner, [a, b]);
+  await follow(f.events, a, [b]);
+  await follow(f.events, b, [a]);
+  const { store, reads } = countingStore(f.events);
+  const graph = createSocialGraph(store, f.config, { debounceMs: 20 });
+  try {
+    await graph.recompute();
+    reads.follows.length = 0;
+    reads.muteLists.length = 0;
+    // A deletes one of their notes: the run it causes reads A's lists only.
+    await f.events.add(
+      sign(a, 5, { tags: [["e", "f".repeat(64)]], created_at: NOW + 1 }),
+    );
+    await until(() => reads.follows.length > 0, "the automatic run");
+    await delay(50);
+    assertEquals(reads.follows.flat(), [a.pubkey]);
+    assertEquals(
+      reads.muteLists.flat(),
+      [a.pubkey],
+      "A's mute list was read again, nobody else's",
+    );
+  } finally {
+    graph.close();
+    f.graph.close();
+    await f.events.close();
+  }
+});
+
+Deno.test("a deletion or a repair forgets the lists it may retract", async () => {
   const f = await fixture(3, { hops: 1 });
   const [owner, a, b] = f.people;
   await follow(f.events, owner, [a, b]);

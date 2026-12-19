@@ -140,10 +140,13 @@ export class StoreSocialGraph implements SocialGraph {
       if (!info.stored) return;
       // Whatever the author's reach, their stored list is now stale in the
       // cache; cheap, and it keeps the cache right when they come into reach.
-      if (event.kind === FOLLOW_LIST || event.kind === MUTE_LIST) {
+      // A deletion (NIP-09) retracts events of its own author only, so it can
+      // make only that author's cached lists stale.
+      if (
+        event.kind === FOLLOW_LIST || event.kind === MUTE_LIST ||
+        event.kind === DELETION
+      ) {
         this.#forget(event.pubkey);
-      } else if (event.kind === DELETION) {
-        this.#forgetAll();
       }
       if (this.#isRelevant(event)) this.#schedule();
     });
