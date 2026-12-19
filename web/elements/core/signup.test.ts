@@ -30,12 +30,14 @@ import {
   localPicture,
 } from "../../src/lib/session.ts";
 import {
+  JoinRequestError,
   MIGRATE_RETRY_MS,
   migrateProfile,
   normalizeWebsite,
   profileFields,
   signUp,
 } from "./signup.ts";
+import { invalidateNode } from "./node.ts";
 import { isRasterDataUrl, templateAttributeAllowed } from "./sanitize.ts";
 import { readViewerProfile, setProfileReader } from "./viewer.ts";
 
@@ -62,6 +64,8 @@ const stand = {
   posts: [] as { auth: Event; body: Record<string, unknown> }[],
   /** If set, the next join request is answered with this status. */
   failNext: undefined as number | undefined,
+  /** If set, `/api/community` answers with this status. */
+  communityFails: undefined as number | undefined,
 };
 
 const json = (body: unknown, status = 200) =>
@@ -89,7 +93,11 @@ globalThis.fetch =
         community: COMMUNITY.address,
       });
     }
-    if (path === "/api/community") return json(COMMUNITY);
+    if (path === "/api/community") {
+      return stand.communityFails
+        ? json({ error: "down" }, stand.communityFails)
+        : json(COMMUNITY);
+    }
     if (path.startsWith("/api/community/role/")) {
       return json({
         role: stand.roles.get(path.split("/").at(-1)!) ?? "visitor",
@@ -649,6 +657,98 @@ Deno.test({
       assertEquals(published.length, 1);
       assertEquals(localPicture(), undefined);
     } finally {
+      logout();
+      forgetStoredKey();
+      sessionPolicy.allowLocal = false;
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "sign-up: a community that cannot be read is a failed request, not 'no community'",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    sessionPolicy.allowLocal = true;
+    try {
+      logout();
+      forgetStoredKey();
+      invalidateNode(NODE);
+      stand.communityFails = 502;
+      const posts = stand.posts.length;
+      const error = await assertRejects(
+        () => signUp(NODE, { name: "Mark", message: "" }),
+        JoinRequestError,
+      );
+      assertEquals(error.detail, "The site did not answer.");
+      // Signed in with the new key, but nothing was sent or marked.
+      const pubkey = storedKeyPubkey()!;
+      assertEquals(session.value?.pubkey, pubkey);
+      assertEquals(stand.posts.length, posts);
+      assertFalse(hasRequestedToJoin());
+      // The site answers again: the retry reuses the key and asks.
+      stand.communityFails = undefined;
+      const again = await signUp(NODE, { name: "Mark", message: "" }, pubkey);
+      assertEquals(again, { pubkey, request: "pending" });
+      assertEquals(stand.posts.length, posts + 1);
+      assert(hasRequestedToJoin());
+    } finally {
+      stand.communityFails = undefined;
+      logout();
+      forgetStoredKey();
+      sessionPolicy.allowLocal = false;
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "dialog sign-up: a request that was not sent keeps the dialog open and says so",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    sessionPolicy.allowLocal = true;
+    try {
+      logout();
+      forgetStoredKey();
+      invalidateNode(NODE);
+      const posts = stand.posts.length;
+      let isClosed = false;
+      const closed = openSignIn({ reason: "login" }).then(() => {
+        isClosed = true;
+      });
+      const dialog = dialogEl();
+      await tick();
+      const form = dialog.querySelector(".ss-signup") as HTMLFormElement;
+      const failure = form.querySelector(".ss-signup-failure") as HTMLElement;
+      assert(failure.hidden);
+      (form.querySelector("input[name=name]") as HTMLInputElement).value = "m";
+      // The site stops answering between opening the dialog and signing up.
+      invalidateNode(NODE);
+      stand.communityFails = 503;
+      form.dispatchEvent(new Event("submit", { cancelable: true }));
+      for (let i = 0; i < 20 && failure.hidden; i++) await tick();
+      assertFalse(isClosed);
+      assertFalse(failure.hidden);
+      assert(failure.textContent?.includes("have not received your request"));
+      assertEquals(
+        dialog.querySelector(".ss-status")?.textContent,
+        "The site did not answer.",
+      );
+      const submit = form.querySelector(".ss-signup-submit") as HTMLElement;
+      assertEquals(submit.textContent, "Try again");
+      assert(storedKeyPubkey());
+      assertEquals(stand.posts.length, posts);
+
+      // Trying again once the site answers sends the request and closes.
+      stand.communityFails = undefined;
+      form.dispatchEvent(new Event("submit", { cancelable: true }));
+      await closed;
+      assertEquals(stand.posts.length, posts + 1);
+      assertEquals(stand.posts.at(-1)!.auth.pubkey, storedKeyPubkey());
+    } finally {
+      stand.communityFails = undefined;
       logout();
       forgetStoredKey();
       sessionPolicy.allowLocal = false;

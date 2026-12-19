@@ -136,6 +136,20 @@ export interface SignupResult {
   request: "pending" | "member" | "none";
 }
 
+/**
+ * Thrown by {@link signUp} when the key was created and the person is signed
+ * in with it, but no join request reached the node: the node could not be
+ * asked whether its community takes requests, the request could not be sent,
+ * or the node refused it. `detail` says which, in the node's words when it
+ * gave any. The dialog keeps the form open and offers to try again.
+ */
+export class JoinRequestError extends Error {
+  constructor(readonly detail: string) {
+    super(`Your request to join was not sent. ${detail}`);
+    this.name = "JoinRequestError";
+  }
+}
+
 /** Whether `community` takes join requests. */
 export function takesRequests(community: Community | null): boolean {
   return community?.joinRequests === "moderated";
@@ -145,8 +159,9 @@ export function takesRequests(community: Community | null): boolean {
  * Sign up: create the key (or, after a failed request, reuse the key created
  * by the previous attempt, `retryKey`, with the profile and picture as the
  * form has them now), sign the profile and ask to join the community of
- * `node`. Throws with the node's message when the request is refused; the
- * person is signed in with the new key by then. Only a request the node took
+ * `node`. Throws a {@link JoinRequestError} when the community cannot be
+ * read, the request cannot be sent or the node refuses it; the person is
+ * signed in with the new key by then. Only a request the node took
  * marks the key as having asked (`<ss-join>` offers its form until then).
  */
 export async function signUp(
@@ -195,13 +210,26 @@ export async function signUp(
     if (input.picture) keepLocalPicture(input.picture);
   }
   if (!node) return { pubkey, request: "none" };
-  const community = await nodeCommunity(node).catch(() => null);
+  // A node without a community answers 404 (null). A community that could
+  // not be read is not "no community": the person meant to ask, so say so.
+  let community: Community | null;
+  try {
+    community = await nodeCommunity(node);
+  } catch {
+    invalidateNode(node);
+    throw new JoinRequestError("The site did not answer.");
+  }
   if (!takesRequests(community)) return { pubkey, request: "none" };
-  const response = await nodeRequest(node, "/api/community/requests", {
-    method: "POST",
-    json: profile ? { message, profile } : { message },
-    sign: signEvent,
-  });
+  let response: Response;
+  try {
+    response = await nodeRequest(node, "/api/community/requests", {
+      method: "POST",
+      json: profile ? { message, profile } : { message },
+      sign: signEvent,
+    });
+  } catch {
+    throw new JoinRequestError("The site did not answer.");
+  }
   if (response.status === 202 || response.status === 200) {
     await response.body?.cancel();
     markJoinRequested();
@@ -215,7 +243,7 @@ export async function signUp(
       text += ` Try again in ${Math.ceil(wait / 60)} minutes.`;
     }
   }
-  throw new Error(text);
+  throw new JoinRequestError(text);
 }
 
 /** How {@link migrateProfile} reaches the node (replaceable in tests). */

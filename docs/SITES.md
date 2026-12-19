@@ -635,11 +635,16 @@ signature. Off-site it has no sign-up and shows those ways at once.
   community takes join requests, sends `POST /api/community/requests` with
   `{ message, profile }` ([2.15](#215-api)). Then the dialog closes. The key is
   not shown: no `nsec` is displayed and the person is not asked to save one (the
-  web client can reveal it later). A refused request leaves the person signed in
-  with the new key; the node's message is shown and trying again reuses that
-  key, with a profile signed afresh from the form as it is then. Only a request
-  the node took (`200` or `202`) marks the key as having asked; until then
-  `<ss-join>` offers its form, which sends the kept profile with the request.
+  web client can reveal it later). A request that does not reach the node (the
+  community cannot be read, the request cannot be sent, or the node refuses it)
+  leaves the person signed in with the new key, but the dialog stays open: it
+  says the moderators have not received the request, shows the node's message
+  (or that the site did not answer), and `Sign up` becomes `Try again`, which
+  reuses that key, with a profile signed afresh from the form as it is then.
+  Only a node that has no community (`404`) or one that takes no requests closes
+  the dialog without a request. Only a request the node took (`200` or `202`)
+  marks the key as having asked; until then `<ss-join>` offers its form, which
+  sends the kept profile with the request.
 
 **The picture until admission.** The node's relay and Blossom server take
 nothing from a person outside the graph, so the picture is downscaled in the
