@@ -14,6 +14,7 @@ import { Composer } from "../components/Composer.tsx";
 import { EmptyState } from "../components/EmptyState.tsx";
 import { NoteItem } from "../components/NoteItem.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
+import { ReadAloudButton } from "../components/ReadAloud.tsx";
 import { Skeleton } from "../components/Spinner.tsx";
 import { toast } from "../components/Toast.tsx";
 import {
@@ -35,8 +36,10 @@ import { formatCount } from "../lib/format.ts";
 import { status } from "../lib/node.ts";
 import { parseEventId, toNote } from "../lib/nostr.ts";
 import { displayNameOf, useProfile } from "../lib/profiles.ts";
+import { noteListSource } from "../lib/read_aloud.ts";
 import { subscribe } from "../lib/relay.ts";
 import { navigate, useRoute } from "../lib/router.tsx";
+import { play } from "../lib/speech.ts";
 
 interface Loaded {
   thread: Thread;
@@ -239,7 +242,41 @@ export default function NoteView() {
       onClick={() => history.length > 1 ? history.back() : navigate("/")}
     />
   );
-  const header = <PageHeader title="Note" actions={back} />;
+  // Not offered for a note the view does not show (deleted, hidden).
+  const focus = data?.thread.focus;
+  const listen = focus && !hiddenNotes.value.has(focus.id) && (
+    <ReadAloudButton
+      look="icon"
+      label="Listen to this thread"
+      onStart={() => {
+        // What the view shows, top to bottom: the parents, the note, the
+        // replies. Hidden is checked as each note comes up, so a note
+        // deleted while reading is not read either.
+        const parents = data.thread.ancestors.flatMap((a) =>
+          "missing" in a ? [] : [a]
+        );
+        const replies = data.thread.replies.map((r) => r.note);
+        play(
+          noteListSource(
+            "Thread",
+            [...parents, focus, ...replies],
+            (n) => hiddenNotes.value.has(n.id),
+          ),
+        );
+      }}
+    />
+  );
+  const header = (
+    <PageHeader
+      title="Note"
+      actions={
+        <>
+          {listen}
+          {back}
+        </>
+      }
+    />
+  );
 
   if (!id) {
     return (

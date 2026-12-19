@@ -987,9 +987,9 @@ exchanges NIP-44-encrypted kind 24133 events with the signer over a relay.
 
 **Read aloud (`lib/speech.ts`, `lib/read_aloud.ts`, `lib/speech_text.ts`).** The
 browser's own speech synthesis (Web Speech API) reads an article, a list of
-articles (Reads, a profile's articles) or a note feed (Home, a profile, search
-results). Nothing is sent anywhere; in a browser without speech synthesis the
-buttons are not shown.
+articles (Reads, a profile's articles), a note feed (Home, a profile, search
+results) or a thread (the note view: parents, the note, its replies). Nothing is
+sent anywhere; in a browser without speech synthesis the buttons are not shown.
 
 - A _source_ hands the player one item at a time and loads the next page of the
   list with the same loader the list uses, so a feed is read past what is on

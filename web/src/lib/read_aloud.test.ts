@@ -6,6 +6,7 @@
  * @module
  */
 import { assertEquals, assertRejects } from "@std/assert";
+import type { NoteRow } from "./feed.ts";
 
 // `router.tsx`, loaded through `articles.ts`, touches `history` and `location`.
 Reflect.set(globalThis, "history", {
@@ -15,7 +16,8 @@ Reflect.set(globalThis, "history", {
 });
 Reflect.set(globalThis, "location", new URL("http://localhost:7777/"));
 
-const { pagedSource } = await import("./read_aloud.ts");
+const { noteListSource, pagedSource } = await import("./read_aloud.ts");
+const { seedProfile } = await import("./profiles.ts");
 
 interface Row {
   key: string;
@@ -100,4 +102,44 @@ Deno.test("a failed page is loaded again on the next call", async () => {
   await assertRejects(() => s.next(), Error, "node unavailable");
   assertEquals((await s.next())?.key, "r6");
   assertEquals(await readAll(s), ["r5", "r4", "r3", "r2", "r1", "r0"]);
+});
+
+const ID = (n: string) => n.repeat(64);
+
+function note(n: string, pubkey: string, content: string): NoteRow {
+  const id = ID(n);
+  return {
+    id,
+    pubkey,
+    createdAt: 0,
+    content,
+    tags: [["l", "en", "ISO-639-1"]],
+    kind: 1,
+    at: 0,
+    key: id,
+    replies: 0,
+    likes: 0,
+    reposts: 0,
+  } as NoteRow;
+}
+
+Deno.test("a thread is read in order, once, skipping notes hidden by then", async () => {
+  const alice = "a".repeat(64);
+  seedProfile({ pubkey: alice, name: "Alice" });
+  const notes = [
+    note("1", alice, "The parent"),
+    note("2", alice, "The note"),
+    note("3", alice, "A reply"),
+    note("4", alice, "Deleted while reading"),
+  ];
+  const hidden = new Set<string>();
+  const source = noteListSource("Thread", notes, (n) => hidden.has(n.id));
+  const first = await source.next();
+  assertEquals(first?.key, ID("1"));
+  assertEquals(first?.paragraphs, ["Alice wrote:", "The parent"]);
+  hidden.add(ID("4"));
+  assertEquals((await source.next())?.key, ID("2"));
+  assertEquals((await source.next())?.key, ID("3"));
+  assertEquals(await source.next(), null);
+  assertEquals(await source.next(), null);
 });
