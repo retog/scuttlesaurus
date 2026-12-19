@@ -61,27 +61,48 @@ export interface StatusDocument {
   blobFilter: BlobFilterStatus;
 }
 
-/** How long store statistics are reused, in milliseconds. */
-const STATS_TTL_MS = 10_000;
+/**
+ * How old store statistics may get before they are computed again, in
+ * milliseconds. Counting every triple and author is a full scan of the store
+ * (seconds on a graph of millions of triples), and `/api/status` is asked
+ * often: by the container health check every 30 s and by every open Network
+ * page every 5 s.
+ */
+export const STATS_TTL_MS = 300_000;
 
 /**
- * A function returning the store statistics, computed at most every
- * {@link STATS_TTL_MS}. A failed computation is not kept.
+ * A function returning the store statistics, computed at most every `ttlMs`
+ * and never twice at once. Only the first call waits for a computation; later
+ * calls get the last value at once, and an older one starts a computation in
+ * the background whose result the next call gets (stale-while-revalidate). A
+ * failed computation keeps the last value and is tried again on the next call.
  */
 export function cachedStats(
   events: EventStore,
   ttlMs = STATS_TTL_MS,
+  now: () => number = Date.now,
 ): () => Promise<StoreStats> {
-  let entry: { until: number; value: Promise<StoreStats> } | undefined;
-  return () => {
-    const now = Date.now();
-    if (entry !== undefined && entry.until > now) return entry.value;
-    const value = events.stats();
-    entry = { until: now + ttlMs, value };
-    value.catch(() => {
-      if (entry?.value === value) entry = undefined;
+  let last: { at: number; value: StoreStats } | undefined;
+  let running: Promise<StoreStats> | undefined;
+  const refresh = (): Promise<StoreStats> => {
+    running ??= events.stats().then(
+      (value) => {
+        last = { at: now(), value };
+        return value;
+      },
+    ).finally(() => {
+      running = undefined;
     });
-    return value;
+    return running;
+  };
+  return () => {
+    if (last === undefined) return running ?? refresh();
+    if (now() - last.at >= ttlMs && running === undefined) {
+      refresh().catch(() => {
+        // Kept the last value; the next call tries again.
+      });
+    }
+    return Promise.resolve(last.value);
   };
 }
 

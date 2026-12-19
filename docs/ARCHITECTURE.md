@@ -696,6 +696,13 @@ answered for CORS preflight.
 | `POST /api/authors/fetch` | owner, NIP-98 | `{ pubkey: <npub or hex> }`: fetches their profile, follow and relay lists and latest 50 posts from the bootstrap relays and stores them; then, unless kept already, adds them to `replication.pinned` and raises `replication.maxAuthors` by one (unless locked or at 100,000). A muted author is a 409; opaque blob notes are not stored. Answers `{ pubkey, pinned, maxAuthors, found, stored }` |
 | `POST /api/authors/unpin` | owner, NIP-98 | `{ pubkey }`: removes them from `replication.pinned` and lowers `replication.maxAuthors` by one (unless locked). Answers `{ pubkey, unpinned, maxAuthors }`                                                                                                                                                                                                                                         |
 
+`stats` in `/api/status` (`{ events, triples, authors }`) counts every triple
+and every author, a full scan of the store, so it is not computed per request:
+the first request waits for a count, later ones get the last count at once, and
+one older than five minutes (`STATS_TTL_MS` in `src/http/status.ts`) is counted
+again in the background for the requests after it. The container health check
+(every 30 s) and an open Network page (every 5 s) both ask for the status.
+
 `owner` is the hex public key, or `null`. NIP-98 authorization is a kind 27235
 event in the `Authorization: Nostr <base64>` header, signed by the owner.
 
