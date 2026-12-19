@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import {
   speakMarkdownMath,
   speakMath,
@@ -77,4 +77,71 @@ Deno.test("in Markdown, formulas are said and code is left alone", () => {
 
 Deno.test("formulas do not count for telling the language", () => {
   assertEquals(withoutMath("Sei \\(x \\in A\\) gegeben"), "Sei   gegeben");
+});
+
+Deno.test("review: Markdown is said once, code and escapes stay", () => {
+  assertEquals(
+    markdownSpeechText("Text `a $b` and $c$ and `d$` end", nameOf),
+    ["Text a $b and c and d$ end"],
+  );
+  assertEquals(markdownSpeechText("Literal \\$x\\$ here", nameOf), [
+    "Literal $x$ here",
+  ]);
+  assertEquals(markdownSpeechText("**$x$** bold and *$y$*", nameOf), [
+    "x bold and y",
+  ]);
+  assertEquals(
+    markdownSpeechText("[link $x$](https://e.com/$y$)", nameOf),
+    ["link x"],
+  );
+});
+
+Deno.test("review: hostile nesting does not crash", () => {
+  const deep = "\\(" + "{".repeat(5000) + "x\\)";
+  assertEquals(noteSpeechText(deep, nameOf), "(formula)");
+});
+
+Deno.test("review: cashtags, shell variables and prose brackets stay", () => {
+  assertEquals(speakMath("$BTC/$ETH ratio"), "$BTC/$ETH ratio");
+  assertEquals(speakMath("echo $HOME/$USER"), "echo $HOME/$USER");
+  assertEquals(speakMath("$BTC,$ETH"), "$BTC,$ETH");
+  assertEquals(
+    speakMarkdownMath("Footnote \\[citation needed\\]"),
+    "Footnote \\[citation needed\\]",
+  );
+  assertEquals(speakMath("so \\(x\\) and \\((x,y)\\)"), "so x and x, y");
+  assertEquals(
+    speakMath("$5 or $6, $20,000 and $30k"),
+    "$5 or $6, $20,000 and $30k",
+  );
+  assertEquals(speakMath("and $x$ and $y$."), "and x and y.");
+});
+
+Deno.test("review: URLs in notes are not searched for formulas", () => {
+  assertEquals(
+    noteSpeechText("see https://e.com/$y$ and $z^2$", nameOf),
+    "see (link to e.com) and z squared",
+  );
+});
+
+Deno.test("review: a long line of dollars is fast", () => {
+  const t0 = performance.now();
+  speakMath("$" + "\\$".repeat(40000));
+  assert(performance.now() - t0 < 500);
+});
+
+Deno.test("review: better wordings", () => {
+  const cases: [string, string][] = [
+    ["\\frac12", "1 over 2"],
+    ["\\lim_{x\\to0} f(x)", "the limit as x approaches 0, of f of x"],
+    ["f'(x)", "f prime of x"],
+    ["\\sqrt[4]{x}", "the 4th root of x"],
+    ["\\sqrt[n]{x}", "the n-th root of x"],
+    ["\\sqrt[2]{x}", "the square root of x"],
+    ["\\log_2 n", "log base 2 of n"],
+    ["\\langle x \\rangle", "x"],
+    ["\\hbar", "h bar"],
+  ];
+  for (const [tex, words] of cases) assertEquals(texToWords(tex), words, tex);
+  assertEquals(speakMath("the $x$'s and $f$-vector"), "the x's and f-vector");
 });

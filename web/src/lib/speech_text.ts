@@ -60,9 +60,30 @@ function speakToken(token: Token, nameOf: NameOf): string {
  * "(quoted note)", formulas words ("x squared"). Line breaks are kept.
  */
 export function noteSpeechText(content: string, nameOf: NameOf): string {
-  return tidy(
-    tokenize(speakMath(content)).map((t) => speakToken(t, nameOf)).join(""),
-  );
+  return speakContent(content, nameOf, true);
+}
+
+/**
+ * Tokens said one by one. With `math`, formulas in the text between links,
+ * mentions and hashtags are said as words; a URL is never searched for one.
+ */
+function speakContent(content: string, nameOf: NameOf, math: boolean): string {
+  const out: string[] = [];
+  let text = "";
+  const flush = () => {
+    out.push(math ? speakMath(text) : text);
+    text = "";
+  };
+  for (const token of tokenize(content)) {
+    if (token.type === "text" || token.type === "newline") {
+      text += speakToken(token, nameOf);
+    } else {
+      flush();
+      out.push(speakToken(token, nameOf));
+    }
+  }
+  flush();
+  return tidy(out.join(""));
 }
 
 const ENTITIES: Record<string, string> = {
@@ -195,7 +216,8 @@ export function markdownSpeechText(
   nameOf: NameOf,
 ): string[] {
   return blocks(lexer.lexer(speakMarkdownMath(markdown)))
-    .map((p) => noteSpeechText(p, nameOf))
+    // Formulas were said before lexing; what is left are no formulas.
+    .map((p) => speakContent(p, nameOf, false))
     .filter((p) => p !== "");
 }
 

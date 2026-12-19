@@ -1004,8 +1004,11 @@ sent anywhere; in a browser without speech synthesis the buttons are not shown.
   "y squared equals x cubed plus a x", in English like the player's other notes.
   Covered are operators and relations, powers and indices, fractions, roots,
   sums, Greek letters, fonts and text; an unknown command is said by its name.
-  In Markdown this happens before lexing, outside code. Formulas do not count
-  when the language is detected.
+  Cashtags and shell variables (`$BTC/$ETH`) and escaped brackets around prose
+  stay text; a single-dollar formula is at most 300 characters, and groups nest
+  at most 64 deep (deeper is said as "formula"). In Markdown this happens once,
+  before lexing, outside code, escaped dollars and link destinations; in a note,
+  URLs are never searched. Formulas do not count when the language is detected.
 - The text is spoken in chunks of a sentence or a few (at most 160 characters,
   fewer below normal speed), because browsers stall on long utterances. Pausing
   cancels the synthesizer and resuming repeats the current chunk, since

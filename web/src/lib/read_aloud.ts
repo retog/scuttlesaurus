@@ -9,7 +9,7 @@ import type { NoteRow } from "./feed.ts";
 import { detectLanguage } from "./language.ts";
 import { articlePath, notePath, tokenize } from "./nostr.ts";
 import { displayNameOf, loadProfile, prefetchProfile } from "./profiles.ts";
-import { withoutMath } from "./speech_math.ts";
+import { speakMath, withoutMath } from "./speech_math.ts";
 import type { SpeechItem, SpeechSource } from "./speech.ts";
 import {
   markdownSpeechText,
@@ -72,7 +72,7 @@ function writtenText(content: string): string {
 export function withoutAnnotations(text: string): string {
   return text
     .replace(
-      /\((?:link(?: to [^)]*)?|image(?:: [^)]*)?|video|quoted note|linked article|code example|no text)\)/g,
+      /\((?:link(?: to [^)]*)?|image(?:: [^)]*)?|video|quoted note|linked article|code example|no text|formula)\)/g,
       " ",
     )
     .replace(/\bhashtag \S+/g, " ");
@@ -134,7 +134,11 @@ export async function articleItem(
   return withLanguage({
     key: article.naddr,
     label: article.title,
-    paragraphs: [...head, `By ${nameOf(article.pubkey)}.`, ...text],
+    paragraphs: [
+      ...head.map(speakMath),
+      `By ${nameOf(article.pubkey)}.`,
+      ...text,
+    ],
     path: articlePath(article.naddr),
   }, articleWords(head, body));
 }

@@ -64,7 +64,6 @@ const WORDS: Record<string, string> = {
   exists: "there exists",
   partial: "partial",
   nabla: "nabla",
-  lim: "the limit of",
   bmod: "mod",
   mod: "modulo",
   log: "log",
@@ -88,6 +87,16 @@ const WORDS: Record<string, string> = {
   "%": "percent",
   "!": "factorial",
   "|": "",
+  mid: "such that",
+  langle: "",
+  rangle: "",
+  lvert: "",
+  rvert: "",
+  lVert: "",
+  rVert: "",
+  vert: "",
+  hbar: "h bar",
+  ell: "l",
   // spacing, sizing and grouping
   ",": "",
   ";": "",
@@ -218,6 +227,18 @@ function lex(tex: string): Tok[] {
   return out;
 }
 
+/** "square", "cube", "4th", "n-th" for `\sqrt[n]`. */
+function rootName(n: string): string {
+  if (n === "" || n === "2") return "square";
+  if (n === "3") return "cube";
+  if (!/^\d+$/.test(n)) return `${n}-th`;
+  const teen = /1\d$/.test(n);
+  const suffix = teen
+    ? "th"
+    : { "1": "st", "2": "nd", "3": "rd" }[n.at(-1)!] ?? "th";
+  return n + suffix;
+}
+
 /** A part of more than one word gets a pause after it. */
 function clause(words: string[]): string[] {
   return words.length > 1 ? [...words, ","] : words;
@@ -233,13 +254,27 @@ function power(exp: string[]): string[] {
   return ["to the power", ...clause(exp)];
 }
 
+/** How deep groups may nest before a formula is given up on. */
+const MAX_DEPTH = 64;
+
 /** Turns lexed TeX into words; `pos` is shared so that groups can recurse. */
 class Reader {
   pos = 0;
+  depth = 0;
   constructor(readonly toks: Tok[]) {}
 
   /** The words of everything up to the end or the closing `until`. */
   sequence(until?: string): string[] {
+    // Groups nest by recursion; a hostile note must not exhaust the stack.
+    if (++this.depth > MAX_DEPTH) throw new RangeError("formula too deep");
+    try {
+      return this.#sequence(until);
+    } finally {
+      this.depth--;
+    }
+  }
+
+  #sequence(until?: string): string[] {
     const words: string[] = [];
     while (this.pos < this.toks.length) {
       const t = this.toks[this.pos];
@@ -260,7 +295,17 @@ class Reader {
       this.pos++;
       return this.sequence("}");
     }
+    // \frac12 is one half: an argument without braces is one digit.
+    if (t.kind === "char" && /[0-9]/.test(t.ch)) {
+      this.pos++;
+      return [t.ch];
+    }
     return this.atom([]);
+  }
+
+  peekChar(ch: string): boolean {
+    const t = this.toks[this.pos];
+    return t?.kind === "char" && t.ch === ch;
   }
 
   /** An optional `[…]` argument, as in `\sqrt[3]{x}`. */
@@ -287,7 +332,7 @@ class Reader {
       // f(x) is "f of x"; other brackets only group.
       const prev = this.toks[this.pos - 2];
       const of = before.length > 0 && prev?.kind === "char" &&
-        /^[A-Za-z]$/.test(prev.ch);
+        /^[A-Za-z']$/.test(prev.ch);
       return of ? ["of"] : [];
     }
     if (ch === ")" || ch === "[" || ch === "]" || ch === "&") return [];
@@ -318,8 +363,7 @@ class Reader {
       const index = this.optional();
       const body = clause(this.argument());
       if (!index) return ["the square root of", ...body];
-      const n = index.join(" ");
-      return [`the ${n === "3" ? "cube" : `${n}th`} root of`, ...body];
+      return [`the ${rootName(index.join(" "))} root of`, ...body];
     }
     if (name === "sum" || name === "prod" || name === "int") {
       // Limits: \sum_{i=1}^{n} is "the sum from i equals 1 to n of".
@@ -346,6 +390,19 @@ class Reader {
         ", of",
       ];
     }
+    if (name === "lim") {
+      // \lim_{x \to 0} f is "the limit as x approaches 0, of f".
+      if (this.peekChar("_")) {
+        this.pos++;
+        const under = this.argument().map((w) => w === "to" ? "approaches" : w);
+        return ["the limit as", ...under, ", of"];
+      }
+      return ["the limit of"];
+    }
+    if (name === "log" && this.peekChar("_")) {
+      this.pos++;
+      return ["log base", ...this.argument(), "of"];
+    }
     if (name === "pmod") return [", modulo", ...this.argument()];
     if (name === "binom") {
       const n = this.argument();
@@ -369,7 +426,13 @@ class Reader {
 
 /** One formula (without its delimiters) as words. */
 export function texToWords(tex: string): string {
-  return new Reader(lex(tex)).sequence().join(" ")
+  let words: string[];
+  try {
+    words = new Reader(lex(tex)).sequence();
+  } catch {
+    return "(formula)";
+  }
+  return words.join(" ")
     .replace(/\s+,/g, ",")
     .replace(/,(\s*,)+/g, ",")
     .replace(/^[\s,]+|[\s,]+$/g, "")
@@ -380,10 +443,36 @@ export function texToWords(tex: string): string {
  * Formulas in a text: display `\[ … \]` and `$$ … $$`, inline `\( … \)` and
  * `$ … $`. A `$ … $` counts only as in Pandoc: no blank just inside either
  * dollar and no digit right after the closing one, so "$5 and $10" stays
- * money.
+ * money; it is at most 300 characters long and on one line, so that a long
+ * line of dollars costs no more than a short one.
  */
 const MATH =
-  /\\\[([\s\S]+?)\\\]|\$\$([\s\S]+?)\$\$|\\\(([\s\S]+?)\\\)|\$(?=[^\s$])((?:\\\$|[^$\n])+?)(?<=[^\s\\])\$(?!\d)/g;
+  /\\\[([\s\S]+?)\\\]|\$\$([\s\S]+?)\$\$|\\\(([\s\S]+?)\\\)|\$(?=[^\s$])((?:\\\$|[^$\n]){1,300}?)(?<=[^\s\\])\$(?!\d)/g;
+
+/**
+ * Something only TeX has: a command, a power or index, a sign, a digit. A
+ * bracketed match with none of these but two words is prose.
+ */
+const TEX_LIKE = /[\\^_=+\-<>{}0-9]/;
+
+/**
+ * Whether a match is no formula after all: `\[citation needed\]` (an escaped
+ * bracket in Markdown prose), or `$BTC/$ETH` and `$HOME/$USER` (cashtags and
+ * shell variables, where the closing dollar opens the next word).
+ */
+function notMath(
+  m: string,
+  bracketed: string | undefined,
+  dollar: string | undefined,
+  after: string,
+): boolean {
+  if (
+    bracketed !== undefined && !TEX_LIKE.test(bracketed) &&
+    /[A-Za-z]{2,}\s+[A-Za-z]{2,}/.test(bracketed)
+  ) return true;
+  return dollar !== undefined && /[A-Za-z0-9_{]/.test(after) &&
+    /[^A-Za-z0-9]$/.test(dollar) && m.length > 2;
+}
 
 /** The text with each formula replaced by what `say` makes of its TeX. */
 function replaceMath(
@@ -392,22 +481,23 @@ function replaceMath(
 ): string {
   return text.replace(
     MATH,
-    (m, display, display2, inline, dollar, at: number, all: string) =>
-      say(
-        display ?? display2 ?? inline ?? dollar,
-        all[at - 1] ?? "",
-        all[at + m.length] ?? "",
-      ),
+    (m, display, display2, inline, dollar, at: number, all: string) => {
+      const before = all[at - 1] ?? "";
+      const after = all[at + m.length] ?? "";
+      if (notMath(m, display ?? inline, dollar, after)) return m;
+      return say(display ?? display2 ?? inline ?? dollar, before, after);
+    },
   );
 }
 
 /** The text with its formulas said as words. */
 export function speakMath(text: string): string {
-  // Set off from the words around, not from a following comma or stop.
+  // Set off from the words around, but not from a following comma or stop,
+  // nor from emphasis or code marks, whose meaning hangs on what touches them.
   return replaceMath(text, (tex, before, after) => {
     const words = texToWords(tex);
-    const pre = before && !/\s/.test(before) ? " " : "";
-    const post = after && !/[\s.,;:!?)]/.test(after) ? " " : "";
+    const pre = before && !/[\s*_~`(]/.test(before) ? " " : "";
+    const post = after && !/[\s.,;:!?)*_~`'-]/.test(after) ? " " : "";
     return pre + words + post;
   });
 }
@@ -420,15 +510,20 @@ export function withoutMath(text: string): string {
   return replaceMath(text, () => " ");
 }
 
-/** Code (fenced or inline), which may hold dollars but is no math. */
-const CODE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)/;
+/**
+ * What is left as it is in Markdown: code (fenced or inline), which may hold
+ * dollars but is no math, escaped dollars, link destinations and URLs.
+ */
+const UNTOUCHED =
+  /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`|\\\$|\]\([^)\s]*\)|<[a-z][a-z0-9+.-]*:[^>\s]*>|\b(?:https?|nostr):[^\s<>()]+)/i;
 
 /**
  * {@link speakMath} for Markdown, before it is lexed (Markdown would take
- * `\(` and `\[` as escapes and `_` as emphasis). Code is left alone.
+ * `\(` and `\[` as escapes and `_` as emphasis). Code, escaped dollars, link
+ * destinations and URLs are left alone.
  */
 export function speakMarkdownMath(markdown: string): string {
-  return markdown.split(CODE).map((part, i) =>
+  return markdown.split(UNTOUCHED).map((part, i) =>
     i % 2 === 1 ? part : speakMath(part)
   ).join("");
 }
