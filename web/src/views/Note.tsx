@@ -14,6 +14,7 @@ import { Composer } from "../components/Composer.tsx";
 import { EmptyState } from "../components/EmptyState.tsx";
 import { NoteItem } from "../components/NoteItem.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
+import { ReadAloudButton } from "../components/ReadAloud.tsx";
 import { Skeleton } from "../components/Spinner.tsx";
 import { toast } from "../components/Toast.tsx";
 import {
@@ -35,8 +36,10 @@ import { formatCount } from "../lib/format.ts";
 import { status } from "../lib/node.ts";
 import { parseEventId, toNote } from "../lib/nostr.ts";
 import { displayNameOf, useProfile } from "../lib/profiles.ts";
+import { noteListSource } from "../lib/read_aloud.ts";
 import { subscribe } from "../lib/relay.ts";
 import { navigate, useRoute } from "../lib/router.tsx";
+import { play } from "../lib/speech.ts";
 
 interface Loaded {
   thread: Thread;
@@ -239,7 +242,31 @@ export default function NoteView() {
       onClick={() => history.length > 1 ? history.back() : navigate("/")}
     />
   );
-  const header = <PageHeader title="Note" actions={back} />;
+  const focus = data?.thread.focus;
+  const listen = focus && (
+    <ReadAloudButton
+      look="icon"
+      label="Listen to this note and its replies"
+      onStart={() => {
+        const hidden = hiddenNotes.value;
+        const replies = data.thread.replies
+          .map((r) => r.note)
+          .filter((n) => !hidden.has(n.id));
+        play(noteListSource("Note", [focus, ...replies]));
+      }}
+    />
+  );
+  const header = (
+    <PageHeader
+      title="Note"
+      actions={
+        <>
+          {listen}
+          {back}
+        </>
+      }
+    />
+  );
 
   if (!id) {
     return (

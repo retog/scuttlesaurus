@@ -271,6 +271,28 @@ export function noteFeedSource(
   });
 }
 
+/**
+ * Reads a fixed list of notes in order: a thread view's note, then its
+ * replies. The names of everyone in the list are loaded before the first.
+ */
+export function noteListSource(
+  title: string,
+  notes: readonly NoteRow[],
+): SpeechSource {
+  let nameOf: NameOf | undefined;
+  return pagedSource<NoteRow>(title, {
+    load: () => Promise.resolve([]),
+    cursorOf: (n) => n.at,
+    keyOf: (n) => n.key,
+    pageSize: 1,
+    first: notes,
+    toItem: async (note) => {
+      nameOf ??= await namesFor(notes.flatMap(notePeople));
+      return withLanguage(noteItem(note, nameOf), writtenText(note.content));
+    },
+  });
+}
+
 /** Reads a list of articles one after the other, each in full. */
 export function articleListSource(
   title: string,
