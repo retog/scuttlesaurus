@@ -913,6 +913,25 @@ replication stops fetching them. The feeds (`components/NoteFeed.tsx`) hide
 notes and reposts by people on the signed-in person's public mute list, except
 on the muted person's own profile.
 
+**Reposts.** A note shows once per day in a feed (Home, a profile;
+`lib/repost_groups.ts`). Its card stays where the note first appeared in the
+feed: the note itself when the feed shows it, else its first repost. Reposts of
+the same note in the 24 hours after that only add their reposter to the card's
+line, so the order of the feed never changes when somebody reposts. The line
+names the newest reposters first, so a new name shows, and at most two of them:
+"Reposted by Alice, Bob and 4 others", where "4 others" opens the full list. A
+person who reposted twice is named once. A repost after the window opens a new
+card at its own place, because reposting an old note is a deliberate call for
+attention. The window is anchored at the first appearance, so a chain of reposts
+cannot stretch one card for ever. Each page of the feed reads every appearance
+of its notes in the same feed (the note and all its reposts, restricted to the
+feed's people) in one more query, so the groups depend on the data, not on how
+far the reader has scrolled. An entry that joins an earlier card stays in the
+list for paging but is not shown. A repost received live on Home joins a card on
+screen whose window it falls in, instead of a "new notes" entry. Reposts taken
+back and reposters the viewer mutes are left out of the line, and the card goes
+when none is left.
+
 **Settings and profiles for sites.** For the owner, the settings page has a
 section for discussions (`components/DiscussionSettings.tsx`: origins, visitor
 comments, proof of work, how long held comments and the log are kept, erasing
@@ -1013,7 +1032,8 @@ sent anywhere; in a browser without speech synthesis the buttons are not shown.
 - Each item becomes plain text: Markdown loses its markup, code blocks are
   announced rather than read, mentions become names, links become "link to
   host", media "image" or "video". A note starts with "Alice wrote:", "Alice
-  replied:" or "Bob reposted Alice:".
+  replied:", "Bob reposted Alice:" or, for grouped reposts, "Bob, Carol and 3
+  others reposted Alice:".
 - Formulas (`lib/speech_math.ts`) are said as words: TeX between `\( \)`,
   `\[ \]`, `$$ $$` or `$ $` (Pandoc's rule, so "$5 and $10" stays money) becomes
   "y squared equals x cubed plus a x", in English like the player's other notes.

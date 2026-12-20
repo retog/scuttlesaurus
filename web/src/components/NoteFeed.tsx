@@ -3,7 +3,8 @@
  * {@link NoteItem}s (counts, like / repost / reply / delete wired), loaded as
  * the reader scrolls. The Home, Search and Profile views use it. Notes by
  * people on the signed-in person's mute list, and reposts by them, are not
- * shown (`lib/mutes.ts`), except where `showMuted` says so.
+ * shown (`lib/mutes.ts`), except where `showMuted` says so. Reposts of the
+ * same note within a day share one card (`lib/repost_groups.ts`).
  *
  * @module
  */
@@ -12,7 +13,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { hiddenNotes, loadStats } from "../lib/actions.ts";
 import type { NoteRow } from "../lib/feed.ts";
 import { isMutedByViewer } from "../lib/mutes.ts";
-import { NoteItem } from "./NoteItem.tsx";
+import { NoteItem, shownReposts } from "./NoteItem.tsx";
 import { noteFeedSource } from "../lib/read_aloud.ts";
 import { play } from "../lib/speech.ts";
 import { PagedList } from "./PagedList.tsx";
@@ -72,13 +73,15 @@ function firstVisible(
   return undefined;
 }
 
+// An entry that joined an earlier card is not shown; a repost card goes when
+// none of its reposts is left to name (all taken back, or by muted people).
 const deleted = (note: NoteRow) =>
-  hiddenNotes.value.has(note.id) ||
-  (note.repostedBy !== undefined && hiddenNotes.value.has(note.repostedBy.id));
+  note.groupedInto !== undefined || hiddenNotes.value.has(note.id) ||
+  (note.repostedBy !== undefined && shownReposts(note, true).length === 0);
 
 const deletedOrMuted = (note: NoteRow) =>
   deleted(note) || isMutedByViewer(note.pubkey) ||
-  (note.repostedBy !== undefined && isMutedByViewer(note.repostedBy.pubkey));
+  (note.repostedBy !== undefined && shownReposts(note).length === 0);
 
 /**
  * Infinite feed of notes. The next page is requested when the end of the list
@@ -124,7 +127,7 @@ export function NoteFeed(props: NoteFeedProps) {
         keyOf={(note) => note.key}
         cursorOf={(note) => note.at}
         hidden={hidden}
-        render={(note) => <NoteItem note={note} />}
+        render={(note) => <NoteItem note={note} showMuted={props.showMuted} />}
         onPage={(rows) => void loadStats(rows.map((n) => n.id))}
         class="note-feed"
       />

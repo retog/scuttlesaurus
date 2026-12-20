@@ -16,7 +16,9 @@ Reflect.set(globalThis, "history", {
 });
 Reflect.set(globalThis, "location", new URL("http://localhost:7777/"));
 
-const { noteListSource, pagedSource } = await import("./read_aloud.ts");
+const { noteItem, noteListSource, pagedSource, reposterNames } = await import(
+  "./read_aloud.ts"
+);
 const { seedProfile } = await import("./profiles.ts");
 
 interface Row {
@@ -142,4 +144,31 @@ Deno.test("a thread is read in order, once, skipping notes hidden by then", asyn
   assertEquals((await source.next())?.key, ID("3"));
   assertEquals(await source.next(), null);
   assertEquals(await source.next(), null);
+});
+
+Deno.test("a grouped repost names the newest reposters first, then the others", () => {
+  const name = (pk: string) => pk.toUpperCase();
+  assertEquals(reposterNames(["bob"], name), "BOB");
+  assertEquals(reposterNames(["bob", "carol"], name), "BOB and CAROL");
+  assertEquals(
+    reposterNames(["bob", "carol", "dave"], name),
+    "BOB, CAROL and DAVE",
+  );
+  assertEquals(
+    reposterNames(["bob", "carol", "dave", "erin", "fred"], name),
+    "BOB, CAROL and 3 others",
+  );
+  const [alice, bob, carol] = ["a", "b", "c"].map((c) => c.repeat(64));
+  const names = new Map([[alice, "Alice"], [bob, "Bob"], [carol, "Carol"]]);
+  const grouped = {
+    ...note("9", alice, "Hello"),
+    reposters: [
+      { id: "r2", pubkey: carol, createdAt: 2 },
+      { id: "r1", pubkey: bob, createdAt: 1 },
+    ],
+  };
+  assertEquals(
+    noteItem(grouped, (pk) => names.get(pk) ?? pk).paragraphs[0],
+    "Carol and Bob reposted Alice:",
+  );
 });

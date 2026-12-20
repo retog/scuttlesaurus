@@ -6,6 +6,7 @@
  */
 import { type ArticleRow, bodyWithoutTitle, fetchArticle } from "./articles.ts";
 import type { NoteRow } from "./feed.ts";
+import { repostsOf, SHOWN_REPOSTERS } from "./repost_groups.ts";
 import { detectLanguage } from "./language.ts";
 import { articlePath, notePath, tokenize } from "./nostr.ts";
 import { displayNameOf, loadProfile, prefetchProfile } from "./profiles.ts";
@@ -94,16 +95,40 @@ function articleWords(head: string[], body: string): string {
 function notePeople(note: NoteRow): string[] {
   return [
     note.pubkey,
-    ...(note.repostedBy ? [note.repostedBy.pubkey] : []),
+    ...repostsOf(note).slice(0, SHOWN_REPOSTERS + 1).map((r) => r.pubkey),
     ...mentioned(note.content),
   ];
 }
 
-/** The speech of a note: "Alice wrote: …", "Bob reposted Alice: …". */
+/** "Bob", "Bob and Carol", "Bob, Carol and Dave", "Bob, Carol and 3 others". */
+export function reposterNames(
+  pubkeys: readonly string[],
+  nameOf: NameOf,
+): string {
+  const named = pubkeys.length === SHOWN_REPOSTERS + 1
+    ? pubkeys
+    : pubkeys.slice(0, SHOWN_REPOSTERS);
+  const rest = pubkeys.length - named.length;
+  const names = named.map(nameOf);
+  if (rest > 0) {
+    return `${names.join(", ")} and ${rest} ${rest === 1 ? "other" : "others"}`;
+  }
+  return names.length <= 1
+    ? names.join("")
+    : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+/**
+ * The speech of a note: "Alice wrote: …", "Bob reposted Alice: …",
+ * "Bob, Carol and 3 others reposted Alice: …".
+ */
 export function noteItem(note: NoteRow, nameOf: NameOf): SpeechItem {
   const author = nameOf(note.pubkey);
-  const intro = note.repostedBy
-    ? `${nameOf(note.repostedBy.pubkey)} reposted ${author}:`
+  const reposts = repostsOf(note);
+  const intro = reposts.length > 0
+    ? `${
+      reposterNames(reposts.map((r) => r.pubkey), nameOf)
+    } reposted ${author}:`
     : note.replyTo
     ? `${author} replied:`
     : `${author} wrote:`;
