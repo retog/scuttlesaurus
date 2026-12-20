@@ -125,9 +125,23 @@ Deno.test("review: URLs in notes are not searched for formulas", () => {
 });
 
 Deno.test("review: a long line of dollars is fast", () => {
-  const t0 = performance.now();
-  speakMath("$" + "\\$".repeat(40000));
-  assert(performance.now() - t0 < 500);
+  // The time is compared with that of a line a quarter as long rather than
+  // with a fixed limit, which a slow or busy CI runner can overrun. Linear
+  // work takes about four times as long; the quadratic backtracking this
+  // guards against, sixteen times. The fastest of a few runs evens out noise.
+  const fastest = (dollars: number) => {
+    const text = "$" + "\\$".repeat(dollars);
+    let best = Infinity;
+    for (let i = 0; i < 5; i++) {
+      const t0 = performance.now();
+      speakMath(text);
+      best = Math.min(best, performance.now() - t0);
+    }
+    return best;
+  };
+  fastest(1000); // warm up the JIT
+  const ratio = fastest(20000) / Math.max(fastest(5000), 0.5);
+  assert(ratio < 8, `4× the dollars took ${ratio.toFixed(1)}× as long`);
 });
 
 Deno.test("review: better wordings", () => {
