@@ -124,8 +124,8 @@ function Panel(
       return (
         <ArticleList
           resetKey={key}
-          loadPage={(until, limit) =>
-            fetchArticles({ scope: "network", author: pubkey, until, limit })}
+          loadPage={(after, limit) =>
+            fetchArticles({ scope: "network", author: pubkey, after, limit })}
           readAloudTitle={`${name} · Articles`}
           empty={{
             title: isMine

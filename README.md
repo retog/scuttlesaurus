@@ -217,7 +217,7 @@ discussions, run a LibreTranslate server next to the node and set
   million triples. A node with the default limits stays well below a million
   triples. Larger nodes should use a SPARQL endpoint.
 - A deletion request stops an event being served, and deleted blob files are
-  removed. The event itself stays in the append-only log.
+  removed. The event itself stays in the log.
 - There are no zaps and no legacy direct messages (NIP-04). The node does not
   fetch private messages from other relays itself; the web client does, when
   asked, and keeps them at the node (see

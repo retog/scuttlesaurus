@@ -140,8 +140,8 @@ export default function ReadsView() {
       </div>
       <ArticleList
         resetKey={`${scope}|${viewer ?? ""}|${tag ?? ""}`}
-        loadPage={(until, limit) =>
-          fetchArticles({ scope, viewer, tag, until, limit })}
+        loadPage={(after, limit) =>
+          fetchArticles({ scope, viewer, tag, after, limit })}
         readAloudTitle={tag ? `Reads · #${tag}` : "Reads"}
         empty={empty}
       />

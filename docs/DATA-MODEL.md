@@ -9,11 +9,22 @@ machine-readable description is in [`vocab/nostr.ttl`](../vocab/nostr.ttl).
 
 ## The graph only grows
 
-No triple of an event or its bookkeeping is ever removed or changed. The storage
-interface (`TripleStore` in [`src/types.ts`](../src/types.ts)) has one write
-operation for them, `insert`. The only other one, `replaceGraph`, serves a cache
-the node can always recompute and is kept in a named graph of its own (see
-[The social graph snapshot](#the-social-graph-snapshot)).
+A running node never removes or changes a triple of an event or its bookkeeping.
+The storage interface (`TripleStore` in [`src/types.ts`](../src/types.ts)) has
+one write operation for them, `insert`. The only other one, `replaceGraph`,
+serves a cache the node can always recompute and is kept in a named graph of its
+own (see [The social graph snapshot](#the-social-graph-snapshot)).
+
+What changes existing triples is a migration, run with the node stopped, when
+the mapping from events to triples is corrected: it rewrites the triples the old
+mapping derived so that they match what the new one writes for the same event.
+The events themselves (`nostr:sig`, `nostr:tags`, the content) and the
+bookkeeping are never touched, so everything that was true of an event stays
+true. The migrations so far:
+
+| Script                          | Corrects                                                         |
+| ------------------------------- | ---------------------------------------------------------------- |
+| `scripts/remap-published-at.ts` | `nostr:publishedAt` stored in milliseconds, rewritten in seconds |
 
 Nostr, however, has events that replace or retract earlier ones. These are
 expressed by _adding_ knowledge:
@@ -38,8 +49,8 @@ Consequences:
   a moderator removed ([SITES.md](SITES.md#211-admission-and-removal)).
 - Persistence is an append-only log of N-Triples in the embedded store, and a
   directory of N-Triples files in the QLever store, where a merge replaces a
-  day's files with one file holding the same triples. See
-  [ARCHITECTURE.md](ARCHITECTURE.md#storage-srcstore).
+  day's files with one file holding the same triples. Only a migration rewrites
+  them. See [ARCHITECTURE.md](ARCHITECTURE.md#storage-srcstore).
 
 ## IRIs
 
@@ -185,6 +196,12 @@ A kind 1 event with `nostr:replyTo` is a reply; one without is a top-level note.
 | 10002 (NIP-65)               | `r` tag without marker, or `read`  | `nostr:readRelay`     | Relay IRI |
 |                              | `r` tag without marker, or `write` | `nostr:writeRelay`    | Relay IRI |
 | 10063 (BUD-03)               | `server` tag                       | `nostr:blossomServer` | IRI       |
+
+A `published_at` above 10^11 is taken to be in milliseconds (some clients write
+it so, against NIP-23) and stored in whole seconds, rounded down; the event
+keeps the tag as written. Values stored before this rule are converted by a
+[migration](#the-graph-only-grows)
+([INSTALL.md](INSTALL.md#article-dates-in-milliseconds)).
 
 Profile JSON that does not parse, and fields of the wrong type, are ignored. A
 value mapped to an IRI is written only if it is an absolute `http:`, `https:`,

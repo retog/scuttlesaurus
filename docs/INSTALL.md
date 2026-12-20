@@ -42,13 +42,13 @@ it with Ctrl+C.
 Everything the node keeps is in one directory, `./data` by default. Set
 `DATA_DIR` to put it elsewhere.
 
-| File / directory  | Contents                                                                            |
-| ----------------- | ----------------------------------------------------------------------------------- |
-| `graph.nt`        | The RDF graph as N-Triples. An append-only log: lines are only ever added.          |
-| `blobs/`          | Media files, named by their SHA-256.                                                |
-| `config.json`     | Settings changed in the setup screen or the settings page.                          |
-| `sync-state.json` | How far each author's events have been fetched, so a restart does not refetch them. |
-| `moderation.json` | Comments held for moderation, join requests and the moderation log.                 |
+| File / directory  | Contents                                                                                        |
+| ----------------- | ----------------------------------------------------------------------------------------------- |
+| `graph.nt`        | The RDF graph as N-Triples. An append-only log while the node runs; a migration may rewrite it. |
+| `blobs/`          | Media files, named by their SHA-256.                                                            |
+| `config.json`     | Settings changed in the setup screen or the settings page.                                      |
+| `sync-state.json` | How far each author's events have been fetched, so a restart does not refetch them.             |
+| `moderation.json` | Comments held for moderation, join requests and the moderation log.                             |
 
 To back up the node, stop it and copy the whole directory. To restore, copy the
 directory back and start the node.
@@ -421,8 +421,9 @@ These settings must agree with qlever-dir's:
   `/data`, and the node looks for the same names.
 - `INCREMENTAL_DELAY=0`. qlever-dir applies a changed file after that many
   seconds without a further change to it. The node writes each file once and
-  never changes it, so there is nothing to wait for. With the default of 2
-  seconds, every event would be acknowledged 2 seconds later.
+  never changes it (only a [migration](#article-dates-in-milliseconds), run with
+  the node stopped, does), so there is nothing to wait for. With the default of
+  2 seconds, every event would be acknowledged 2 seconds later.
 - `COMPACTION_DELTA_TRIPLES` sets how much change qlever-dir accepts before it
   rebuilds its whole index. Each file the node writes adds its triples to that
   count. When the count since the last full build reaches the value, qlever-dir
@@ -791,3 +792,44 @@ editor starts from the current list, so publishing drops only what you removed.
 **A configuration value cannot be changed in the settings page.** It is set by
 an environment variable, which takes precedence over `config.json`. Remove the
 variable and restart the node to change it there.
+
+### Article dates in milliseconds
+
+Some clients write the `published_at` tag of articles in milliseconds. The node
+stores it in seconds, but a node that ran an earlier version stored those values
+as they were, and its article lists then start with articles dated thousands of
+years ahead. Convert them once with the migration
+`scripts/remap-published-at.ts`
+([DATA-MODEL.md](DATA-MODEL.md#the-graph-only-grows)), with the node stopped.
+Run it as the user the node runs as (the files keep their owner and mode;
+another user who may not set the owner is refused). `--dry-run` lists what would
+change, and running it again changes nothing.
+
+From source:
+
+```bash
+# embedded store
+deno run -A scripts/remap-published-at.ts --files "${DATA_DIR:-./data}/graph.nt"
+# qlever-dir: the graph directory
+deno run -A scripts/remap-published-at.ts --files "${DATA_DIR:-./data}/graph"
+# an external SPARQL endpoint, or a plain QLever server: its update URL
+deno run -A scripts/remap-published-at.ts --update-url http://localhost:7878/update
+```
+
+With Compose, stop the node and run the script in a one-off container of it. The
+image passes its arguments to `deno`:
+
+```bash
+docker compose stop scuttlesaurus
+# embedded store
+docker compose run --rm --no-deps scuttlesaurus run -A scripts/remap-published-at.ts --files /data/graph.nt
+# qlever-dir (qlever keeps running and applies the rewritten files)
+docker compose -f docker-compose.yml -f docker-compose.qlever.yml run --rm --no-deps scuttlesaurus run -A scripts/remap-published-at.ts --files /data/graph
+# plain QLever server (it keeps running and takes the update)
+docker compose -f docker-compose.yml -f docker-compose.qlever-server.yml run --rm --no-deps scuttlesaurus run -A scripts/remap-published-at.ts --update-url http://qlever-server:7001/
+docker compose start scuttlesaurus
+```
+
+On qlever-dir, a rewritten file counts as changed, and a large one such as a
+moved `embedded.nt` makes qlever-dir rebuild its index. A node started before
+the rebuild is done may answer from the old values until it is.

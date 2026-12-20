@@ -197,8 +197,28 @@ function addArticle(out: Triples, e: string, tags: string[][]): void {
   if (image) out.add(e, P("image"), iri(image));
   const published = firstTag(tags, "published_at");
   if (published !== undefined && /^\d{1,15}$/.test(published)) {
-    out.add(e, P("publishedAt"), integer(Number(published)));
+    out.add(e, P("publishedAt"), integer(publishedSeconds(Number(published))));
   }
+}
+
+/**
+ * Above this, a `published_at` is taken to be in milliseconds. NIP-23 asks
+ * for seconds, but some clients write milliseconds; read as seconds those
+ * articles would date from tens of thousands of years ahead and lead every
+ * list sorted by date. 10^11 seconds is the year 5138, 10^11 milliseconds
+ * March 1973.
+ */
+export const PUBLISHED_MILLISECONDS_ABOVE = 100_000_000_000;
+
+/**
+ * A `published_at` value in whole Unix seconds, whether it was written in
+ * seconds or in milliseconds (rounded down). Only the triple is converted;
+ * the event, whose signature covers the tag, keeps the value as written.
+ */
+export function publishedSeconds(value: number): number {
+  return value > PUBLISHED_MILLISECONDS_ABOVE
+    ? Math.floor(value / 1000)
+    : value;
 }
 
 /**
