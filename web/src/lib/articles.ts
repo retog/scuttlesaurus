@@ -14,6 +14,7 @@ import { mentionTags } from "./mentions.ts";
 import {
   addressFromIri,
   eventIdFromIri,
+  eventIri,
   pubkeyFromIri,
 } from "../../../src/vocab.ts";
 import { decodeNip19, isHex64, toNaddr } from "./nostr.ts";
@@ -136,6 +137,9 @@ export interface EditableDoc {
   versionId: string;
 }
 
+/** Where a page of {@link fetchArticles} ends: what the next one starts after. */
+export type ArticleCursor = Pick<ArticleRow, "publishedAt" | "versionId">;
+
 /** Options of {@link fetchArticles}. */
 export interface ArticleQuery {
   /** `following`: the viewer and the people the viewer follows. `network`: everybody replicated. */
@@ -147,13 +151,12 @@ export interface ArticleQuery {
   /** Restrict to one topic (`t` tag). */
   tag?: string;
   /**
-   * Only articles published at or before this unix time (for paging). The
-   * cursor is inclusive: the articles of the last second of the previous page
-   * come again, and the caller drops those it has (by `naddr`). A strict
-   * cursor would lose the articles of that second that did not fit on the
-   * page. May have a fraction (a `published_at` in milliseconds).
+   * For paging: the last article of the previous page. Only the articles
+   * after it in the order of the list come: published earlier, or at the same
+   * time and after it by version. Ties of any length page without a gap or a
+   * repeat, which matters since `published_at` has whole seconds.
    */
-  until?: number;
+  after?: ArticleCursor;
   limit: number;
 }
 
@@ -174,7 +177,7 @@ const MILLISECONDS_ABOVE = 100_000_000_000;
  * by a migration), so for stored values this only matters on a node not yet
  * converted; the editor reads the tag as written. Milliseconds keep their
  * fraction here, whereas the node rounds down: articles of the same second
- * then tie, which the inclusive paging cursor copes with.
+ * then tie, which paging by {@link ArticleCursor} copes with.
  */
 export function publishedSeconds(value: number): number {
   return value > MILLISECONDS_ABOVE ? value / 1000 : value;
@@ -187,6 +190,17 @@ export function publishedSeconds(value: number): number {
  */
 export function sortAtBind(target: string): string {
   return `BIND(COALESCE(IF(?publishedAt > ${MILLISECONDS_ABOVE}, ?publishedAt / 1000, ?publishedAt), ?createdAt) AS ${target})`;
+}
+
+/**
+ * The `FILTER` that keeps the rows after `cursor` in the order
+ * `DESC(?sortAt) STR(?version)`. Ties are ordered by the version's string in
+ * both places, so stores that order IRIs differently still agree.
+ */
+export function afterFilter(cursor: ArticleCursor): string {
+  const at = decimal(cursor.publishedAt);
+  const version = str(eventIri(cursor.versionId));
+  return `FILTER(?sortAt < ${at} || (?sortAt = ${at} && STR(?version) > ${version}))`;
 }
 
 /** A number as an `xsd:decimal` literal (paging cursors may have a fraction). */
@@ -300,16 +314,14 @@ export async function fetchArticles(
     "OPTIONAL { ?version nostr:publishedAt ?publishedAt }",
     sortAtBind("?sortAt"),
   );
-  if (query.until !== undefined) {
-    clauses.push(`FILTER(?sortAt <= ${decimal(query.until)})`);
-  }
+  if (query.after !== undefined) clauses.push(afterFilter(query.after));
   // The page is picked first, from the few columns it is sorted by; the text
   // fields (the whole article body among them) are fetched for those rows only.
   const keys = await select(
     `SELECT ?version ?address ?author ?createdAt ?publishedAt WHERE {
     ${clauses.join("\n    ")}
   }
-  ORDER BY DESC(?sortAt) ?version
+  ORDER BY DESC(?sortAt) STR(?version)
   LIMIT ${int(query.limit)}`,
   );
   if (keys.length === 0) return [];

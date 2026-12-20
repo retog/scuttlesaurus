@@ -14,6 +14,7 @@ import { MemoryTripleStore } from "../../../src/testing/mod.ts";
 import { eventToTriples } from "../../../src/store/event_triples.ts";
 import { eventIri, term } from "../../../src/vocab.ts";
 import { PREFIXES } from "../../../src/vocab.ts";
+import type { ArticleCursor } from "./articles.ts";
 
 // The modules of the client expect a browser; `router.tsx` touches `history`
 // and `location` when it is loaded.
@@ -553,29 +554,28 @@ Deno.test("article paging: articles sharing a second are not lost", async () => 
     ["published_at", String(NOW - 1001)],
   ]);
   await g.serve();
-  const seen = new Set<string>();
-  let until: number | undefined;
+  const seen: string[] = [];
+  let after: ArticleCursor | undefined;
   for (let page = 0; page < 10; page++) {
     const rows = await articles.fetchArticles({
       scope: "network",
-      until,
+      after,
       limit: 2,
     });
-    const fresh = rows.filter((r) => !seen.has(r.naddr));
-    for (const r of rows) seen.add(r.naddr);
+    seen.push(...rows.map((r) => r.naddr));
     assert(rows.every((r) => r.publishedAt <= NOW), "a date in seconds");
-    if (rows.length < 2 || fresh.length === 0) break;
-    until = rows[rows.length - 1].publishedAt;
+    if (rows.length < 2) break;
+    after = rows[rows.length - 1];
   }
-  assertEquals(seen.size, 6);
+  // All six, each once: a tie longer than a page neither loses nor repeats.
+  assertEquals(seen.length, 6);
+  assertEquals(new Set(seen).size, 6);
 });
 
 Deno.test("article paging: an article sharing the cursor's published_at is not lost", async () => {
   const g = new Graph();
-  // The first page ends inside a tie: the inclusive cursor brings the rest
-  // of the tie on the next page. (A tie longer than a page still ends the
-  // list; with seconds plus millisecond fractions that needs a page's worth
-  // of articles published in the same instant.)
+  // The first page ends inside a tie: the cursor brings the rest of the tie
+  // on the next page, and nothing of the first page again.
   g.event("tie-newer", "dave", 30023, [
     ["d", "tie-newer"],
     ["title", "Newer"],
@@ -592,9 +592,10 @@ Deno.test("article paging: an article sharing the cursor's published_at is not l
   const first = await articles.fetchArticles({ scope: "network", limit: 2 });
   const next = await articles.fetchArticles({
     scope: "network",
-    until: first[1].publishedAt,
+    after: first[1],
     limit: 2,
   });
+  assertEquals(next.length, 1);
   const all = new Set([...first, ...next].map((r) => r.naddr));
   assertEquals(all.size, 3);
 });

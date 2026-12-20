@@ -143,17 +143,20 @@ export async function articleItem(
   }, articleWords(head, body));
 }
 
-/** How a source pages through a list. */
-export interface Paging<T> {
-  load: (cursor?: number) => Promise<T[]>;
-  cursorOf: (row: T) => number;
+/**
+ * How a source pages through a list. `C` is the cursor: a time for notes
+ * (inclusive, so repeats are dropped by key), the last row for articles.
+ */
+export interface Paging<T, C = number> {
+  load: (cursor?: C) => Promise<T[]>;
+  cursorOf: (row: T) => C;
   keyOf: (row: T) => string;
   /** A page shorter than this ends the list. */
   pageSize: number;
   /** Rows to read before the first page (new posts), in order. */
   first?: readonly T[];
   /** Start at this row: the first page is loaded from its cursor. */
-  start?: { key: string; cursor: number };
+  start?: { key: string; cursor: C };
   /** Rows to skip (deleted). */
   skip?: (row: T) => boolean;
   /** Called with each new page before its rows are turned into items. */
@@ -165,11 +168,14 @@ export interface Paging<T> {
  * A source that reads rows one after the other, loading pages as needed.
  * Exported for tests.
  */
-export function pagedSource<T>(title: string, paging: Paging<T>): SpeechSource {
+export function pagedSource<T, C = number>(
+  title: string,
+  paging: Paging<T, C>,
+): SpeechSource {
   const { load, cursorOf, keyOf, pageSize, skip, toItem, onPage } = paging;
   const seen = new Set<string>();
   let buffer: T[] = [];
-  let cursor: number | undefined;
+  let cursor: C | undefined;
   let end = false;
   let started = false;
 
@@ -315,14 +321,17 @@ export function noteListSource(
 export function articleListSource(
   title: string,
   options: {
-    load: (until: number | undefined, limit: number) => Promise<ArticleRow[]>;
+    load: (
+      after: ArticleRow | undefined,
+      limit: number,
+    ) => Promise<ArticleRow[]>;
     pageSize?: number;
   },
 ): SpeechSource {
   const pageSize = options.pageSize ?? 10;
-  return pagedSource<ArticleRow>(title, {
-    load: (until) => options.load(until, pageSize),
-    cursorOf: (a) => a.publishedAt,
+  return pagedSource<ArticleRow, ArticleRow>(title, {
+    load: (after) => options.load(after, pageSize),
+    cursorOf: (a) => a,
     keyOf: (a) => a.naddr,
     pageSize,
     toItem: async (row) => {
