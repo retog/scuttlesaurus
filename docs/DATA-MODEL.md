@@ -49,8 +49,8 @@ Consequences:
   a moderator removed ([SITES.md](SITES.md#211-admission-and-removal)).
 - Persistence is an append-only log of N-Triples in the embedded store, and a
   directory of N-Triples files in the QLever store, where a merge replaces a
-  day's files with one file holding the same triples. See
-  [ARCHITECTURE.md](ARCHITECTURE.md#storage-srcstore).
+  day's files with one file holding the same triples. Only a migration rewrites
+  them. See [ARCHITECTURE.md](ARCHITECTURE.md#storage-srcstore).
 
 ## IRIs
 
@@ -200,7 +200,8 @@ A kind 1 event with `nostr:replyTo` is a reply; one without is a top-level note.
 A `published_at` above 10^11 is taken to be in milliseconds (some clients write
 it so, against NIP-23) and stored in whole seconds, rounded down; the event
 keeps the tag as written. Values stored before this rule are converted by a
-[migration](#the-graph-only-grows) ([INSTALL.md](INSTALL.md#troubleshooting)).
+[migration](#the-graph-only-grows)
+([INSTALL.md](INSTALL.md#article-dates-in-milliseconds)).
 
 Profile JSON that does not parse, and fields of the wrong type, are ignored. A
 value mapped to an IRI is written only if it is an absolute `http:`, `https:`,

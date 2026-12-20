@@ -170,8 +170,11 @@ const MILLISECONDS_ABOVE = 100_000_000_000;
 
 /**
  * A `published_at` in unix seconds, whether it was written in seconds or
- * milliseconds. Milliseconds keep their fraction, so articles of the same
- * second stay distinct and in order (they page by this value).
+ * milliseconds. The node stores seconds since #47 (and converts older values
+ * by a migration), so for stored values this only matters on a node not yet
+ * converted; the editor reads the tag as written. Milliseconds keep their
+ * fraction here, whereas the node rounds down: articles of the same second
+ * then tie, which the inclusive paging cursor copes with.
  */
 export function publishedSeconds(value: number): number {
   return value > MILLISECONDS_ABOVE ? value / 1000 : value;
