@@ -103,6 +103,8 @@ export function NoteFeed(props: NoteFeedProps) {
       pageSize,
       prepend,
       hidden,
+      // Name the reposters the cards name.
+      reposts: (note) => shownReposts(note, props.showMuted),
       start: globalThis.scrollY > 0
         ? firstVisible(container.current)
         : undefined,

@@ -171,4 +171,13 @@ Deno.test("a grouped repost names the newest reposters first, then the others", 
     noteItem(grouped, (pk) => names.get(pk) ?? pk).paragraphs[0],
     "Carol and Bob reposted Alice:",
   );
+  // A feed names the reposts its card shows: Carol's repost taken back.
+  assertEquals(
+    noteItem(
+      grouped,
+      (pk) => names.get(pk) ?? pk,
+      (n) => (n.reposters ?? []).filter((r) => r.id !== "r2"),
+    ).paragraphs[0],
+    "Bob reposted Alice:",
+  );
 });
