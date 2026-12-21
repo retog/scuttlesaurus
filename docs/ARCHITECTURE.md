@@ -919,18 +919,19 @@ feed: the note itself when the feed shows it, else its first repost. Reposts of
 the same note in the 24 hours after that only add their reposter to the card's
 line, so the order of the feed never changes when somebody reposts. The line
 names the newest reposters first, so a new name shows, and at most two of them:
-"Reposted by Alice, Bob and 4 others", where "4 others" opens the full list. A
-person who reposted twice is named once. A repost after the window opens a new
-card at its own place, because reposting an old note is a deliberate call for
-attention. The window is anchored at the first appearance, so a chain of reposts
-cannot stretch one card for ever. Each page of the feed reads every appearance
-of its notes in the same feed (the note and all its reposts, restricted to the
-feed's people) in one more query, so the groups depend on the data, not on how
-far the reader has scrolled. An entry that joins an earlier card stays in the
-list for paging but is not shown. A repost received live on Home joins a card on
-screen whose window it falls in, instead of a "new notes" entry. Reposts taken
-back and reposters the viewer mutes are left out of the line, and the card goes
-when none is left.
+"Reposted by Alice, Bob and 4 others", where "4 others" opens the full list
+(with exactly three, all three are named rather than "and 1 other"). A person
+who reposted twice is named once, by their newest repost that still stands. A
+repost after the window opens a new card at its own place, because reposting an
+old note is a deliberate call for attention. The window is anchored at the first
+appearance, so a chain of reposts cannot stretch one card for ever. Each page of
+the feed reads every appearance of all its notes (not only the reposted ones) in
+the same feed (the note and all its reposts, restricted to the feed's people) in
+one more query, so the groups depend on the data, not on how far the reader has
+scrolled. An entry that joins an earlier card stays in the list for paging but
+is not shown. A repost received live on Home joins a card on screen whose window
+it falls in, instead of a "new notes" entry. Reposts taken back and reposters
+the viewer mutes are left out of the line, and the card goes when none is left.
 
 **Settings and profiles for sites.** For the owner, the settings page has a
 section for discussions (`components/DiscussionSettings.tsx`: origins, visitor
