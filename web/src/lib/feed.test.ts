@@ -630,9 +630,10 @@ Deno.test("reposts of an older note: one card, each person named once", async ()
   assertEquals(of(first).groupedInto, undefined);
   assertEquals(of(again).groupedInto, first.id);
   assertEquals(of(other).groupedInto, first.id);
+  // all reposts newest first; the card names each person once
   assertEquals(
-    of(first).reposters?.map((r) => r.pubkey),
-    [key("fred"), key("erin")],
+    of(first).reposters?.map((r) => r.id),
+    [other.id, again.id, first.id],
   );
   // a profile groups only that person's reposts
   const erin = await feed.fetchAuthorNotes({
@@ -641,7 +642,30 @@ Deno.test("reposts of an older note: one card, each person named once", async ()
   });
   assertEquals(erin.find((r) => r.key === again.id)?.groupedInto, first.id);
   assertEquals(
-    erin.find((r) => r.key === first.id)?.reposters?.map((r) => r.pubkey),
-    [key("erin")],
+    erin.find((r) => r.key === first.id)?.reposters?.map((r) => r.id),
+    [again.id, first.id],
   );
+});
+
+Deno.test("a repost on one page names its reposter on the note's card on the next", async () => {
+  const g = new Graph();
+  const note = g.event("paged note", "gina", 1, [], "hello", 5 * 3600);
+  const repost = g.event("paged rp", "hank", 6, [["e", note.id]], "", 3600);
+  await g.serve();
+  // newest first: the repost is on the first page, the note on the second
+  const first = await feed.fetchFeed({
+    scope: "network",
+    viewer: key("owner"),
+    limit: 1,
+  });
+  assertEquals(first.map((r) => r.key), [repost.id]);
+  assertEquals(first[0].groupedInto, note.id);
+  const second = await feed.fetchFeed({
+    scope: "network",
+    viewer: key("owner"),
+    limit: 1,
+    until: first[0].at - 1,
+  });
+  assertEquals(second.map((r) => r.key), [note.id]);
+  assertEquals(second[0].reposters?.map((r) => r.id), [repost.id]);
 });

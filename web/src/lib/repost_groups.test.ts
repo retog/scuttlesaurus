@@ -69,8 +69,16 @@ Deno.test("a person who reposted twice is named once, at their newest", () => {
     rp("again", "beejay", 324),
   ]);
   assertEquals(groups.get("again")?.anchor, "first");
+  // The group keeps both; the card names beejay once, by the newest repost
+  // that still stands.
   const reposters = groups.get("first")!.reposters;
-  assertEquals(reposters.map((r) => r.id), ["again"]);
+  assertEquals(reposters.map((r) => r.id), ["again", "first"]);
+  assertEquals(newestPerPerson(reposters).map((r) => r.id), ["again"]);
+  // The newer one taken back: the older still names beejay.
+  assertEquals(
+    newestPerPerson(reposters.filter((r) => r.id !== "again")).map((r) => r.id),
+    ["first"],
+  );
   assertEquals(
     newestPerPerson([
       { id: "x", pubkey: "p", createdAt: 1 },

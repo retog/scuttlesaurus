@@ -6,7 +6,11 @@
  */
 import { type ArticleRow, bodyWithoutTitle, fetchArticle } from "./articles.ts";
 import type { NoteRow } from "./feed.ts";
-import { repostsOf, SHOWN_REPOSTERS } from "./repost_groups.ts";
+import {
+  newestPerPerson,
+  repostsOf,
+  SHOWN_REPOSTERS,
+} from "./repost_groups.ts";
 import { detectLanguage } from "./language.ts";
 import { articlePath, notePath, tokenize } from "./nostr.ts";
 import { displayNameOf, loadProfile, prefetchProfile } from "./profiles.ts";
@@ -95,7 +99,9 @@ function articleWords(head: string[], body: string): string {
 function notePeople(note: NoteRow): string[] {
   return [
     note.pubkey,
-    ...repostsOf(note).slice(0, SHOWN_REPOSTERS + 1).map((r) => r.pubkey),
+    ...newestPerPerson(repostsOf(note)).slice(0, SHOWN_REPOSTERS + 1).map((r) =>
+      r.pubkey
+    ),
     ...mentioned(note.content),
   ];
 }
@@ -124,7 +130,7 @@ export function reposterNames(
  */
 export function noteItem(note: NoteRow, nameOf: NameOf): SpeechItem {
   const author = nameOf(note.pubkey);
-  const reposts = repostsOf(note);
+  const reposts = newestPerPerson(repostsOf(note));
   const intro = reposts.length > 0
     ? `${
       reposterNames(reposts.map((r) => r.pubkey), nameOf)

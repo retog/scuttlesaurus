@@ -59,10 +59,13 @@ export interface NoteItemProps {
  * `showMuted`) without people the viewer mutes.
  */
 export function shownReposts(note: NoteRow, showMuted = false): Repost[] {
-  return newestPerPerson([...repostsOf(note), ...liveRepostsFor(note)])
-    .filter((r) =>
+  // Filtered before one is kept per person: if a person's newest repost was
+  // taken back, an older one of theirs may still stand.
+  return newestPerPerson(
+    [...repostsOf(note), ...liveRepostsFor(note)].filter((r) =>
       !hiddenNotes.value.has(r.id) && (showMuted || !isMutedByViewer(r.pubkey))
-    );
+    ),
+  );
 }
 
 /** "Reposted by Alice, Bob and 4 others", the others opening the full list. */

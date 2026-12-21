@@ -21,7 +21,11 @@ import type { NoteRow, Repost } from "./feed.ts";
 /** How long after a note's first appearance its reposts join the same card. */
 export const REPOST_WINDOW_SECONDS = 24 * 60 * 60;
 
-/** Names shown on a card before "and N others". */
+/**
+ * Names shown on a card before "and N others". With one more reposter only,
+ * that one is named too: "Alice, Bob and Carol" says more than "Alice, Bob
+ * and 1 other" in the same space.
+ */
 export const SHOWN_REPOSTERS = 2;
 
 /** One time a note appears in a feed: the note itself, or a repost of it. */
@@ -38,7 +42,11 @@ export interface Appearance {
 export interface Group {
   /** Key of the first appearance of the group: where its card is. */
   anchor: string;
-  /** The reposts of the group, newest first, one per person (their newest). */
+  /**
+   * All the reposts of the group, newest first. A person who reposted twice
+   * is in it twice: which of their reposts still counts is known only once
+   * those taken back are left out, so {@link newestPerPerson} comes after.
+   */
   reposters: Repost[];
 }
 
@@ -81,13 +89,11 @@ export function groupAppearances(
     }
     const group: Group = {
       anchor: start.key,
-      reposters: newestPerPerson(
-        members.filter((m) => m.repost).map((m) => ({
-          id: m.key,
-          pubkey: m.pubkey,
-          createdAt: m.at,
-        })),
-      ),
+      reposters: members.filter((m) => m.repost).map((m) => ({
+        id: m.key,
+        pubkey: m.pubkey,
+        createdAt: m.at,
+      })).sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id)),
     };
     for (const m of members) out.set(m.key, group);
   }

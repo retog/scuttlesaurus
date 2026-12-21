@@ -433,7 +433,9 @@ async function groupReposts(
   who: string,
   topLevel: boolean,
 ): Promise<NoteRow[]> {
-  const ids = [...new Set(rows.filter((r) => r.repostedBy).map((r) => r.id))];
+  // Every row's note, not only those of reposts: a note on this page may be
+  // the card that a repost on an earlier page joined.
+  const ids = [...new Set(rows.map((r) => r.id))];
   if (ids.length === 0) return rows;
   const origs = values("orig", ids.map(eventTerm));
   const found = await select(`
