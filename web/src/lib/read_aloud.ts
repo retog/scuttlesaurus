@@ -5,7 +5,12 @@
  * @module
  */
 import { type ArticleRow, bodyWithoutTitle, fetchArticle } from "./articles.ts";
-import type { NoteRow } from "./feed.ts";
+import type { NoteRow, Repost } from "./feed.ts";
+import {
+  newestPerPerson,
+  repostsOf,
+  SHOWN_REPOSTERS,
+} from "./repost_groups.ts";
 import { detectLanguage } from "./language.ts";
 import { articlePath, notePath, tokenize } from "./nostr.ts";
 import { displayNameOf, loadProfile, prefetchProfile } from "./profiles.ts";
@@ -90,20 +95,57 @@ function articleWords(head: string[], body: string): string {
   );
 }
 
+/**
+ * The reposts a note's speech names: by default all of the card's, one per
+ * person. A feed passes the reposts its card shows (`shownReposts`), so that
+ * speech leaves out reposts taken back and muted reposters as the card does.
+ */
+export type RepostsOf = (note: NoteRow) => Repost[];
+
+const allReposts: RepostsOf = (note) => newestPerPerson(repostsOf(note));
+
 /** The pubkeys {@link noteItem} needs names for. */
-function notePeople(note: NoteRow): string[] {
+function notePeople(note: NoteRow, reposts: RepostsOf = allReposts): string[] {
   return [
     note.pubkey,
-    ...(note.repostedBy ? [note.repostedBy.pubkey] : []),
+    ...reposts(note).slice(0, SHOWN_REPOSTERS + 1).map((r) => r.pubkey),
     ...mentioned(note.content),
   ];
 }
 
-/** The speech of a note: "Alice wrote: …", "Bob reposted Alice: …". */
-export function noteItem(note: NoteRow, nameOf: NameOf): SpeechItem {
+/** "Bob", "Bob and Carol", "Bob, Carol and Dave", "Bob, Carol and 3 others". */
+export function reposterNames(
+  pubkeys: readonly string[],
+  nameOf: NameOf,
+): string {
+  const named = pubkeys.length === SHOWN_REPOSTERS + 1
+    ? pubkeys
+    : pubkeys.slice(0, SHOWN_REPOSTERS);
+  const rest = pubkeys.length - named.length;
+  const names = named.map(nameOf);
+  if (rest > 0) {
+    return `${names.join(", ")} and ${rest} ${rest === 1 ? "other" : "others"}`;
+  }
+  return names.length <= 1
+    ? names.join("")
+    : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+/**
+ * The speech of a note: "Alice wrote: …", "Bob reposted Alice: …",
+ * "Bob, Carol and 3 others reposted Alice: …".
+ */
+export function noteItem(
+  note: NoteRow,
+  nameOf: NameOf,
+  repostsFor: RepostsOf = allReposts,
+): SpeechItem {
   const author = nameOf(note.pubkey);
-  const intro = note.repostedBy
-    ? `${nameOf(note.repostedBy.pubkey)} reposted ${author}:`
+  const reposts = repostsFor(note);
+  const intro = reposts.length > 0
+    ? `${
+      reposterNames(reposts.map((r) => r.pubkey), nameOf)
+    } reposted ${author}:`
     : note.replyTo
     ? `${author} replied:`
     : `${author} wrote:`;
@@ -252,6 +294,8 @@ export interface NoteFeedSourceOptions {
   /** Start at this note rather than at the top. */
   start?: { key: string; at: number };
   hidden?: (note: NoteRow) => boolean;
+  /** The reposts to name for a note, as its card names them. */
+  reposts?: RepostsOf;
 }
 
 /** Reads the notes of a feed, newest first, page after page. */
@@ -261,7 +305,9 @@ export function noteFeedSource(
 ): SpeechSource {
   let nameOf: NameOf = (pk) => displayNameOf(undefined, pk);
   const resolve = async (rows: NoteRow[]) => {
-    nameOf = await namesFor(rows.flatMap(notePeople));
+    nameOf = await namesFor(
+      rows.flatMap((row) => notePeople(row, options.reposts)),
+    );
   };
   return pagedSource<NoteRow>(title, {
     load: options.load,
@@ -277,7 +323,10 @@ export function noteFeedSource(
     toItem: async (note) => {
       // Rows read before any page (new posts) need their names too.
       if (options.prepend?.includes(note)) await resolve([note]);
-      return withLanguage(noteItem(note, nameOf), writtenText(note.content));
+      return withLanguage(
+        noteItem(note, nameOf, options.reposts),
+        writtenText(note.content),
+      );
     },
   });
 }
@@ -303,7 +352,7 @@ export function noteListSource(
           at++;
           continue;
         }
-        nameOf ??= await namesFor(notes.flatMap(notePeople));
+        nameOf ??= await namesFor(notes.flatMap((n) => notePeople(n)));
         const item = await withLanguage(
           noteItem(note, nameOf),
           writtenText(note.content),

@@ -17,6 +17,7 @@ import { Skeleton } from "../components/Spinner.tsx";
 import { Tabs } from "../components/Tabs.tsx";
 import { toast } from "../components/Toast.tsx";
 import { submitNote, viewerKey } from "../lib/actions.ts";
+import { joinShownCard } from "../lib/repost_groups.ts";
 import {
   fetchFeed,
   fetchFeedStatus,
@@ -170,6 +171,8 @@ export default function HomeView() {
         if (!mine && scope === "following") {
           if (actor !== viewer && !following.current?.has(actor)) return;
         }
+        // A repost of a note on screen within its window joins that card.
+        if (note.repostedBy && joinShownCard(note.id, note.repostedBy)) return;
         const add = (list: NoteRow[]) =>
           list.some((n) => n.key === note.key) ? list : [note, ...list];
         if (mine) setAdded(add);

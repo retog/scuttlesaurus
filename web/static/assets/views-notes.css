@@ -460,3 +460,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.note-item__others {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.note-item__reposters {
+  max-height: 60vh;
+  overflow-y: auto;
+}

@@ -36,6 +36,11 @@ import {
   values,
 } from "./sparql.ts";
 import type { ArticleSummary } from "../components/ArticleCard.tsx";
+import {
+  type Appearance,
+  applyGroups,
+  groupAppearances,
+} from "./repost_groups.ts";
 
 // --- Types -------------------------------------------------------------------------
 
@@ -63,6 +68,16 @@ export interface NoteRow {
   root?: string;
   /** Set when the feed shows this note because somebody reposted it. */
   repostedBy?: Repost;
+  /**
+   * Everybody who reposted the note in the window of this card, newest first
+   * (`lib/repost_groups.ts`); set by the feeds that group reposts.
+   */
+  reposters?: Repost[];
+  /**
+   * Set when this entry joins an earlier card of the same note (the key of
+   * that card): the feed keeps it for paging but does not show it.
+   */
+  groupedInto?: string;
   /**
    * Position in the feed (seconds): the repost time for a repost, else
    * `createdAt`. This is the paging cursor.
@@ -401,6 +416,62 @@ async function windowed<T>(
   return out;
 }
 
+// --- Grouping reposts -----------------------------------------------------------------
+
+/**
+ * Group the reposts of a page (`lib/repost_groups.ts`): every time each note
+ * of the page appears in the same feed — the note itself, when the feed shows
+ * it, and every repost of it — is read in one query, and each row learns
+ * whether it starts its group or joins an earlier card. `who` restricts
+ * `?author` to the people of the feed; `topLevel` says the feed shows only
+ * notes that are not replies. Reposts of a note the store lacks are left
+ * ungrouped: whether the copy they carry is genuine is known only when the
+ * row is read, so no card may wait for such a repost as its anchor.
+ */
+async function groupReposts(
+  rows: NoteRow[],
+  who: string,
+  topLevel: boolean,
+): Promise<NoteRow[]> {
+  // Every row's note, not only those of reposts: a note on this page may be
+  // the card that a repost on an earlier page joined.
+  const ids = [...new Set(rows.map((r) => r.id))];
+  if (ids.length === 0) return rows;
+  const origs = values("orig", ids.map(eventTerm));
+  const found = await select(`
+    SELECT ?orig ?x ?author ?at ?repost WHERE {
+      {
+        ${origs}
+        ?x nostr:reposts ?orig ; nostr:kind 6 .
+        ?orig nostr:kind 1 .
+        BIND(true AS ?repost)
+      } UNION {
+        ${origs}
+        ?orig nostr:kind 1 .
+        BIND(?orig AS ?x)
+        BIND(false AS ?repost)
+        ${topLevel ? "MINUS { ?orig nostr:replyTo ?parent }" : ""}
+      }
+      ?x nostr:author ?author ; nostr:createdAt ?at .
+      ${notDeleted("?x")}
+      ${who}
+    }`);
+  const byNote = new Map<string, Appearance[]>();
+  for (const r of found) {
+    const note = idOf(r.orig);
+    const key = idOf(r.x);
+    const pubkey = keyOf(r.author);
+    if (!note || !key || !pubkey) continue;
+    const list = byNote.get(note) ?? byNote.set(note, []).get(note)!;
+    if (list.some((a) => a.key === key)) continue;
+    list.push({ key, pubkey, at: Number(r.at), repost: r.repost === "true" });
+  }
+  const groups = new Map(
+    [...byNote.values()].flatMap((list) => [...groupAppearances(list)]),
+  );
+  return applyGroups(rows, groups);
+}
+
 // --- Feeds ---------------------------------------------------------------------------
 
 /** Options of {@link fetchFeed}. */
@@ -447,7 +518,7 @@ export async function fetchFeed(options: FeedOptions): Promise<NoteRow[]> {
     );
     return found.map(entryToRow).filter((n): n is NoteRow => !!n);
   });
-  return rows;
+  return await groupReposts(rows, people, true);
 }
 
 /** Options of {@link fetchAuthorNotes}. */
@@ -477,7 +548,11 @@ export async function fetchAuthorNotes(
       ${withReplies ? "" : "MINUS { ?e nostr:replyTo ?parent }"}`,
     limit,
   );
-  return rows.map(entryToRow).filter((n): n is NoteRow => !!n);
+  return await groupReposts(
+    rows.map(entryToRow).filter((n): n is NoteRow => !!n),
+    `FILTER(?author = ${pubkeyTerm(author)})`,
+    !withReplies,
+  );
 }
 
 /** Hex pubkeys the viewer currently follows (their newest kind 3 event). */
