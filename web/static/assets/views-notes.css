@@ -421,6 +421,10 @@
   .home-invite {
     flex-wrap: wrap;
   }
+  .note-item__delete {
+    margin-left: var(--s-2);
+    padding-left: var(--s-2);
+  }
 }
 
 /* Share target (/share) */
