@@ -50,6 +50,13 @@ export interface PlanInput {
   /** Relays that must not be used now, for example after repeated failures. */
   excluded: ReadonlySet<string>;
   /**
+   * Per author, relays that must not be used for that author now: relays that
+   * were asked for the author and delivered nothing while others did (see
+   * `docs/ARCHITECTURE.md`, "Silent relays"). Such an author is asked from
+   * their remaining write relays and from the bootstrap relays.
+   */
+  excludedFor?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
    * Whether relays from relay lists may be non-public (see
    * {@link isPublicRelayUrl}). Bootstrap relays are always allowed.
    */
@@ -94,9 +101,18 @@ export function planRelays(input: PlanInput): Map<string, PlannedRelay> {
     const written = relayUrls(input.relayLists.get(author)?.write ?? [])
       .filter(mayUse)
       .slice(0, WRITE_RELAYS_CONSIDERED);
-    const candidates = written.length > 0
+    let candidates = written.length > 0
       ? written.filter((url) => !input.excluded.has(url))
       : bootstrap;
+    const silenced = input.excludedFor?.get(author);
+    if (silenced && silenced.size > 0) {
+      candidates = candidates.filter((url) => !silenced.has(url));
+      for (const url of bootstrap) {
+        if (!silenced.has(url) && !candidates.includes(url)) {
+          candidates.push(url);
+        }
+      }
+    }
     candidatesOf.set(author, candidates);
     for (const url of candidates) {
       const list = authorsOf.get(url) ?? [];
@@ -165,7 +181,8 @@ export function planRelays(input: PlanInput): Map<string, PlannedRelay> {
   const fallback = bootstrap.filter((url) => chosen.has(url));
   for (const author of input.authors.keys()) {
     if (stillNeeds.get(author) !== COVERAGE) continue;
-    const ranked = [...fallback].sort((a, b) =>
+    const silenced = input.excludedFor?.get(author);
+    const ranked = fallback.filter((url) => !silenced?.has(url)).sort((a, b) =>
       scoreOf(author, b) - scoreOf(author, a) || (a < b ? -1 : 1)
     );
     for (const url of ranked.slice(0, COVERAGE)) chosen.get(url)?.add(author);

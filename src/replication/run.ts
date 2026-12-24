@@ -15,11 +15,15 @@ import type {
 } from "../types.ts";
 import { coalesce } from "./coalesce.ts";
 import { describe, type RelayConnection } from "./connection.ts";
-import { RelayFeed } from "./feed.ts";
+import { type InboxRequest, RelayFeed } from "./feed.ts";
 import { Ingest } from "./ingest.ts";
 import type { ResolvedOptions } from "./options.ts";
 import { planRelays, replicatedAuthors } from "./plan.ts";
+import { SilentRelays } from "./silent.ts";
 import { SyncState } from "./sync_state.ts";
+import { isPublicRelayUrl } from "./public_relay.ts";
+import { relayUrl, relayUrls } from "./urls.ts";
+import { relayUrlOf } from "../base_url.ts";
 import {
   discoveryWanted,
   fullWanted,
@@ -29,6 +33,16 @@ import {
 
 /** NIP-65 relay list: a change moves where an author is fetched from. */
 const RELAY_LIST = 10002;
+
+/**
+ * What the owner's inbox subscription asks for: notes (replies, mentions),
+ * reposts, reactions, comments and zap receipts that tag the owner.
+ */
+export const INBOX_KINDS = [1, 6, 7, 16, 1111, 9735] as const;
+/** At most this many of the owner's read relays carry the inbox. */
+export const INBOX_RELAYS = 4;
+/** Only events this recent test the other relays for silence. */
+const SILENT_RECENT_SECONDS = 3600;
 
 /** The pieces a run is made of. */
 export interface RunDependencies {
@@ -68,6 +82,8 @@ export class Run {
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   readonly #unsubscribe: (() => void)[] = [];
   readonly #replan: () => Promise<void>;
+  readonly #silent: SilentRelays;
+  #sweepTimer: ReturnType<typeof setInterval> | undefined;
   #sync: SyncState | undefined;
   #replanTimer: ReturnType<typeof setTimeout> | undefined;
   #beginning: Promise<void> = Promise.resolve();
@@ -81,6 +97,12 @@ export class Run {
       deps.links?.blobFilter,
     );
     this.#replan = coalesce(() => this.#planAndApply());
+    this.#silent = new SilentRelays({
+      graceMs: deps.options.silentGraceMs,
+      misses: deps.options.silentMisses,
+      silentMs: deps.options.silentMs,
+      now: () => Date.now(),
+    });
   }
 
   /** Start once `after` has finished (the previous run's shutdown). */
@@ -107,6 +129,7 @@ export class Run {
   async close(): Promise<void> {
     this.#closed = true;
     clearTimeout(this.#replanTimer);
+    clearInterval(this.#sweepTimer);
     for (const timer of this.#timers) clearTimeout(timer);
     this.#timers.clear();
     for (const unsubscribe of this.#unsubscribe) unsubscribe();
@@ -147,6 +170,9 @@ export class Run {
         ) this.#requestReplan();
       }),
     );
+    this.#sweepTimer = setInterval(() => {
+      if (this.#silent.sweep()) this.#requestReplan();
+    }, Math.max(10, Math.min(60_000, options.silentGraceMs / 2)));
     await this.#replan();
   }
 
@@ -170,9 +196,10 @@ export class Run {
         community,
       );
       const pubkeys = [...authors.keys()];
-      const [relayLists, scores] = await Promise.all([
+      const [relayLists, scores, ownerMutes] = await Promise.all([
         events.relayLists(pubkeys),
         events.relayScores(pubkeys),
+        config.owner ? events.mutes(config.owner) : Promise.resolve([]),
       ]);
       if (this.#closed) return;
 
@@ -187,8 +214,19 @@ export class Run {
         bootstrapRelays: config.replication.bootstrapRelays,
         maxRelays: config.replication.maxRelays,
         excluded: new Set(this.#givenUp.keys()),
+        excludedFor: this.#silent.excluded(),
         allowPrivateRelays: config.replication.allowPrivateRelays,
       });
+
+      const assignedTo = new Map<string, Set<string>>();
+      for (const [url, planned] of plan) {
+        for (const author of planned.authors) {
+          const relays = assignedTo.get(author) ?? new Set<string>();
+          relays.add(url);
+          assignedTo.set(author, relays);
+        }
+      }
+      this.#silent.assign(assignedTo);
 
       const assignments = new Map<string, Map<string, Wanted>>();
       for (const [url, planned] of plan) {
@@ -213,6 +251,21 @@ export class Run {
         assignments.set(url, assignment);
       }
 
+      const inboxRelays = this.#inboxRelays(
+        relayLists.get(config.owner ?? "")?.read ?? [],
+      );
+      const inbox: InboxRequest | undefined = config.owner
+        ? {
+          owner: config.owner,
+          kinds: INBOX_KINDS,
+          since: nowSeconds() - options.inboxBackfillSeconds,
+          skip: new Set(ownerMutes),
+        }
+        : undefined;
+      for (const url of inboxRelays) {
+        if (!assignments.has(url)) assignments.set(url, new Map());
+      }
+
       await this.#closeFeeds(
         [...this.#feeds.keys()].filter((url) => !assignments.has(url)),
       );
@@ -226,14 +279,44 @@ export class Run {
             options,
             now: nowSeconds,
             onGiveUp: (relay, error) => this.#giveUp(relay, error),
+            onDelivered: (relay, event, fresh) =>
+              this.#silent.delivered(
+                relay,
+                event,
+                fresh,
+                SILENT_RECENT_SECONDS,
+              ),
           });
           this.#feeds.set(url, feed);
         }
-        feed.assign(assignment);
+        feed.assign(
+          assignment,
+          inbox && inboxRelays.includes(url) ? inbox : undefined,
+        );
       }
     } catch (error) {
       console.error("replication: planning failed:", describe(error));
     }
+  }
+
+  /**
+   * The relays that carry the owner's inbox: the owner's read relays (NIP-65),
+   * or the bootstrap relays when the owner names none; never this node's own
+   * relay, nor a relay given up on or a private one unless allowed.
+   */
+  #inboxRelays(read: string[]): string[] {
+    const { config } = this.#deps;
+    const own = config.publicUrl
+      ? relayUrl(relayUrlOf(config.publicUrl.replace(/\/+$/, "")))
+      : undefined;
+    const bootstrap = relayUrls(config.replication.bootstrapRelays);
+    const named = relayUrls(read).filter((url) =>
+      config.replication.allowPrivateRelays || bootstrap.includes(url) ||
+      isPublicRelayUrl(url)
+    );
+    return (named.length > 0 ? named : bootstrap)
+      .filter((url) => url !== own && !this.#givenUp.has(url))
+      .slice(0, INBOX_RELAYS);
   }
 
   async #closeFeeds(urls: string[]): Promise<void> {

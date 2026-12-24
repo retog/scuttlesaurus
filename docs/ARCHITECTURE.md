@@ -479,6 +479,36 @@ skipped before their signature is verified. Relay lists are data from strangers:
 relays they name must be public `wss://` hosts unless
 `replication.allowPrivateRelays` is on (bootstrap relays are always allowed).
 
+**The owner's inbox.** Others reach the owner on the owner's read relays
+(NIP-65), and what they write there need not be on any relay the plan asks for
+it: a reply by somebody outside the graph, or by somebody whose write relays do
+not carry it. So every run also keeps one subscription open, on up to four of
+the owner's read relays (the bootstrap relays when the owner names none; never
+this node's own relay), for notes, reposts, reactions, comments and zap receipts
+(kinds 1, 6, 7, 16, 1111, 9735) that tag the owner, by anybody but the authors
+the owner mutes. It starts seven days back the first time
+(`inboxBackfillSeconds`); its coverage is kept in the sync state under
+`inbox:<owner>`, so a restart asks only for the gap. Such events are offered to
+the store like every other (verified, blob filter, admission gate); they are
+stored although their authors may be outside the graph, and they do not change
+it. A read relay that carries only the inbox shows in the status with
+`inbox: true` and no authors.
+
+**Silent relays.** A write relay can be named in a relay list and still not
+deliver the author's events (a paid relay that answers reads with almost
+nothing, a relay that dropped the author). The plan would keep using it for that
+author, and the events would reach the node only by luck. The run therefore
+watches deliveries: whenever a relay delivers a new regular event of an author
+created within the last hour, every other relay asked for that author in full
+gets ten minutes (`silentGraceMs`) to deliver something of the author at least
+as new; an event that arrives through the owner's inbox tests the relays asked
+for its author the same way, which covers authors asked from a single relay. Not
+doing so is a miss; any delivery clears the misses. After three misses in a row
+(`silentMisses`) the relay is silent for that author for a day (`silentMs`): the
+plan leaves it out for that author only, who is then asked from their other
+write relays and, as a candidate like them, from the bootstrap relays. The check
+costs no requests and is kept in memory only; a restart starts it over.
+
 **Community.** Members of the community who are not in the graph are replicated
 as authors at distance 1: the kinds and horizon of that row, without a distance
 in the graph. For moderators the node also fetches kind 30000, the sets that
