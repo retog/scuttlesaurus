@@ -44,6 +44,24 @@ export interface FeedDependencies {
   now(): number;
   /** The connection failed too often; the relay should leave the plan. */
   onGiveUp(url: string, error: string): void;
+  /**
+   * An event of an assigned author arrived from this relay, new or already
+   * known (the silent-relay check, `docs/ARCHITECTURE.md`).
+   */
+  onDelivered?(url: string, event: NostrEvent, fresh: boolean): void;
+}
+
+/**
+ * The owner's inbox on this relay: events by anybody that tag the owner,
+ * from `since` on (NIP-65: a relay the owner reads from is where others send
+ * what is meant for them). `skip` are authors whose events are not stored
+ * (the owner's mutes).
+ */
+export interface InboxRequest {
+  owner: string;
+  kinds: readonly number[];
+  since: number;
+  skip: ReadonlySet<string>;
 }
 
 /** One request that is paged through. */
@@ -92,6 +110,10 @@ export class RelayFeed {
   /** Members of live groups: member key to group id. */
   readonly #liveMembers = new Map<string, string>();
   #assignment: Assignment = new Map();
+  #inbox: InboxRequest | undefined;
+  #inboxSubscription: Subscription | undefined;
+  /** Where the open inbox subscription started. */
+  #inboxOpened = 0;
   #started = false;
   #closed = false;
   #received = 0;
@@ -132,9 +154,15 @@ export class RelayFeed {
    * Authors that are new here are backfilled; those already covered are not
    * requested again.
    */
-  assign(assignment: Assignment): void {
+  assign(assignment: Assignment, inbox?: InboxRequest): void {
     if (this.#closed) return;
     this.#assignment = assignment;
+    if (!sameInbox(this.#inbox, inbox)) {
+      this.#recordInbox();
+      this.#inboxSubscription?.close();
+      this.#inboxSubscription = undefined;
+    }
+    this.#inbox = inbox;
     if (!this.#started) {
       this.#started = true;
       this.#connection.connect();
@@ -152,6 +180,7 @@ export class RelayFeed {
       authors: this.#assignment.size,
       eventsReceived: this.#received,
       backfilling: this.#queue.length + this.#active.size > 0,
+      ...(this.#inbox ? { inbox: true } : {}),
       ...(lastError === undefined ? {} : { lastError }),
     };
   }
@@ -165,6 +194,7 @@ export class RelayFeed {
     for (const group of this.#live.values()) {
       this.#deps.sync.extend(this.url, group.authors, group.since, now, true);
     }
+    this.#recordInbox();
   }
 
   /** Stop all work, close the connection and wait until nothing is left. */
@@ -187,6 +217,7 @@ export class RelayFeed {
     this.#retryTimer = undefined;
     const now = this.#deps.now();
     this.#reconcileLive(now);
+    this.#openInbox(now);
     this.#planTasks(now);
     this.#pump();
   }
@@ -206,6 +237,75 @@ export class RelayFeed {
     for (const group of this.#live.values()) group.subscription.close();
     this.#live.clear();
     this.#liveMembers.clear();
+    this.#inboxSubscription?.close();
+    this.#inboxSubscription = undefined;
+  }
+
+  /**
+   * Keep one subscription open for the owner's inbox. It starts at the
+   * request's `since` the first time, and after a reconnect a little before
+   * the newest event it brought, so nothing published meanwhile is missed.
+   * Events arrive from any author, also from outside the graph: they are
+   * replies, mentions, reactions and the like addressed to the owner.
+   */
+  #openInbox(now: number): void {
+    const inbox = this.#inbox;
+    if (!inbox || this.#inboxSubscription) return;
+    const { overlapSeconds } = this.#deps.options;
+    // Coverage of the inbox is kept in the sync state like an author's, under
+    // a key of its own, so a restart asks only for the gap.
+    const covered = this.#deps.sync.get(this.url, inboxKey(inbox.owner));
+    const since = covered && covered.to >= inbox.since
+      ? Math.min(now, covered.to) - overlapSeconds
+      : inbox.since;
+    const opened = Math.max(0, since);
+    const filter: Filter = {
+      "#p": [inbox.owner],
+      kinds: [...inbox.kinds],
+      since: opened,
+    };
+    const subscription = this.#connection.subscribe([filter], {
+      onEvent: (raw) => {
+        const event = parseEvent(raw);
+        const current = this.#inbox;
+        if (
+          !event || !current || current.skip.has(event.pubkey) ||
+          !current.kinds.includes(event.kind) ||
+          !event.tags.some((t) => t[0] === "p" && t[1] === current.owner)
+        ) return;
+        void this.#deps.ingest.handle(this.url, event).then((outcome) => {
+          if (outcome === "stored") this.#received++;
+          // A reply by an author in the graph that reached the node only here
+          // tells against the relays asked for that author (silent relays).
+          if (outcome === "stored" || outcome === "known") {
+            this.#deps.onDelivered?.(this.url, event, outcome === "stored");
+          }
+        });
+      },
+      // Everything up to now is in once the stored events are answered.
+      onEose: () => this.#recordInbox(),
+      onClosed: (reason) => {
+        this.#recordInbox();
+        this.#inboxSubscription = undefined;
+        this.#lastError = `inbox subscription closed: ${reason}`;
+        this.#retryLater();
+      },
+    });
+    if (!subscription) return;
+    this.#inboxSubscription = subscription;
+    this.#inboxOpened = opened;
+  }
+
+  /** Record the inbox as covered from when its subscription opened to now. */
+  #recordInbox(): void {
+    if (!this.#inbox || !this.#inboxSubscription) return;
+    this.#deps.sync.extend(
+      this.url,
+      [inboxKey(this.#inbox.owner)],
+      this.#inboxOpened,
+      this.#deps.now(),
+      true,
+    );
   }
 
   /** Close live groups nobody wants any more, open groups for new authors. */
@@ -586,9 +686,26 @@ export class RelayFeed {
     }
     return this.#deps.ingest.handle(this.url, event).then((outcome) => {
       if (outcome === "stored") this.#received++;
+      if (outcome === "stored" || outcome === "known") {
+        this.#deps.onDelivered?.(this.url, event, outcome === "stored");
+      }
       return outcome;
     });
   }
+}
+
+/** The sync-state key under which the owner's inbox coverage is kept. */
+export function inboxKey(owner: string): string {
+  return `inbox:${owner}`;
+}
+
+function sameInbox(
+  a: InboxRequest | undefined,
+  b: InboxRequest | undefined,
+): boolean {
+  if (!a || !b) return a === b;
+  return a.owner === b.owner && a.kinds.join() === b.kinds.join() &&
+    a.skip.size === b.skip.size && [...a.skip].every((k) => b.skip.has(k));
 }
 
 /** Split a list into chunks of at most `size`. */

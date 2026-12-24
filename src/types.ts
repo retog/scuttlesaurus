@@ -826,6 +826,8 @@ export interface RelayStatus {
   eventsReceived: number;
   /** Whether historic events are still being fetched. */
   backfilling: boolean;
+  /** Whether this relay is also asked for events that tag the owner (inbox). */
+  inbox?: boolean;
   lastError?: string;
 }
 

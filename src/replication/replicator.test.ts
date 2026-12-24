@@ -977,3 +977,183 @@ Deno.test("a member added by a moderator later is replicated after a replan", as
     );
   });
 });
+
+Deno.test("inbox: replies to the owner by strangers arrive from the owner's read relays, muted authors' do not", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, stranger, muted] = people(3);
+    const bootstrap = await startUpstream();
+    const inbox = await startUpstream();
+    cleanup(() => bootstrap.close());
+    cleanup(() => inbox.close());
+
+    const ownNote = sign(owner, 1, { content: "a question" });
+    await bootstrap.add(
+      follows(owner, []),
+      sign(owner, 10000, { tags: [["p", muted.pubkey]] }),
+      sign(owner, 10002, {
+        tags: [["r", bootstrap.url, "write"], ["r", inbox.url, "read"]],
+      }),
+      ownNote,
+    );
+    const reply = sign(stranger, 1, {
+      content: "an answer",
+      tags: [["e", ownNote.id, "", "root"], ["p", owner.pubkey]],
+    });
+    const mutedReply = sign(muted, 1, {
+      content: "noise",
+      tags: [["e", ownNote.id, "", "root"], ["p", owner.pubkey]],
+    });
+    const unrelated = sign(stranger, 1, { content: "not for the owner" });
+    const oldReply = sign(stranger, 1, {
+      content: "too old",
+      tags: [["p", owner.pubkey]],
+      created_at: secondsAgo(30),
+    });
+    await inbox.add(reply, mutedReply, unrelated, oldReply);
+
+    const node = await startDownstream(owner, [bootstrap.url]);
+    cleanup(() => node.close());
+
+    await eventually(() => node.events.has(reply.id), "the stranger's reply");
+    const live = sign(stranger, 7, {
+      content: "+",
+      tags: [["e", ownNote.id], ["p", owner.pubkey]],
+    });
+    await inbox.add(live);
+    await eventually(() => node.events.has(live.id), "a live reaction");
+    await delay(100);
+    assertEquals(
+      held(node.events, [mutedReply, unrelated, oldReply]),
+      [],
+      "nothing muted, unaddressed or older than the inbox backfill",
+    );
+    const status = node.replicator.status().relays.find((r) =>
+      r.url === inbox.url
+    );
+    assertEquals(status?.inbox, true);
+    assertEquals(status?.authors, 0);
+  });
+});
+
+Deno.test("a write relay that delivers none of an author's new events is left out for that author", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, a] = people(2);
+    const bootstrap = await startUpstream();
+    const silentRelay = await startUpstream();
+    const good = await startUpstream();
+    cleanup(() => bootstrap.close());
+    cleanup(() => silentRelay.close());
+    cleanup(() => good.close());
+
+    // A names the silent relay first; with coverage 2 both are asked.
+    await bootstrap.add(
+      follows(owner, [a]),
+      writeRelays(a, [silentRelay.url, good.url]),
+    );
+    const node = await startDownstream(owner, [bootstrap.url], {
+      tuning: { silentGraceMs: 50, silentMisses: 2, silentMs: 60_000 },
+    });
+    cleanup(() => node.close());
+    const assignedTo = (url: string) =>
+      node.replicator.status().relays.find((r) => r.url === url)?.authors ?? 0;
+    await eventually(
+      () => assignedTo(silentRelay.url) > 0 && assignedTo(good.url) > 0,
+      "both write relays to be asked for a",
+    );
+    await waitIdle(node);
+
+    for (let i = 0; i < 2; i++) {
+      const note = sign(a, 1, { content: `note ${i}` });
+      await good.add(note);
+      await eventually(() => node.events.has(note.id), `note ${i}`);
+      await delay(150);
+    }
+    await eventually(
+      () => assignedTo(silentRelay.url) === 0,
+      "the silent relay to be left out for a",
+    );
+    assertEquals(assignedTo(good.url), 1);
+  });
+});
+
+Deno.test("inbox: a restart asks the read relays only for the gap", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, stranger] = people(2);
+    const relay = await startUpstream();
+    cleanup(() => relay.close());
+    await relay.add(
+      follows(owner, []),
+      sign(owner, 10002, { tags: [["r", relay.url]] }),
+    );
+    const node = await startDownstream(owner, [relay.url], { start: true });
+    cleanup(() => node.close());
+    const first = sign(stranger, 1, {
+      content: "first",
+      tags: [["p", owner.pubkey]],
+    });
+    await relay.add(first);
+    await eventually(() => node.events.has(first.id), "the first reply");
+    await waitIdle(node);
+    await node.replicator.stop();
+    const stoppedAt = Math.floor(Date.now() / 1000);
+    const mark = relay.requests.length;
+
+    node.replicator.start();
+    const second = sign(stranger, 1, {
+      content: "second",
+      tags: [["p", owner.pubkey]],
+    });
+    await relay.add(second);
+    await eventually(() => node.events.has(second.id), "the second reply");
+    const inboxRequests = relay.requests.slice(mark).filter((f) => f["#p"]);
+    assert(inboxRequests.length > 0);
+    for (const filter of inboxRequests) {
+      assert((filter.since ?? 0) >= stoppedAt - 2, JSON.stringify(filter));
+    }
+  });
+});
+
+Deno.test("an author's reply that arrives only through the inbox counts against their single write relay", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, a] = people(2);
+    const bootstrap = await startUpstream();
+    const silentRelay = await startUpstream();
+    const inbox = await startUpstream();
+    cleanup(() => bootstrap.close());
+    cleanup(() => silentRelay.close());
+    cleanup(() => inbox.close());
+    await bootstrap.add(
+      follows(owner, [a]),
+      writeRelays(a, [silentRelay.url]),
+      sign(owner, 10002, {
+        tags: [["r", bootstrap.url, "write"], ["r", inbox.url, "read"]],
+      }),
+    );
+    const node = await startDownstream(owner, [bootstrap.url], {
+      tuning: { silentGraceMs: 50, silentMisses: 2, silentMs: 60_000 },
+    });
+    cleanup(() => node.close());
+    const assigned = (url: string) =>
+      node.replicator.status().relays.find((r) => r.url === url)?.authors ?? 0;
+    await eventually(() => assigned(silentRelay.url) > 0, "a's write relay");
+    await waitIdle(node);
+
+    for (let i = 0; i < 2; i++) {
+      const reply = sign(a, 1, {
+        content: `reply ${i}`,
+        tags: [["p", owner.pubkey]],
+      });
+      await inbox.add(reply);
+      await eventually(() => node.events.has(reply.id), `reply ${i}`);
+      await delay(150);
+    }
+    await eventually(
+      () => assigned(silentRelay.url) === 0,
+      "the silent relay to be left out for a",
+    );
+    // a is now asked in full from the bootstrap relay instead.
+    const note = sign(a, 1, { content: "a note, not a reply" });
+    await bootstrap.add(note);
+    await eventually(() => node.events.has(note.id), "a's note from bootstrap");
+  });
+});

@@ -56,6 +56,14 @@ export function RelayTable({ relays }: RelayTableProps) {
                 {relay.backfilling && (
                   <span class="relay-table__history">fetching history…</span>
                 )}
+                {relay.inbox && (
+                  <span
+                    class="relay-table__history"
+                    title="Asked for replies, mentions and reactions addressed to you"
+                  >
+                    your inbox
+                  </span>
+                )}
                 {relay.lastError && (
                   <span
                     class="relay-table__error muted"

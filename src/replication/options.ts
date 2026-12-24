@@ -45,6 +45,22 @@ export interface ReplicatorOptions {
   stateFlushMs?: number;
   /** Per-relay timeout of `publish`, connecting included. Default 5000 ms. */
   publishTimeoutMs?: number;
+  /**
+   * How far back the owner's inbox (events that tag the owner, asked from the
+   * owner's read relays) is fetched when its subscription opens fresh.
+   * Default 604800 s (7 days).
+   */
+  inboxBackfillSeconds?: number;
+  /**
+   * How long a relay has, after another relay delivered an author's new event,
+   * to deliver anything of that author too before it counts as a miss.
+   * Default 600000 ms (10 minutes).
+   */
+  silentGraceMs?: number;
+  /** Misses in a row after which a relay is silent for an author. Default 3. */
+  silentMisses?: number;
+  /** How long a silent relay is left out for that author. Default 86400000 ms. */
+  silentMs?: number;
 }
 
 /** {@link ReplicatorOptions} with every default filled in. */
@@ -71,5 +87,9 @@ export function resolveOptions(
     probeTimeoutMs: options.probeTimeoutMs ?? 20000,
     stateFlushMs: options.stateFlushMs ?? 5000,
     publishTimeoutMs: options.publishTimeoutMs ?? 5000,
+    inboxBackfillSeconds: options.inboxBackfillSeconds ?? 7 * 86400,
+    silentGraceMs: options.silentGraceMs ?? 10 * 60 * 1000,
+    silentMisses: options.silentMisses ?? 3,
+    silentMs: options.silentMs ?? 24 * 60 * 60 * 1000,
   };
 }

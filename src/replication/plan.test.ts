@@ -257,3 +257,21 @@ Deno.test("mute lists are fetched from every author, near and far", () => {
     );
   }
 });
+
+Deno.test("a relay silent for an author is left out for that author only, who falls back to the bootstrap relays", () => {
+  const plan = planRelays(input({
+    relayLists: lists({ [A]: [X], [B]: [X] }),
+    excludedFor: new Map([[A, new Set([X])]]),
+  }));
+  assertEquals(summary(plan), { [BOOT]: [A, C], [X]: [B] });
+});
+
+Deno.test("an author silent on a write relay keeps the other write relays", () => {
+  const plan = planRelays(input({
+    authors: new Map([[A, 1]]),
+    relayLists: lists({ [A]: [X, Y] }),
+    excludedFor: new Map([[A, new Set([X])]]),
+  }));
+  assertEquals(plan.get(X), undefined);
+  assertEquals(plan.get(Y)?.authors.has(A), true);
+});
