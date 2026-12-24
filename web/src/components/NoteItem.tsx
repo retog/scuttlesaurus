@@ -127,29 +127,29 @@ export function NoteItem(
                 kind: note.kind,
               }}
             />
+            {(myRepost || ownNote) && (
+              <span class="note-item__delete">
+                {pinnable && pinned !== undefined && (
+                  <IconButton
+                    label={pinned ? "Unpin from profile" : "Pin to profile"}
+                    size="sm"
+                    variant="ghost"
+                    icon={pinned ? <PinOff size={16} /> : <Pin size={16} />}
+                    onClick={() => void setPin(event, !pinned)}
+                  />
+                )}
+                <IconButton
+                  label={myRepost ? "Remove repost" : "Delete note"}
+                  size="sm"
+                  variant="danger"
+                  icon={<Trash2 size={16} />}
+                  onClick={() => setConfirming(true)}
+                />
+              </span>
+            )}
           </>
         }
       />
-      {(myRepost || ownNote) && (
-        <div class="note-item__delete">
-          {pinnable && pinned !== undefined && (
-            <IconButton
-              label={pinned ? "Unpin from profile" : "Pin to profile"}
-              size="sm"
-              variant="ghost"
-              icon={pinned ? <PinOff size={16} /> : <Pin size={16} />}
-              onClick={() => void setPin(event, !pinned)}
-            />
-          )}
-          <IconButton
-            label={myRepost ? "Remove repost" : "Delete note"}
-            size="sm"
-            variant="danger"
-            icon={<Trash2 size={16} />}
-            onClick={() => setConfirming(true)}
-          />
-        </div>
-      )}
       <Modal
         open={confirming}
         onClose={() => setConfirming(false)}

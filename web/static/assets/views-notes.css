@@ -48,21 +48,21 @@
   color: var(--text-muted);
   font-weight: 600;
 }
+/* Pin and delete sit in the card's action row, after bookmark and share,
+   set apart by a gap and a divider so a tap meant for share cannot land on
+   delete. */
 .note-item__delete {
-  display: flex;
+  display: inline-flex;
+  align-items: center;
   gap: var(--s-1);
-  position: absolute;
-  right: var(--s-3);
-  bottom: 13px;
+  margin-left: var(--s-3);
+  padding-left: var(--s-3);
+  border-left: 1px solid var(--border);
   opacity: 0.7;
 }
 .note-item__delete:hover,
 .note-item__delete:focus-within {
   opacity: 1;
-}
-.note-item--focused .note-item__delete {
-  right: var(--s-4);
-  bottom: 21px;
 }
 .note-item__confirm {
   display: flex;
@@ -420,9 +420,6 @@
   }
   .home-invite {
     flex-wrap: wrap;
-  }
-  .note-item__delete {
-    right: var(--s-2);
   }
 }
 
