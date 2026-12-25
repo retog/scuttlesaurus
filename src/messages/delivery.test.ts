@@ -14,6 +14,7 @@ import type {
 import { testConfig } from "../testing/mod.ts";
 import { createDelivery, messageRelaysOf } from "./mod.ts";
 import { DELIVERY_BURST, DELIVERY_INTERVAL_SECONDS } from "./delivery.ts";
+import { RECENT_IDS_MS } from "../replication/forwarding.ts";
 
 const recipientKey = generateSecretKey();
 const recipient = getPublicKey(recipientKey);
@@ -33,6 +34,14 @@ const wrap = finalizeEvent({
   tags: [["p", recipient]],
   content: "x",
 }, generateSecretKey());
+
+const newWrap = () =>
+  finalizeEvent({
+    kind: 1059,
+    created_at: 1000,
+    tags: [["p", recipient]],
+    content: crypto.randomUUID(),
+  }, generateSecretKey());
 
 function fakes(stored: NostrEvent[], lookedUp: NostrEvent[]) {
   const published: [string, string[]][] = [];
@@ -173,14 +182,14 @@ Deno.test("delivery keeps a rate per sending member", async () => {
     now: () => clock.now,
   });
   for (let i = 0; i < DELIVERY_BURST; i++) {
-    assertEquals((await deliver(wrap, recipient, sender)).ok, true);
+    assertEquals((await deliver(newWrap(), recipient, sender)).ok, true);
   }
-  const limited = await deliver(wrap, recipient, sender);
+  const limited = await deliver(newWrap(), recipient, sender);
   assertStringIncludes(limited.message, "rate-limited:");
   // Another member is not held back.
-  assertEquals((await deliver(wrap, recipient, "d".repeat(64))).ok, true);
+  assertEquals((await deliver(newWrap(), recipient, "d".repeat(64))).ok, true);
   clock.now += DELIVERY_INTERVAL_SECONDS;
-  assertEquals((await deliver(wrap, recipient, sender)).ok, true);
+  assertEquals((await deliver(newWrap(), recipient, sender)).ok, true);
 });
 
 Deno.test("private relays at the top of a list do not keep out a public one further down", async () => {
@@ -200,4 +209,44 @@ Deno.test("private relays at the top of a list do not keep out a public one furt
     ),
     ["wss://good.example/"],
   );
+});
+
+Deno.test("a gift wrap resent after it went out is answered from memory, not sent again", async () => {
+  const config = testConfig();
+  config.replication.enabled = true;
+  const good = fakes([relayList(["wss://good.example/"])], []);
+  let ms = 0;
+  const deliver = createDelivery(good.events, good.replicator, config, {
+    resolve,
+    clock: () => ms,
+  });
+  const once = newWrap();
+  const first = await deliver(once, recipient, sender);
+  assertEquals(first.ok, true);
+  for (let i = 0; i < 100; i++) {
+    assertEquals(await deliver(once, recipient, sender), first);
+  }
+  assertEquals(good.published.length, 1);
+  // Resends do not use up the sender's rate either.
+  for (let i = 0; i < DELIVERY_BURST - 1; i++) {
+    assertEquals((await deliver(newWrap(), recipient, sender)).ok, true);
+  }
+  ms += RECENT_IDS_MS;
+  assertEquals(
+    (await deliver(once, recipient, sender)).message.startsWith("rate-limited"),
+    true,
+  );
+});
+
+Deno.test("a gift wrap no relay took is tried again when resent", async () => {
+  const config = testConfig();
+  config.replication.enabled = true;
+  const bad = fakes([relayList(["wss://bad.example/"])], []);
+  const deliver = createDelivery(bad.events, bad.replicator, config, {
+    resolve,
+  });
+  const retried = newWrap();
+  assertEquals((await deliver(retried, recipient, sender)).ok, false);
+  assertEquals((await deliver(retried, recipient, sender)).ok, false);
+  assertEquals(bad.published.length, 2);
 });
