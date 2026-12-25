@@ -9,7 +9,6 @@
 import type {
   Config,
   EventStore,
-  NostrEvent,
   RelayStatus,
   ReplicatorLinks,
   SocialGraph,
@@ -21,7 +20,7 @@ import { Ingest } from "./ingest.ts";
 import type { ResolvedOptions } from "./options.ts";
 import { planRelays, replicatedAuthors } from "./plan.ts";
 import { SilentRelays } from "./silent.ts";
-import { createInboxGate } from "./inbox_gate.ts";
+import { createInboxGate, type InboxGate } from "./inbox_gate.ts";
 import { SyncState } from "./sync_state.ts";
 import { isPublicRelayUrl } from "./public_relay.ts";
 import { relayUrl, relayUrls } from "./urls.ts";
@@ -85,7 +84,7 @@ export class Run {
   readonly #unsubscribe: (() => void)[] = [];
   readonly #replan: () => Promise<void>;
   readonly #silent: SilentRelays;
-  readonly #inboxGate: (event: NostrEvent) => Promise<boolean>;
+  readonly #inboxGate: InboxGate;
   #sweepTimer: ReturnType<typeof setInterval> | undefined;
   #sync: SyncState | undefined;
   #replanTimer: ReturnType<typeof setTimeout> | undefined;
@@ -105,6 +104,8 @@ export class Run {
       graph: deps.graph,
       config: deps.config,
       community: deps.links?.community,
+      // A second look must not get the first look's "no follower" back.
+      unfollowedMs: Math.min(60_000, deps.options.inboxRecheckMs / 2),
     });
     this.#silent = new SilentRelays({
       graceMs: deps.options.silentGraceMs,

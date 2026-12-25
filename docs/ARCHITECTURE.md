@@ -494,13 +494,19 @@ stored although their authors may be outside the graph, and they do not change
 it. A read relay that carries only the inbox shows in the status with
 `inbox: true` and no authors. Since anybody can reply, and fresh keys cost
 nothing, the inbox gate takes an event only when its author is in the graph, a
-member, or the owner; or is followed by at least one kept author (a current
-follow list in the store names them: one hop beyond the graph, without its cap,
-and without weighing mutes); or did the proof of work `replication.inboxPowBits`
-asks for (NIP-13, `INBOX_POW_BITS`, 16 bits by default; 0 takes everybody, 32 in
-practice nobody). Whether an author outside the graph has such a follower is
-looked up once and remembered for an hour, or for a minute when they have none
-(`src/replication/inbox_gate.ts`).
+member, or the owner; or did the proof of work `replication.inboxPowBits` asks
+for (NIP-13, `INBOX_POW_BITS`, 16 bits by default; 0 takes everybody, 32
+nobody); or is followed by at least one kept author (a current follow list in
+the store names them: one hop beyond the graph, without its cap, and without
+weighing mutes). A zap receipt is signed by the zap server, so it is judged by
+the author of the zap request it carries, once that request's signature checks
+out. The gate runs after the signature check and only for events the store does
+not have yet. The follower lookup is a store query: at most two run at once with
+at most 200 waiting, and the answer is remembered for an hour (for a minute when
+there is no follower). An event the gate refuses, or defers because the queue is
+full or the lookup failed, is looked at once more five minutes later
+(`inboxRecheckMs`): at start-up the inbox backfills while the follow lists are
+still arriving (`src/replication/inbox_gate.ts`).
 
 **Silent relays.** A write relay can be named in a relay list and still not
 deliver the author's events (a paid relay that answers reads with almost

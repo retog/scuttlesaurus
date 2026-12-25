@@ -91,8 +91,7 @@ export interface ReplicationConfig {
   blobFilter: boolean;
   /**
    * NIP-13 difficulty required of events that reach the owner's inbox from
-   * authors nobody in the graph follows (0 to 32; 0 takes them all, 32 in
-   * practice none). Authors in the graph and those a kept author follows need
+   * authors nobody in the graph follows (0 to 32; 0 takes them all, 32 none). Authors in the graph and those a kept author follows need
    * none (`docs/ARCHITECTURE.md`, "The owner's inbox").
    */
   inboxPowBits: number;

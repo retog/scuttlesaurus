@@ -1211,3 +1211,37 @@ Deno.test("inbox gate: a stranger's reply needs a follower in the graph or proof
     assertEquals(node.graph.distance(followedByA.pubkey), undefined);
   });
 });
+
+Deno.test("inbox gate: a reply refused before its follower was known is taken on the second look", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, a, later] = people(3);
+    const bootstrap = await startUpstream();
+    const inbox = await startUpstream();
+    cleanup(() => bootstrap.close());
+    cleanup(() => inbox.close());
+    await bootstrap.add(
+      follows(owner, [a]),
+      follows(a, [], secondsAgo(1)),
+      sign(owner, 10002, {
+        tags: [["r", bootstrap.url, "write"], ["r", inbox.url, "read"]],
+      }),
+    );
+    const node = await startDownstream(owner, [bootstrap.url], {
+      replication: { hops: 1, inboxPowBits: 8 },
+      tuning: { inboxRecheckMs: 300 },
+    });
+    cleanup(() => node.close());
+    await eventually(() => node.graph.distance(a.pubkey) === 1, "a");
+    await waitIdle(node);
+    const reply = sign(later, 1, {
+      content: "before anybody followed me",
+      tags: [["p", owner.pubkey]],
+    });
+    await inbox.add(reply);
+    await delay(100);
+    assertEquals(node.events.has(reply.id), false, "refused at first");
+    // a follows them now; the second look takes the reply.
+    await bootstrap.add(follows(a, [later]));
+    await eventually(() => node.events.has(reply.id), "the reply on recheck");
+  });
+});

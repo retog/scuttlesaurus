@@ -753,6 +753,33 @@ export function defineEventStoreTests(label: string, open: OpenStore): void {
     });
   });
 
+  test("followers are the authors whose current follow list names somebody", async () => {
+    await withStore(async (store) => {
+      const old = sign(alice, 3, {
+        tags: [["p", carol.pubkey]],
+        created_at: NOW - 100,
+      });
+      const current = sign(alice, 3, {
+        tags: [["p", bob.pubkey]],
+        created_at: NOW - 50,
+      });
+      const bobs = sign(bob, 3, {
+        tags: [["p", carol.pubkey]],
+        created_at: NOW - 50,
+      });
+      await addAll(store, [old, current, bobs]);
+      assertEquals(await store.followers(carol.pubkey), [bob.pubkey]);
+      assertEquals(await store.followers(bob.pubkey), [alice.pubkey]);
+      assertEquals(await store.followers(alice.pubkey), []);
+      assertEquals(await store.followers("junk"), []);
+      // A deleted follow list names nobody any more.
+      await addAll(store, [
+        sign(bob, 5, { tags: [["e", bobs.id]], created_at: NOW - 10 }),
+      ]);
+      assertEquals(await store.followers(carol.pubkey), []);
+    });
+  });
+
   test("follows, mutes, relayLists and relayScores use current lists only", async () => {
     await withStore(async (store) => {
       const oldFollows = sign(alice, 3, {

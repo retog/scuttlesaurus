@@ -16,6 +16,14 @@ import type {
   NostrEvent,
 } from "../types.ts";
 import { describe } from "./connection.ts";
+import type { InboxVerdict } from "./inbox_gate.ts";
+
+/**
+ * A check for one call of {@link Ingest.handle}, asked about a new event after
+ * its signature is verified (the inbox gate). `defer` and `refuse` both keep
+ * the event out; `defer` is reported as `deferred` so the caller can ask again.
+ */
+export type IngestCheck = (event: NostrEvent) => Promise<InboxVerdict>;
 
 /**
  * Read an `EVENT` payload from a relay. Only the structure is checked here
@@ -41,6 +49,7 @@ export type IngestOutcome =
   | "known"
   | "invalid"
   | "rejected"
+  | "deferred"
   | "error";
 
 /** Verifies and stores events received from relays. */
@@ -67,7 +76,11 @@ export class Ingest {
    * Store an event received from `relay` unless it is already known, in which
    * case only the relay is recorded (`known`). Never rejects.
    */
-  handle(relay: string, event: NostrEvent): Promise<IngestOutcome> {
+  handle(
+    relay: string,
+    event: NostrEvent,
+    check?: IngestCheck,
+  ): Promise<IngestOutcome> {
     if (this.#events.has(event.id)) return this.#again(relay, event);
     // The same event often arrives from two relays at once; the in-flight map
     // makes sure only the first is verified. The other one is recorded as a
@@ -78,7 +91,7 @@ export class Ingest {
         this.#events.has(event.id) ? this.#again(relay, event) : "known"
       );
     }
-    const work = this.#store(relay, event).finally(() => {
+    const work = this.#store(relay, event, check).finally(() => {
       this.#inFlight.delete(event.id);
       this.#running.delete(work);
     });
@@ -111,10 +124,19 @@ export class Ingest {
     while (this.#running.size > 0) await Promise.allSettled([...this.#running]);
   }
 
-  async #store(relay: string, event: NostrEvent): Promise<IngestOutcome> {
+  async #store(
+    relay: string,
+    event: NostrEvent,
+    check: IngestCheck | undefined,
+  ): Promise<IngestOutcome> {
     try {
       if (!verifyEvent(event)) return "invalid";
       if (this.#blobs?.refuses(event)) return "rejected";
+      if (check) {
+        const verdict = await check(event);
+        if (verdict === "defer") return "deferred";
+        if (verdict === "refuse") return "rejected";
+      }
       if (this.#gate && await this.#gate(event, relay) !== "store") {
         return "rejected";
       }

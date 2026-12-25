@@ -17,7 +17,17 @@ import {
   RelayConnection,
   type Subscription,
 } from "./connection.ts";
-import { type Ingest, type IngestOutcome, parseEvent } from "./ingest.ts";
+import {
+  type Ingest,
+  type IngestCheck,
+  type IngestOutcome,
+  parseEvent,
+} from "./ingest.ts";
+
+/** An inbox event the gate refused or deferred is asked about once more after this. */
+export const INBOX_RECHECK_MS = 5 * 60 * 1000;
+/** Most inbox events waiting for that second look. */
+export const INBOX_RECHECK_SIZE = 1_000;
 import type { ResolvedOptions } from "./options.ts";
 import { missingRanges, type SyncState } from "./sync_state.ts";
 import {
@@ -63,10 +73,10 @@ export interface InboxRequest {
   since: number;
   skip: ReadonlySet<string>;
   /**
-   * Whether an event that tags the owner may be stored (the inbox gate:
-   * graph, followed by the graph, or proof of work). Without it all may.
+   * The inbox gate (graph, proof of work, or followed by the graph). Without
+   * it every event that tags the owner is stored.
    */
-  admit?(event: NostrEvent): Promise<boolean>;
+  admit?: IngestCheck;
 }
 
 /** One request that is paged through. */
@@ -119,6 +129,8 @@ export class RelayFeed {
   #inboxSubscription: Subscription | undefined;
   /** Where the open inbox subscription started. */
   #inboxOpened = 0;
+  /** Inbox events waiting for a second look at the gate, with their timers. */
+  readonly #rechecks = new Map<string, ReturnType<typeof setTimeout>>();
   #started = false;
   #closed = false;
   #received = 0;
@@ -207,6 +219,8 @@ export class RelayFeed {
     if (this.#closed) return;
     this.#closed = true;
     clearTimeout(this.#retryTimer);
+    for (const timer of this.#rechecks.values()) clearTimeout(timer);
+    this.#rechecks.clear();
     this.#retryTimer = undefined;
     this.recordLive();
     this.#dropWork();
@@ -278,20 +292,7 @@ export class RelayFeed {
           !current.kinds.includes(event.kind) ||
           !event.tags.some((t) => t[0] === "p" && t[1] === current.owner)
         ) return;
-        const admitted = current.admit
-          ? current.admit(event).catch(() => false)
-          : Promise.resolve(true);
-        void admitted.then((ok) =>
-          ok ? this.#deps.ingest.handle(this.url, event) : undefined
-        ).then((outcome) => {
-          if (outcome === undefined) return;
-          if (outcome === "stored") this.#received++;
-          // A reply by an author in the graph that reached the node only here
-          // tells against the relays asked for that author (silent relays).
-          if (outcome === "stored" || outcome === "known") {
-            this.#deps.onDelivered?.(this.url, event, outcome === "stored");
-          }
-        });
+        this.#inboxIngest(event, current.admit, true);
       },
       // Everything up to now is in once the stored events are answered.
       onEose: () => this.#recordInbox(),
@@ -305,6 +306,40 @@ export class RelayFeed {
     if (!subscription) return;
     this.#inboxSubscription = subscription;
     this.#inboxOpened = opened;
+  }
+
+  /**
+   * Hand an inbox event to the store through the gate. A refused or deferred
+   * event gets one more look after {@link INBOX_RECHECK_MS}: a follow list or
+   * the graph may have caught up (at start-up both are still arriving while
+   * the inbox backfills), or the lookup queue may have room again.
+   */
+  #inboxIngest(
+    event: NostrEvent,
+    admit: IngestCheck | undefined,
+    first: boolean,
+  ): void {
+    void this.#deps.ingest.handle(this.url, event, admit).then((outcome) => {
+      if (outcome === "stored") this.#received++;
+      if (outcome === "stored" || outcome === "known") {
+        // A reply by an author in the graph that reached the node only here
+        // tells against the relays asked for that author (silent relays).
+        this.#deps.onDelivered?.(this.url, event, outcome === "stored");
+      }
+      if (
+        first && (outcome === "rejected" || outcome === "deferred") &&
+        admit && !this.#closed && this.#rechecks.size < INBOX_RECHECK_SIZE &&
+        !this.#rechecks.has(event.id)
+      ) {
+        const timer = setTimeout(() => {
+          this.#rechecks.delete(event.id);
+          const current = this.#inbox;
+          if (this.#closed || !current) return;
+          this.#inboxIngest(event, current.admit, false);
+        }, this.#deps.options.inboxRecheckMs);
+        this.#rechecks.set(event.id, timer);
+      }
+    });
   }
 
   /** Record the inbox as covered from when its subscription opened to now. */

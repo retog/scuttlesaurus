@@ -706,15 +706,18 @@ class Store implements EventStore {
 
   async followers(pubkey: string): Promise<string[]> {
     if (!isHex64(pubkey)) return [];
+    // Candidates first, without the bookkeeping joins (cheap on large
+    // stores); then only those whose current follow list names `pubkey`.
     const rows = await this.triples.select(
       `${PREFIXES}SELECT DISTINCT ?author WHERE {
         ?list ${N("follows")} ${iri(pubkeyIri(pubkey))} ;
-          nostr:kind 3 ; nostr:author ?author ; nostr:sig ?sig .
-        MINUS { ?list nostr:supersededBy ?newer }
-        MINUS { ?list nostr:deletedBy ?deletion }
+          nostr:kind 3 ; nostr:author ?author .
       }`,
     );
-    return rows.map((row) => pubkeyFromIri(row.author.value));
+    const candidates = rows.map((row) => pubkeyFromIri(row.author.value));
+    if (candidates.length === 0) return [];
+    const current = await this.follows(candidates);
+    return candidates.filter((c) => current.get(c)?.includes(pubkey));
   }
 
   async mutes(pubkey: string): Promise<string[]> {
