@@ -528,9 +528,16 @@ here.
 **Publishing.** Events that clients publish to this node's relay are forwarded
 to the author's write relays, or to the bootstrap relays when the author has no
 relay list (`replication.forward`: `all`, `owner` or `none`), at most eight.
-Events that address people — notes (replies and mentions), reposts (kinds 6 and
-16), reactions (7), comments (1111) and articles (30023) — also go to the read
-relays of the people in their `p` tags (NIP-65), so that they reach them:
+Ephemeral events (kinds 20000–29999, such as Nostr Connect requests) are never
+forwarded: they are for whoever is connected to this relay now, and since they
+are not stored, a resent copy would look new. Each event id is forwarded once; a
+copy a client sends again within ten minutes is not forwarded again
+(`src/replication/forwarding.ts`). A client resending in a loop would otherwise
+make the node send every copy to every relay of the author, and relays
+rate-limit or ban a node for that. Events that address people — notes (replies
+and mentions), reposts (kinds 6 and 16), reactions (7), comments (1111) and
+articles (30023) — also go to the read relays of the people in their `p` tags
+(NIP-65), so that they reach them:
 
 - the first ten tagged people, the author left out;
 - up to two read relays of each, taken in turn so that everybody gets one before

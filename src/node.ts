@@ -12,6 +12,7 @@ import { createCommunityRoles } from "./community/mod.ts";
 import { openDiscussions } from "./discussions/mod.ts";
 import { createDelivery, openMailbox } from "./messages/mod.ts";
 import { createReplicator } from "./replication/mod.ts";
+import { ForwardGate } from "./replication/forwarding.ts";
 import { createRelayServer } from "./relay/mod.ts";
 import { createBlossomServer } from "./blossom/mod.ts";
 import { createHttpHandler } from "./http/mod.ts";
@@ -96,13 +97,14 @@ export async function startNode(
       blobFilter,
     });
     const replicating = replicator;
+    const forwarding = new ForwardGate();
     relay = createRelayServer({
       events,
       graph,
       config,
       community,
       discussions,
-      onAccepted: (event) => forward(replicating, config, event),
+      onAccepted: (event) => forward(replicating, config, forwarding, event),
       mailbox,
       deliver: createDelivery(events, replicating, config),
       blobFilter,
@@ -208,17 +210,16 @@ async function shutdown(parts: Parts): Promise<void> {
 
 /**
  * Forwards an event the relay accepted to the author's write relays, as
- * `replication.forward` allows. Not awaited; failures are logged.
+ * `replication.forward` allows; never an ephemeral event, and each id once
+ * ({@link ForwardGate}). Not awaited; failures are logged.
  */
 function forward(
   replicator: Replicator,
   config: Config,
+  gate: ForwardGate,
   event: NostrEvent,
 ): void {
-  const policy = config.replication.forward;
-  const wanted = policy === "all" ||
-    (policy === "owner" && event.pubkey === config.owner);
-  if (!wanted) return;
+  if (!gate.admit(event, config.replication.forward, config.owner)) return;
   Promise.resolve()
     .then(() => replicator.publish(event))
     .then((results) => {
