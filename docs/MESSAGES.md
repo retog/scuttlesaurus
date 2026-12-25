@@ -128,6 +128,9 @@ With messages on (`messages.enabled`):
   relay accepted it, else `error: …` with the reasons.
   - **Rate per member**: a burst of 60 gift wraps sent on, then one every ten
     seconds, counted per authenticated member (`rate-limited: …`).
+  - **Once per gift wrap**: a gift wrap that went out is not sent again for ten
+    minutes; a resend gets the earlier answer and does not count against the
+    rate. One that no relay accepted is tried again when resent.
   - **Public relays only**: unless `replication.allowPrivateRelays`, a relay is
     used only when its host is a public address or a name that resolves (DNS A
     and AAAA) to public addresses only, so that a list cannot point the node at

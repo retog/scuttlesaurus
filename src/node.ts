@@ -213,7 +213,7 @@ async function shutdown(parts: Parts): Promise<void> {
  * `replication.forward` allows; never an ephemeral event, and each id once
  * ({@link ForwardGate}). Not awaited; failures are logged.
  */
-function forward(
+export function forward(
   replicator: Replicator,
   config: Config,
   gate: ForwardGate,

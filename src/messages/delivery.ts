@@ -19,6 +19,9 @@ import {
   resolvesToPublic,
 } from "../replication/public_relay.ts";
 import { relayUrls } from "../replication/urls.ts";
+import { RecentIds } from "../replication/forwarding.ts";
+
+type DeliveryOutcome = Awaited<ReturnType<MessageDelivery>>;
 
 /** The kind of the list of relays a person reads private messages on. */
 export const MESSAGE_RELAYS_KIND = 10050;
@@ -92,6 +95,8 @@ export interface DeliveryOptions {
   resolve?: Resolver;
   /** Unix seconds. */
   now?: () => number;
+  /** Milliseconds, never going backwards; for the memory of sent wraps. */
+  clock?: () => number;
 }
 
 /**
@@ -133,7 +138,13 @@ export function createDelivery(
   const rates = new SenderRates(
     options.now ?? (() => Math.floor(Date.now() / 1000)),
   );
+  // A gift wrap sent out recently is not sent again: a client that resends
+  // one (in a loop, say) gets the earlier answer, and the recipient's relays
+  // get it once. Failures are not remembered, so a resend retries.
+  const sent = new RecentIds<DeliveryOutcome>(options.clock);
   return async (wrap, recipient, sender) => {
+    const earlier = sent.get(wrap.id);
+    if (earlier) return earlier;
     if (!config.replication.enabled) {
       return {
         ok: false,
@@ -165,10 +176,12 @@ export function createDelivery(
     const results = await replicator.publishTo(wrap, relays);
     const accepted = results.filter((result) => result.ok);
     if (accepted.length > 0) {
-      return {
+      const outcome = {
         ok: true,
         message: `sent to ${accepted.map((result) => result.relay).join(", ")}`,
       };
+      sent.set(wrap.id, outcome);
+      return outcome;
     }
     const tried = results
       .map((result) => `${result.relay} (${result.message ?? "no answer"})`)

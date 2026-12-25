@@ -4,11 +4,7 @@
  */
 import { assertEquals } from "@std/assert";
 import type { NostrEvent } from "../types.ts";
-import {
-  FORWARDED_MEMORY_MS,
-  FORWARDED_MEMORY_SIZE,
-  ForwardGate,
-} from "./forwarding.ts";
+import { ForwardGate, RECENT_IDS_MS, RECENT_IDS_SIZE } from "./forwarding.ts";
 
 const OWNER = "a".repeat(64);
 const OTHER = "b".repeat(64);
@@ -48,7 +44,7 @@ Deno.test("each id is forwarded once, until the memory forgets it", () => {
   for (let i = 0; i < 1000; i++) {
     assertEquals(gate.admit(note, "all", OWNER), false);
   }
-  now += FORWARDED_MEMORY_MS - 1;
+  now += RECENT_IDS_MS - 1;
   assertEquals(gate.admit(note, "all", OWNER), false);
   now += 1;
   assertEquals(gate.admit(note, "all", OWNER), true);
@@ -65,7 +61,7 @@ Deno.test("the memory is bounded, oldest first", () => {
   const gate = new ForwardGate(() => 0);
   const first = event();
   gate.admit(first, "all", OWNER);
-  for (let i = 0; i < FORWARDED_MEMORY_SIZE; i++) {
+  for (let i = 0; i < RECENT_IDS_SIZE; i++) {
     gate.admit(event(), "all", OWNER);
   }
   assertEquals(gate.admit(first, "all", OWNER), true);

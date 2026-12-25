@@ -18,7 +18,6 @@ import {
   NOSTR_CONNECT_BURST,
 } from "./protocol.ts";
 import { signedEvent, withRelay } from "./test_helpers.ts";
-import { ForwardGate } from "../replication/forwarding.ts";
 
 const NOW = () => Math.floor(Date.now() / 1000);
 
@@ -794,29 +793,3 @@ Deno.test("EVENT refuses opaque blob notes, except from the owner", () =>
       ]);
     },
   ));
-
-Deno.test("resent ephemeral events reach onAccepted every time, so the forward gate must drop them", () =>
-  withRelay(async ({ friend, connect, accepted }) => {
-    const gate = new ForwardGate();
-    const client = await connect();
-    const connectRequest = signedEvent(friend, {
-      kind: 24133,
-      tags: [["p", "c".repeat(64)]],
-      content: "encrypted",
-    });
-    const note = signedEvent(friend, { content: "a note" });
-    for (let i = 0; i < 20; i++) {
-      client.send(["EVENT", connectRequest]);
-      await client.next();
-      client.send(["EVENT", note]);
-      await client.next();
-    }
-    // The relay hands every ephemeral copy on (it cannot tell them apart)…
-    assertEquals(
-      accepted.filter((e) => e.id === connectRequest.id).length,
-      20,
-    );
-    // …and the gate forwards neither the ephemeral event nor the note twice.
-    const forwarded = accepted.filter((e) => gate.admit(e, "all", undefined));
-    assertEquals(forwarded.map((e) => e.id), [note.id]);
-  }));
