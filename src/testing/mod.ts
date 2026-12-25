@@ -92,6 +92,8 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
       pinned: [],
       blobFilter: true,
       recomputeMinSeconds: 0,
+      // Tests of the inbox take strangers unless they test the gate.
+      inboxPowBits: 0,
     },
     store: { kind: "embedded" },
     blossom: { enabled: true, maxBlobSize: 50 * 1024 * 1024 },

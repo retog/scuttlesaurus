@@ -9,6 +9,7 @@
 import type {
   Config,
   EventStore,
+  NostrEvent,
   RelayStatus,
   ReplicatorLinks,
   SocialGraph,
@@ -20,6 +21,7 @@ import { Ingest } from "./ingest.ts";
 import type { ResolvedOptions } from "./options.ts";
 import { planRelays, replicatedAuthors } from "./plan.ts";
 import { SilentRelays } from "./silent.ts";
+import { createInboxGate } from "./inbox_gate.ts";
 import { SyncState } from "./sync_state.ts";
 import { isPublicRelayUrl } from "./public_relay.ts";
 import { relayUrl, relayUrls } from "./urls.ts";
@@ -83,6 +85,7 @@ export class Run {
   readonly #unsubscribe: (() => void)[] = [];
   readonly #replan: () => Promise<void>;
   readonly #silent: SilentRelays;
+  readonly #inboxGate: (event: NostrEvent) => Promise<boolean>;
   #sweepTimer: ReturnType<typeof setInterval> | undefined;
   #sync: SyncState | undefined;
   #replanTimer: ReturnType<typeof setTimeout> | undefined;
@@ -97,6 +100,12 @@ export class Run {
       deps.links?.blobFilter,
     );
     this.#replan = coalesce(() => this.#planAndApply());
+    this.#inboxGate = createInboxGate({
+      events: deps.events,
+      graph: deps.graph,
+      config: deps.config,
+      community: deps.links?.community,
+    });
     this.#silent = new SilentRelays({
       graceMs: deps.options.silentGraceMs,
       misses: deps.options.silentMisses,
@@ -260,6 +269,7 @@ export class Run {
           kinds: INBOX_KINDS,
           since: nowSeconds() - options.inboxBackfillSeconds,
           skip: new Set(ownerMutes),
+          admit: this.#inboxGate,
         }
         : undefined;
       for (const url of inboxRelays) {

@@ -704,6 +704,19 @@ class Store implements EventStore {
     return this.#lists(pubkeys, 3, N("follows"));
   }
 
+  async followers(pubkey: string): Promise<string[]> {
+    if (!isHex64(pubkey)) return [];
+    const rows = await this.triples.select(
+      `${PREFIXES}SELECT DISTINCT ?author WHERE {
+        ?list ${N("follows")} ${iri(pubkeyIri(pubkey))} ;
+          nostr:kind 3 ; nostr:author ?author ; nostr:sig ?sig .
+        MINUS { ?list nostr:supersededBy ?newer }
+        MINUS { ?list nostr:deletedBy ?deletion }
+      }`,
+    );
+    return rows.map((row) => pubkeyFromIri(row.author.value));
+  }
+
   async mutes(pubkey: string): Promise<string[]> {
     return (await this.muteLists([pubkey])).get(pubkey) ?? [];
   }

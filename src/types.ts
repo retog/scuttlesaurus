@@ -90,6 +90,13 @@ export interface ReplicationConfig {
    */
   blobFilter: boolean;
   /**
+   * NIP-13 difficulty required of events that reach the owner's inbox from
+   * authors nobody in the graph follows (0 to 32; 0 takes them all, 32 in
+   * practice none). Authors in the graph and those a kept author follows need
+   * none (`docs/ARCHITECTURE.md`, "The owner's inbox").
+   */
+  inboxPowBits: number;
+  /**
    * Seconds that must pass between two recomputations of the social graph
    * that stored follow or mute lists cause. A list that arrives sooner waits
    * for the rest. Recomputations asked for explicitly (start-up, a changed
@@ -445,6 +452,8 @@ export interface EventStore {
   markRestored(id: string, at: number): Promise<void>;
   /** Current follow list (NIP-02) of each given pubkey that has one. */
   follows(pubkeys: string[]): Promise<Map<string, string[]>>;
+  /** Authors whose current follow list (NIP-02) names `pubkey`. */
+  followers(pubkey: string): Promise<string[]>;
   /** Current public mute list (NIP-51, kind 10000) of a pubkey. */
   mutes(pubkey: string): Promise<string[]>;
   /** Current public mute list (NIP-51, kind 10000) of each given pubkey that has one. */

@@ -1157,3 +1157,57 @@ Deno.test("an author's reply that arrives only through the inbox counts against 
     await eventually(() => node.events.has(note.id), "a's note from bootstrap");
   });
 });
+
+Deno.test("inbox gate: a stranger's reply needs a follower in the graph or proof of work", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, a, followedByA, spammer, miner] = people(5);
+    const bootstrap = await startUpstream();
+    const inbox = await startUpstream();
+    cleanup(() => bootstrap.close());
+    cleanup(() => inbox.close());
+    const ownNote = sign(owner, 1, { content: "a question" });
+    await bootstrap.add(
+      follows(owner, [a]),
+      follows(a, [followedByA]),
+      sign(owner, 10002, {
+        tags: [["r", bootstrap.url, "write"], ["r", inbox.url, "read"]],
+      }),
+      ownNote,
+    );
+    const reply = (who: typeof a, content: string, extra: string[][] = []) =>
+      sign(who, 1, {
+        content,
+        tags: [["e", ownNote.id, "", "root"], ["p", owner.pubkey], ...extra],
+      });
+    const spam = reply(spammer, "FREE ETH");
+    const welcome = reply(followedByA, "a stranger a follows");
+    let mined: NostrEvent | undefined;
+    for (let nonce = 0; !mined; nonce++) {
+      const candidate = reply(miner, "worked for it", [[
+        "nonce",
+        String(nonce),
+        "8",
+      ]]);
+      if (/^00/.test(candidate.id)) mined = candidate;
+    }
+    // hops: 1, so followedByA is one hop beyond the graph.
+    const node = await startDownstream(owner, [bootstrap.url], {
+      replication: { hops: 1, inboxPowBits: 8 },
+    });
+    cleanup(() => node.close());
+    // The graph knows a, and a's follow list is stored, before replies come.
+    await eventually(
+      () => node.graph.distance(a.pubkey) === 1,
+      "a in the graph",
+    );
+    await waitIdle(node);
+    await inbox.add(spam, welcome, mined);
+    await eventually(
+      () => node.events.has(welcome.id) && node.events.has(mined!.id),
+      "the followed stranger's and the miner's replies",
+    );
+    await delay(150);
+    assertEquals(node.events.has(spam.id), false, "the spam stays out");
+    assertEquals(node.graph.distance(followedByA.pubkey), undefined);
+  });
+});

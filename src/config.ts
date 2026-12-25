@@ -65,6 +65,7 @@ const DEFAULTS: Raw = {
     pinned: [],
     blobFilter: true,
     recomputeMinSeconds: 300,
+    inboxPowBits: 16,
   },
   blossom: { enabled: true, maxBlobSize: 50 * MEGABYTE },
   publicSparql: true,
@@ -102,6 +103,7 @@ const CHANGEABLE = [
   "replication.pinned",
   "replication.blobFilter",
   "replication.recomputeMinSeconds",
+  "replication.inboxPowBits",
   "discussions.origins",
   "discussions.visitors",
   "discussions.powBits",
@@ -160,6 +162,11 @@ const ENV_SETTINGS: readonly EnvSetting[] = [
     variable: "BLOB_FILTER",
     key: "replication.blobFilter",
     parse: parseToggle,
+  },
+  {
+    variable: "INBOX_POW_BITS",
+    key: "replication.inboxPowBits",
+    parse: parseInteger,
   },
   {
     variable: "RECOMPUTE_MIN_SECONDS",
@@ -279,6 +286,7 @@ const CHECKS: Record<string, Check> = {
   "replication.pinned": checkPubkeys,
   "replication.blobFilter": checkBoolean,
   "replication.recomputeMinSeconds": checkRange(0, 86400),
+  "replication.inboxPowBits": checkRange(0, 32),
   "store.queryUrl": checkHttpUrl,
   "store.updateUrl": checkHttpUrl,
   "store.credentials": checkCredentials,
@@ -557,6 +565,7 @@ function assemble(dataDir: string, file: Raw, env: Raw): Config {
       pinned: at("replication.pinned"),
       blobFilter: at("replication.blobFilter"),
       recomputeMinSeconds: at("replication.recomputeMinSeconds"),
+      inboxPowBits: at("replication.inboxPowBits"),
     },
     store: buildStore(dataDir, env),
     blossom: {

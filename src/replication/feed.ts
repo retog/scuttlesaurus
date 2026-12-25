@@ -62,6 +62,11 @@ export interface InboxRequest {
   kinds: readonly number[];
   since: number;
   skip: ReadonlySet<string>;
+  /**
+   * Whether an event that tags the owner may be stored (the inbox gate:
+   * graph, followed by the graph, or proof of work). Without it all may.
+   */
+  admit?(event: NostrEvent): Promise<boolean>;
 }
 
 /** One request that is paged through. */
@@ -273,7 +278,13 @@ export class RelayFeed {
           !current.kinds.includes(event.kind) ||
           !event.tags.some((t) => t[0] === "p" && t[1] === current.owner)
         ) return;
-        void this.#deps.ingest.handle(this.url, event).then((outcome) => {
+        const admitted = current.admit
+          ? current.admit(event).catch(() => false)
+          : Promise.resolve(true);
+        void admitted.then((ok) =>
+          ok ? this.#deps.ingest.handle(this.url, event) : undefined
+        ).then((outcome) => {
+          if (outcome === undefined) return;
           if (outcome === "stored") this.#received++;
           // A reply by an author in the graph that reached the node only here
           // tells against the relays asked for that author (silent relays).
