@@ -17,7 +17,15 @@ import {
   RelayConnection,
   type Subscription,
 } from "./connection.ts";
-import { type Ingest, type IngestOutcome, parseEvent } from "./ingest.ts";
+import {
+  type Ingest,
+  type IngestCheck,
+  type IngestOutcome,
+  parseEvent,
+} from "./ingest.ts";
+
+/** Most inbox events kept open (waiting for the gate's final answer). */
+export const INBOX_OPEN_SIZE = 1_000;
 import type { ResolvedOptions } from "./options.ts";
 import { missingRanges, type SyncState } from "./sync_state.ts";
 import {
@@ -54,14 +62,18 @@ export interface FeedDependencies {
 /**
  * The owner's inbox on this relay: events by anybody that tag the owner,
  * from `since` on (NIP-65: a relay the owner reads from is where others send
- * what is meant for them). `skip` are authors whose events are not stored
- * (the owner's mutes).
+ * what is meant for them).
  */
 export interface InboxRequest {
   owner: string;
   kinds: readonly number[];
   since: number;
-  skip: ReadonlySet<string>;
+  /**
+   * The inbox gate (graph, proof of work, or followed by the graph; it also
+   * refuses the owner's mutes). Without it every event that tags the owner
+   * is stored.
+   */
+  admit?: IngestCheck;
 }
 
 /** One request that is paged through. */
@@ -114,6 +126,18 @@ export class RelayFeed {
   #inboxSubscription: Subscription | undefined;
   /** Where the open inbox subscription started. */
   #inboxOpened = 0;
+  /**
+   * Whether the open inbox subscription has answered with what the relay
+   * stores (EOSE): before that, nothing past where it started is covered.
+   */
+  #inboxCaughtUp = false;
+  /** Inbox events waiting for the gate's final answer, with their timers. */
+  readonly #open = new Map<
+    string,
+    { createdAt: number; timer: ReturnType<typeof setTimeout> | undefined }
+  >();
+  /** Whether an open event did not fit: then coverage stays where it is. */
+  #openOverflow = false;
   #started = false;
   #closed = false;
   #received = 0;
@@ -203,7 +227,10 @@ export class RelayFeed {
     this.#closed = true;
     clearTimeout(this.#retryTimer);
     this.#retryTimer = undefined;
+    // Coverage first, while the open inbox events still hold it back.
     this.recordLive();
+    for (const { timer } of this.#open.values()) clearTimeout(timer);
+    this.#open.clear();
     this.#dropWork();
     await this.#connection.close();
     await Promise.allSettled([...this.#running]);
@@ -268,22 +295,29 @@ export class RelayFeed {
       onEvent: (raw) => {
         const event = parseEvent(raw);
         const current = this.#inbox;
+        // The owner's mutes are the gate's business (it knows who zapped).
         if (
-          !event || !current || current.skip.has(event.pubkey) ||
+          !event || !current ||
           !current.kinds.includes(event.kind) ||
           !event.tags.some((t) => t[0] === "p" && t[1] === current.owner)
         ) return;
-        void this.#deps.ingest.handle(this.url, event).then((outcome) => {
-          if (outcome === "stored") this.#received++;
-          // A reply by an author in the graph that reached the node only here
-          // tells against the relays asked for that author (silent relays).
-          if (outcome === "stored" || outcome === "known") {
-            this.#deps.onDelivered?.(this.url, event, outcome === "stored");
-          }
-        });
+        if (this.#open.has(event.id)) return;
+        // Open from arrival on, so that an EOSE before the verdict does not
+        // record coverage past it.
+        if (this.#open.size >= INBOX_OPEN_SIZE) this.#openOverflow = true;
+        else {
+          this.#open.set(event.id, {
+            createdAt: event.created_at,
+            timer: undefined,
+          });
+        }
+        this.#inboxIngest(event, 0);
       },
       // Everything up to now is in once the stored events are answered.
-      onEose: () => this.#recordInbox(),
+      onEose: () => {
+        this.#inboxCaughtUp = true;
+        this.#recordInbox();
+      },
       onClosed: (reason) => {
         this.#recordInbox();
         this.#inboxSubscription = undefined;
@@ -294,16 +328,87 @@ export class RelayFeed {
     if (!subscription) return;
     this.#inboxSubscription = subscription;
     this.#inboxOpened = opened;
+    this.#inboxCaughtUp = false;
   }
 
-  /** Record the inbox as covered from when its subscription opened to now. */
+  /**
+   * Hand an inbox event to the store through the gate, and keep it open until
+   * its outcome is final, so that coverage never moves past it
+   * ({@link #recordInbox}):
+   *
+   * - `deferred` (no room for the lookup, or it failed) is asked again, after
+   *   `inboxRecheckMs`, then twice as long each time up to an hour, until the
+   *   gate decides;
+   * - `rejected` gets one more look after `inboxRecheckMs`: a follow list or
+   *   the graph may have caught up (at start-up both are still arriving while
+   *   the inbox backfills), or the author earned a follower since;
+   * - anything else is final.
+   *
+   * At most {@link INBOX_OPEN_SIZE} events are open; one beyond that is not
+   * kept, but then coverage stays where it is, so it is asked for again after
+   * a reconnect or a restart.
+   */
+  #inboxIngest(event: NostrEvent, attempt: number): void {
+    const current = this.#inbox;
+    if (this.#closed || !current) return;
+    void this.#deps.ingest.handle(this.url, event, current.admit).then(
+      (outcome) => {
+        if (outcome === "stored") this.#received++;
+        if (outcome === "stored" || outcome === "known") {
+          // A reply by an author in the graph that reached the node only here
+          // tells against the relays asked for that author (silent relays).
+          this.#deps.onDelivered?.(this.url, event, outcome === "stored");
+        }
+        const again = current.admit !== undefined && !this.#closed &&
+          (outcome === "deferred" || (outcome === "rejected" && attempt === 0));
+        if (!again) {
+          this.#closeOpen(event.id);
+          return;
+        }
+        const open = this.#open.get(event.id);
+        if (!open) return; // did not fit; coverage stays where it is
+        clearTimeout(open.timer);
+        const { inboxRecheckMs } = this.#deps.options;
+        const delay = outcome === "deferred"
+          ? Math.min(inboxRecheckMs * 2 ** attempt, 60 * 60 * 1000)
+          : inboxRecheckMs;
+        const timer = setTimeout(
+          () => this.#inboxIngest(event, attempt + 1),
+          delay,
+        );
+        this.#open.set(event.id, { createdAt: event.created_at, timer });
+      },
+    );
+  }
+
+  /** An open inbox event got its final outcome. */
+  #closeOpen(id: string): void {
+    const open = this.#open.get(id);
+    if (!open) return;
+    clearTimeout(open.timer);
+    this.#open.delete(id);
+  }
+
+  /**
+   * Record the inbox as covered from when its subscription opened up to now,
+   * or up to just before the oldest event still open; not at all before the
+   * relay has sent what it stores (EOSE), nor while open events did not fit.
+   */
   #recordInbox(): void {
-    if (!this.#inbox || !this.#inboxSubscription) return;
+    if (
+      !this.#inbox || !this.#inboxSubscription || !this.#inboxCaughtUp ||
+      this.#openOverflow
+    ) return;
+    let to = this.#deps.now();
+    for (const { createdAt } of this.#open.values()) {
+      to = Math.min(to, createdAt - 1);
+    }
+    if (to < this.#inboxOpened) return;
     this.#deps.sync.extend(
       this.url,
       [inboxKey(this.#inbox.owner)],
       this.#inboxOpened,
-      this.#deps.now(),
+      to,
       true,
     );
   }
@@ -704,8 +809,7 @@ function sameInbox(
   b: InboxRequest | undefined,
 ): boolean {
   if (!a || !b) return a === b;
-  return a.owner === b.owner && a.kinds.join() === b.kinds.join() &&
-    a.skip.size === b.skip.size && [...a.skip].every((k) => b.skip.has(k));
+  return a.owner === b.owner && a.kinds.join() === b.kinds.join();
 }
 
 /** Split a list into chunks of at most `size`. */

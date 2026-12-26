@@ -8,6 +8,7 @@ import {
   deadRelayUrl,
   type Downstream,
   eventually,
+  FAST,
   follows,
   held,
   people,
@@ -18,6 +19,7 @@ import {
   writeRelays,
 } from "./test_network.ts";
 import { SYNC_STATE_FILE } from "./sync_state.ts";
+import { createReplicator } from "./mod.ts";
 import { MemoryTripleStore } from "../testing/mod.ts";
 import type { NostrEvent, SparqlBinding, TripleStore } from "../types.ts";
 
@@ -1155,5 +1157,208 @@ Deno.test("an author's reply that arrives only through the inbox counts against 
     const note = sign(a, 1, { content: "a note, not a reply" });
     await bootstrap.add(note);
     await eventually(() => node.events.has(note.id), "a's note from bootstrap");
+  });
+});
+
+Deno.test("inbox gate: a stranger's reply needs a follower in the graph or proof of work", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, a, followedByA, spammer, miner] = people(5);
+    const bootstrap = await startUpstream();
+    const inbox = await startUpstream();
+    cleanup(() => bootstrap.close());
+    cleanup(() => inbox.close());
+    const ownNote = sign(owner, 1, { content: "a question" });
+    await bootstrap.add(
+      follows(owner, [a]),
+      follows(a, [followedByA]),
+      sign(owner, 10002, {
+        tags: [["r", bootstrap.url, "write"], ["r", inbox.url, "read"]],
+      }),
+      ownNote,
+    );
+    const reply = (who: typeof a, content: string, extra: string[][] = []) =>
+      sign(who, 1, {
+        content,
+        tags: [["e", ownNote.id, "", "root"], ["p", owner.pubkey], ...extra],
+      });
+    const spam = reply(spammer, "FREE ETH");
+    const welcome = reply(followedByA, "a stranger a follows");
+    let mined: NostrEvent | undefined;
+    for (let nonce = 0; !mined; nonce++) {
+      const candidate = reply(miner, "worked for it", [[
+        "nonce",
+        String(nonce),
+        "8",
+      ]]);
+      if (/^00/.test(candidate.id)) mined = candidate;
+    }
+    // hops: 1, so followedByA is one hop beyond the graph.
+    const node = await startDownstream(owner, [bootstrap.url], {
+      replication: { hops: 1, inboxPowBits: 8 },
+    });
+    cleanup(() => node.close());
+    // The graph knows a, and a's follow list is stored, before replies come.
+    await eventually(
+      () => node.graph.distance(a.pubkey) === 1,
+      "a in the graph",
+    );
+    await waitIdle(node);
+    await inbox.add(spam, welcome, mined);
+    await eventually(
+      () => node.events.has(welcome.id) && node.events.has(mined!.id),
+      "the followed stranger's and the miner's replies",
+    );
+    await delay(150);
+    assertEquals(node.events.has(spam.id), false, "the spam stays out");
+    assertEquals(node.graph.distance(followedByA.pubkey), undefined);
+  });
+});
+
+Deno.test("inbox gate: a reply refused before its follower was known is taken on the second look", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, a, later] = people(3);
+    const bootstrap = await startUpstream();
+    const inbox = await startUpstream();
+    cleanup(() => bootstrap.close());
+    cleanup(() => inbox.close());
+    await bootstrap.add(
+      follows(owner, [a]),
+      follows(a, [], secondsAgo(1)),
+      sign(owner, 10002, {
+        tags: [["r", bootstrap.url, "write"], ["r", inbox.url, "read"]],
+      }),
+    );
+    const node = await startDownstream(owner, [bootstrap.url], {
+      replication: { hops: 1, inboxPowBits: 8 },
+      tuning: { inboxRecheckMs: 300 },
+    });
+    cleanup(() => node.close());
+    await eventually(() => node.graph.distance(a.pubkey) === 1, "a");
+    await waitIdle(node);
+    const reply = sign(later, 1, {
+      content: "before anybody followed me",
+      tags: [["p", owner.pubkey]],
+    });
+    await inbox.add(reply);
+    await delay(100);
+    assertEquals(node.events.has(reply.id), false, "refused at first");
+    // a follows them now; the second look takes the reply.
+    await bootstrap.add(follows(a, [later]));
+    await eventually(() => node.events.has(reply.id), "the reply on recheck");
+  });
+});
+
+Deno.test("inbox: no coverage is recorded before the relay has sent what it stores", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, stranger] = people(2);
+    const bootstrap = await startUpstream();
+    // The inbox relay holds back its answer to the first inbox REQ.
+    let release!: () => void;
+    const answered = new Promise<void>((resolve) => release = resolve);
+    let first = true;
+    const inbox = await startUpstream([], {
+      queryGate: (filter) => {
+        if (!filter["#p"] || !first) return undefined;
+        first = false;
+        return answered;
+      },
+    });
+    cleanup(() => bootstrap.close());
+    cleanup(async () => {
+      release();
+      await inbox.close();
+    });
+    const reply = sign(stranger, 1, {
+      content: "here before you were",
+      tags: [["p", owner.pubkey]],
+      created_at: secondsAgo(0, 30),
+    });
+    await inbox.add(reply);
+    await bootstrap.add(
+      follows(owner, []),
+      sign(owner, 10002, {
+        tags: [["r", bootstrap.url, "write"], ["r", inbox.url, "read"]],
+      }),
+    );
+    const node = await startDownstream(owner, [bootstrap.url], {
+      replication: { hops: 1, inboxPowBits: 0 },
+      tuning: { stateFlushMs: 20 },
+    });
+    cleanup(() => node.close());
+    await eventually(() => inbox.requests.some((f) => f["#p"]), "inbox REQ");
+    // Flushes and replans come and go while the answer is held back.
+    await delay(300);
+    // The node stops before the relay answered: nothing was covered.
+    await node.replicator.stop();
+    assertEquals(node.events.has(reply.id), false);
+    const mark = inbox.requests.length;
+    node.replicator.start();
+    await eventually(() => node.events.has(reply.id), "the reply");
+    const asked = inbox.requests.slice(mark).filter((f) => f["#p"]);
+    assert(asked.every((f) => (f.since ?? 0) < reply.created_at));
+  });
+});
+
+Deno.test("inbox gate: a reply still undecided at shutdown is asked for again after a restart", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, a, later] = people(3);
+    const bootstrap = await startUpstream();
+    const inbox = await startUpstream();
+    cleanup(() => bootstrap.close());
+    cleanup(() => inbox.close());
+    // The reply is on the inbox relay before the node starts: it arrives in
+    // the inbox's backfill, while nobody the node keeps follows its author.
+    const reply = sign(later, 1, {
+      content: "nobody follows me yet",
+      tags: [["p", owner.pubkey]],
+      created_at: secondsAgo(0, 30),
+    });
+    await inbox.add(reply);
+    await bootstrap.add(
+      follows(owner, [a]),
+      follows(a, [], secondsAgo(1)),
+      sign(owner, 10002, {
+        tags: [["r", bootstrap.url, "write"], ["r", inbox.url, "read"]],
+      }),
+    );
+    // The second look would come long after the shutdown.
+    const node = await startDownstream(owner, [bootstrap.url], {
+      replication: { hops: 1, inboxPowBits: 8 },
+      tuning: { inboxRecheckMs: 60_000 },
+    });
+    cleanup(() => node.close());
+    await eventually(() => node.graph.distance(a.pubkey) === 1, "a");
+    await waitIdle(node);
+    await delay(200);
+    assertEquals(node.events.has(reply.id), false, "refused at first");
+    await node.replicator.stop();
+
+    // While the node was down, a started following them. The node comes
+    // back on the same store and sync state, now with a quick second look.
+    // A second later than the coverage the first run recorded for a.
+    await delay(1100);
+    const followed = follows(a, [later]);
+    await bootstrap.add(followed);
+    const mark = inbox.requests.length;
+    const again = createReplicator(node.events, node.graph, node.config, {
+      ...FAST,
+      // Long enough for a's new list to be stored even on a slow runner,
+      // should the reply come first and be refused once more.
+      inboxRecheckMs: 2000,
+    });
+    cleanup(() => again.stop());
+    again.start();
+    await eventually(() => node.events.has(followed.id), "a's new list");
+    // Coverage stopped before the reply, so the inbox asks for it again; it
+    // is taken once a's new list is stored (at once, or on its second look).
+    await eventually(
+      () => node.events.has(reply.id),
+      "the reply after restart",
+    );
+    const asked = inbox.requests.slice(mark).filter((f) => f["#p"]);
+    assert(
+      asked.some((f) => (f.since ?? 0) < reply.created_at),
+      "coverage did not move past the undecided reply",
+    );
   });
 });

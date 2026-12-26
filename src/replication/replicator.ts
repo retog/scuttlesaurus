@@ -85,6 +85,7 @@ export class NodeReplicator implements Replicator {
       running: this.#run !== undefined,
       authorsByHop,
       relays: this.#run?.relayStatuses() ?? [],
+      ...(this.#run ? { inbox: { ...this.#run.inboxCounts() } } : {}),
     };
   }
 

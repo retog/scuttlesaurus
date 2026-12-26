@@ -111,6 +111,11 @@ export interface UpstreamOptions {
    * keep the history do, instead of the current ones only.
    */
   keepHistory?: boolean;
+  /**
+   * Awaited before a query matching it is answered: lets a test hold the
+   * stored events (and so the EOSE) of a subscription back.
+   */
+  queryGate?: (filter: Filter) => Promise<void> | undefined;
 }
 
 /**
@@ -128,8 +133,11 @@ export async function startUpstream(
   const recording: EventStore = new Proxy(store, {
     get(target, property) {
       if (property === "query") {
-        return (filters: Filter[]) => {
+        return async (filters: Filter[]) => {
           requests.push(...filters.map((f) => structuredClone(f)));
+          for (const filter of filters) {
+            await upstreamOptions.queryGate?.(filter);
+          }
           if (!upstreamOptions.keepHistory) return target.query(filters);
           const found = new Map<string, NostrEvent>();
           for (const filter of filters) {
@@ -139,7 +147,7 @@ export async function startUpstream(
               .slice(0, filter.limit ?? Infinity)
               .forEach((e) => found.set(e.id, e));
           }
-          return Promise.resolve([...found.values()]);
+          return [...found.values()];
         };
       }
       const value = Reflect.get(target, property);

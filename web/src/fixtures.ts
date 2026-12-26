@@ -301,6 +301,7 @@ export const CONFIG: ConfigResponse = {
       pinned: [],
       blobFilter: true,
       recomputeMinSeconds: 300,
+      inboxPowBits: 16,
     },
     discussions: {
       origins: ["https://blog.example.org"],

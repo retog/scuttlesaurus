@@ -214,6 +214,13 @@ export class FakeEventStore implements EventStore {
     return Promise.resolve(new Map());
   }
 
+  followers(
+    _pubkey: string,
+    _keep?: (author: string) => boolean,
+  ): Promise<string[]> {
+    return Promise.resolve([]);
+  }
+
   mutes(_pubkey: string): Promise<string[]> {
     return Promise.resolve([]);
   }

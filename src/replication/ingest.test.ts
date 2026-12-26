@@ -72,7 +72,7 @@ Deno.test("ingest: an invalid event is not credited to a second relay", async ()
       ingest.handle(BOOTSTRAP, bad),
       ingest.handle(OWN, bad),
     ]);
-    assertEquals(outcomes, ["invalid", "known"]);
+    assertEquals(outcomes, ["invalid", "invalid"]);
     assertEquals((await store.relayScores([alice.pubkey])).size, 0);
     assertEquals(store.has(note.id), false);
   });
@@ -149,4 +149,33 @@ Deno.test("ingest: the gate decides on new verified events only", async () => {
   } finally {
     await store.close();
   }
+});
+
+Deno.test("ingest: an event a check kept out is not 'known' to a concurrent caller without that check", async () => {
+  await withIngest(async (ingest, store) => {
+    const event = sign(alice, 1, { content: "both ways at once" });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => release = resolve);
+    const gated = ingest.handle(OWN, event, async () => {
+      await held;
+      return "refuse";
+    });
+    const plain = ingest.handle(OTHER, event);
+    release();
+    assertEquals(await gated, "rejected");
+    // The second caller took its own way and stored it.
+    assertEquals(await plain, "stored");
+    assertEquals(store.has(event.id), true);
+  });
+});
+
+Deno.test("ingest: a deferred event is reported as such and not stored", async () => {
+  await withIngest(async (ingest, store) => {
+    const event = sign(alice, 1, { content: "ask me later" });
+    assertEquals(
+      await ingest.handle(OWN, event, () => Promise.resolve("defer")),
+      "deferred",
+    );
+    assertEquals(store.has(event.id), false);
+  });
 });

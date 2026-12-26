@@ -72,6 +72,7 @@ Deno.test("defaults with an empty environment", () =>
       pinned: [],
       blobFilter: true,
       recomputeMinSeconds: 300,
+      inboxPowBits: 16,
     });
     assertEquals(config.store, { kind: "embedded" });
     assertEquals(config.blossom, {
@@ -115,6 +116,7 @@ Deno.test("each environment variable sets its setting", () =>
       ALLOW_PRIVATE_RELAYS: "on",
       BLOB_FILTER: "off",
       RECOMPUTE_MIN_SECONDS: "45",
+      INBOX_POW_BITS: "20",
       SPARQL_PUBLIC: "0",
       SPARQL_TIMEOUT_SECONDS: "3",
       SPARQL_WORKERS: "2",
@@ -147,6 +149,7 @@ Deno.test("each environment variable sets its setting", () =>
       pinned: [],
       blobFilter: false,
       recomputeMinSeconds: 45,
+      inboxPowBits: 20,
     });
     assertEquals(c.publicSparql, false);
     assertEquals(c.sparqlTimeoutMs, 3000);

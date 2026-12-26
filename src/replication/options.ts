@@ -61,6 +61,11 @@ export interface ReplicatorOptions {
   silentMisses?: number;
   /** How long a silent relay is left out for that author. Default 86400000 ms. */
   silentMs?: number;
+  /**
+   * When an inbox event the gate refused or deferred is looked at once more.
+   * Default 300000 ms (5 minutes).
+   */
+  inboxRecheckMs?: number;
 }
 
 /** {@link ReplicatorOptions} with every default filled in. */
@@ -91,5 +96,6 @@ export function resolveOptions(
     silentGraceMs: options.silentGraceMs ?? 10 * 60 * 1000,
     silentMisses: options.silentMisses ?? 3,
     silentMs: options.silentMs ?? 24 * 60 * 60 * 1000,
+    inboxRecheckMs: options.inboxRecheckMs ?? 5 * 60 * 1000,
   };
 }
