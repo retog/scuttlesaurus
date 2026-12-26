@@ -20,7 +20,12 @@ import { Ingest } from "./ingest.ts";
 import type { ResolvedOptions } from "./options.ts";
 import { planRelays, replicatedAuthors } from "./plan.ts";
 import { SilentRelays } from "./silent.ts";
-import { createInboxGate, type InboxGate } from "./inbox_gate.ts";
+import {
+  createInboxGate,
+  type InboxGate,
+  type InboxReason,
+} from "./inbox_gate.ts";
+import { ZapServer } from "./zap_server.ts";
 import { SyncState } from "./sync_state.ts";
 import { isPublicRelayUrl } from "./public_relay.ts";
 import { relayUrl, relayUrls } from "./urls.ts";
@@ -85,6 +90,8 @@ export class Run {
   readonly #replan: () => Promise<void>;
   readonly #silent: SilentRelays;
   readonly #inboxGate: InboxGate;
+  /** The owner's mute list as of the last plan, for the inbox gate. */
+  #ownerMutes: ReadonlySet<string> = new Set();
   #sweepTimer: ReturnType<typeof setInterval> | undefined;
   #sync: SyncState | undefined;
   #replanTimer: ReturnType<typeof setTimeout> | undefined;
@@ -104,6 +111,14 @@ export class Run {
       graph: deps.graph,
       config: deps.config,
       community: deps.links?.community,
+      mutes: () => this.#ownerMutes,
+      zapServer: (() => {
+        const server = new ZapServer({
+          events: deps.events,
+          owner: () => deps.config.owner,
+        });
+        return () => server.key();
+      })(),
       // A second look must not get the first look's "no follower" back.
       unfollowedMs: Math.min(60_000, deps.options.inboxRecheckMs / 2),
     });
@@ -124,6 +139,11 @@ export class Run {
   openConnection(url: string): RelayConnection | undefined {
     const connection = this.#feeds.get(url)?.connection;
     return connection?.connected ? connection : undefined;
+  }
+
+  /** What the inbox gate decided since the start, by reason. */
+  inboxCounts(): Readonly<Record<InboxReason, number>> {
+    return this.#inboxGate.counts();
   }
 
   /** Status of every relay this run has, including those given up on. */
@@ -261,6 +281,7 @@ export class Run {
         assignments.set(url, assignment);
       }
 
+      this.#ownerMutes = new Set(ownerMutes);
       const inboxRelays = this.#inboxRelays(
         relayLists.get(config.owner ?? "")?.read ?? [],
       );
@@ -269,7 +290,7 @@ export class Run {
           owner: config.owner,
           kinds: INBOX_KINDS,
           since: nowSeconds() - options.inboxBackfillSeconds,
-          skip: new Set(ownerMutes),
+          skip: this.#ownerMutes,
           admit: this.#inboxGate,
         }
         : undefined;

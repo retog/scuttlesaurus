@@ -87,8 +87,18 @@ export class Ingest {
     // further relay once the first is stored.
     const first = this.#inFlight.get(event.id);
     if (first) {
-      return first.then(() =>
-        this.#events.has(event.id) ? this.#again(relay, event) : "known"
+      // Recorded as a further relay once the first is stored. When the first
+      // did not store it (the event was invalid, a check kept it out, the
+      // store failed), this caller goes its own way, with its own check: the
+      // first caller's verdict is not this caller's, and "known" would make
+      // it treat as fetched an event the store does not have.
+      // An invalid event is invalid for everybody and is not verified again.
+      return first.then((outcome) =>
+        this.#events.has(event.id)
+          ? this.#again(relay, event)
+          : outcome === "invalid"
+          ? "invalid"
+          : this.handle(relay, event, check)
       );
     }
     const work = this.#store(relay, event, check).finally(() => {

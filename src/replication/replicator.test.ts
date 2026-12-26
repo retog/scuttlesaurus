@@ -1245,3 +1245,57 @@ Deno.test("inbox gate: a reply refused before its follower was known is taken on
     await eventually(() => node.events.has(reply.id), "the reply on recheck");
   });
 });
+
+Deno.test("inbox gate: a reply still undecided at shutdown is asked for again after a restart", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, a, later] = people(3);
+    const bootstrap = await startUpstream();
+    const inbox = await startUpstream();
+    cleanup(() => bootstrap.close());
+    cleanup(() => inbox.close());
+    // The reply is on the inbox relay before the node starts: it arrives in
+    // the inbox's backfill, while nobody the node keeps follows its author.
+    const reply = sign(later, 1, {
+      content: "nobody follows me yet",
+      tags: [["p", owner.pubkey]],
+      created_at: secondsAgo(0, 30),
+    });
+    await inbox.add(reply);
+    await bootstrap.add(
+      follows(owner, [a]),
+      follows(a, [], secondsAgo(1)),
+      sign(owner, 10002, {
+        tags: [["r", bootstrap.url, "write"], ["r", inbox.url, "read"]],
+      }),
+    );
+    // The second look would come long after the shutdown.
+    const node = await startDownstream(owner, [bootstrap.url], {
+      replication: { hops: 1, inboxPowBits: 8 },
+      // The node stops while the reply waits for its second look; after
+      // the restart that look comes soon enough for the test.
+      tuning: { inboxRecheckMs: 1500 },
+    });
+    cleanup(() => node.close());
+    await eventually(() => node.graph.distance(a.pubkey) === 1, "a");
+    await waitIdle(node);
+    await delay(200);
+    assertEquals(node.events.has(reply.id), false, "refused at first");
+    await node.replicator.stop();
+
+    // While the node was down, a started following them.
+    await bootstrap.add(follows(a, [later]));
+    const mark = inbox.requests.length;
+    node.replicator.start();
+    // Coverage stopped before the reply, so the inbox asks for it again; it
+    // is taken once a's new list is stored (at once, or on its second look).
+    await eventually(
+      () => node.events.has(reply.id),
+      "the reply after restart",
+    );
+    const asked = inbox.requests.slice(mark).filter((f) => f["#p"]);
+    assert(
+      asked.some((f) => (f.since ?? 0) < reply.created_at),
+      "coverage did not move past the undecided reply",
+    );
+  });
+});

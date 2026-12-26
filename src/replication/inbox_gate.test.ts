@@ -4,7 +4,11 @@
  * @module
  */
 import { assertEquals } from "@std/assert";
-import { finalizeEvent, generateSecretKey } from "@nostr/tools/pure";
+import {
+  finalizeEvent,
+  generateSecretKey,
+  getPublicKey,
+} from "@nostr/tools/pure";
 import { powOf } from "../discussions/comment.ts";
 import { testConfig } from "../testing/mod.ts";
 import type { NostrEvent } from "../types.ts";
@@ -23,6 +27,8 @@ const MEMBER = "b".repeat(64);
 const FOLLOWED = "c".repeat(64);
 const STRANGER = "d".repeat(64);
 const OUTSIDER = "e".repeat(64);
+const MUTED_ZAPPER = generateSecretKey();
+const MUTED_ZAPPER_PUB = getPublicKey(MUTED_ZAPPER);
 
 const note = (pubkey: string, id = "f".repeat(64), tags: string[][] = []) =>
   ({
@@ -54,9 +60,9 @@ function setup(
     graph: { distance: (p) => (p === OWNER ? 0 : p === KEPT ? 2 : undefined) },
     community: { isMember: (p) => p === MEMBER },
     events: {
-      followers: (p) => {
+      followers: async (p, keep) => {
         lookups.push(p);
-        return followers(p);
+        return (await followers(p)).filter((f) => !keep || keep(f));
       },
     },
     now: () => ms,
@@ -103,36 +109,118 @@ Deno.test("0 bits takes every stranger; 32 none", async () => {
   );
 });
 
-Deno.test("a zap receipt is judged by the author of its signed zap request", async () => {
-  const { admit } = setup();
+Deno.test("a zap receipt counts only when the owner's zap server signed it", async () => {
+  const server = generateSecretKey();
+  const serverKey = getPublicKey(server);
   const zapper = generateSecretKey();
+  const config = testConfig({ owner: OWNER });
+  config.replication.inboxPowBits = 8;
+  const admit = createInboxGate({
+    config,
+    graph: { distance: () => undefined },
+    events: { followers: () => Promise.resolve([]) },
+    zapServer: () => Promise.resolve(serverKey),
+    mutes: () => new Set([MUTED_ZAPPER_PUB]),
+  });
+  const request = (tags = [["p", OWNER]], key = zapper) =>
+    finalizeEvent({ kind: 9734, created_at: 0, tags, content: "" }, key);
+  const receipt = (
+    signer: Uint8Array,
+    description: string,
+    extra: string[][] = [],
+  ) =>
+    finalizeEvent({
+      kind: 9735,
+      created_at: 0,
+      tags: [["p", OWNER], ["description", description], ...extra],
+      content: "",
+    }, signer) as NostrEvent;
+  const real = request();
+  // Genuine: the owner's zap server signed it, whoever zapped (a stranger).
+  assertEquals(await admit(receipt(server, JSON.stringify(real))), "store");
+  assertEquals(
+    await admit(
+      receipt(server, JSON.stringify(real), [["P", real.pubkey]]),
+    ),
+    "store",
+  );
+  // A fake: the same, published request wrapped by anybody else.
+  assertEquals(
+    await admit(receipt(generateSecretKey(), JSON.stringify(real))),
+    "refuse",
+  );
+  // A receipt whose P names somebody other than the zapper.
+  assertEquals(
+    await admit(receipt(server, JSON.stringify(real), [["P", KEPT]])),
+    "refuse",
+  );
+  // A request for somebody else, or for several people.
+  assertEquals(
+    await admit(receipt(server, JSON.stringify(request([["p", KEPT]])))),
+    "refuse",
+  );
+  assertEquals(
+    await admit(
+      receipt(
+        server,
+        JSON.stringify(request([["p", OWNER], ["p", KEPT]])),
+      ),
+    ),
+    "refuse",
+  );
+  // A forged request (bad signature), or none.
+  assertEquals(
+    await admit(
+      receipt(server, JSON.stringify({ ...real, content: "changed" })),
+    ),
+    "refuse",
+  );
+  assertEquals(await admit(receipt(server, "not json")), "refuse");
+  // A zapper the owner mutes.
+  assertEquals(
+    await admit(
+      receipt(server, JSON.stringify(request(undefined, MUTED_ZAPPER))),
+    ),
+    "refuse",
+  );
+  const counts = admit.counts();
+  assertEquals(counts.zap, 2);
+  assertEquals(counts["fake-zap"], 6);
+  assertEquals(counts.muted, 1);
+});
+
+Deno.test("without a zap server, no zap receipt counts", async () => {
+  const server = generateSecretKey();
+  const admit = createInboxGate({
+    config: testConfig({ owner: OWNER }),
+    graph: { distance: () => 1 },
+    events: { followers: () => Promise.resolve([]) },
+    zapServer: () => Promise.resolve(undefined),
+  });
   const request = finalizeEvent({
     kind: 9734,
     created_at: 0,
     tags: [["p", OWNER]],
     content: "",
-  }, zapper);
-  const receipt = (description: string) =>
-    ({
-      ...note(OUTSIDER),
-      kind: 9735,
-      tags: [["p", OWNER], ["description", description]],
-    }) as NostrEvent;
-  // The zapper is a stranger nobody follows: refused.
-  assertEquals(await admit(receipt(JSON.stringify(request))), "refuse");
-  // A forged request (bad signature), or none, is refused outright.
-  assertEquals(
-    await admit(receipt(JSON.stringify({ ...request, pubkey: KEPT }))),
-    "refuse",
-  );
-  assertEquals(await admit(receipt("not json")), "refuse");
-  // A zap request by a kept author passes, whoever signed the receipt.
-  const keptGate = createInboxGate({
-    config: testConfig({ owner: OWNER }),
-    graph: { distance: (p) => (p === request.pubkey ? 1 : undefined) },
+  }, generateSecretKey());
+  const receipt = finalizeEvent({
+    kind: 9735,
+    created_at: 0,
+    tags: [["p", OWNER], ["description", JSON.stringify(request)]],
+    content: "",
+  }, server) as NostrEvent;
+  assertEquals(await admit(receipt), "refuse");
+});
+
+Deno.test("the owner's mutes are refused, even inside the graph", async () => {
+  const config = testConfig({ owner: OWNER });
+  const admit = createInboxGate({
+    config,
+    graph: { distance: (p) => (p === KEPT ? 1 : undefined) },
     events: { followers: () => Promise.resolve([]) },
+    mutes: () => new Set([KEPT]),
   });
-  assertEquals(await keptGate(receipt(JSON.stringify(request))), "store");
+  assertEquals(await admit(note(KEPT)), "refuse");
 });
 
 Deno.test("a follower is remembered for an hour, none for a minute", async () => {
@@ -186,4 +274,36 @@ Deno.test("a failed lookup defers and is not remembered", async () => {
   fail = false;
   assertEquals(await admit(note(STRANGER)), "refuse");
   assertEquals(lookups.length, 2);
+});
+
+Deno.test("the lookup limit holds when a slot is handed over", async () => {
+  // A waiter woken by a finishing lookup must not share the freed slot with a
+  // newcomer that arrives before the waiter runs.
+  let concurrent = 0;
+  let most = 0;
+  const releases: (() => void)[] = [];
+  let admitLate: () => void = () => {};
+  const { admit } = setup(8, async () => {
+    concurrent++;
+    most = Math.max(most, concurrent);
+    await new Promise<void>((resolve) => releases.push(resolve));
+    concurrent--;
+    // The newcomer comes in right as this lookup ends: three microtasks
+    // later is when the old limiter had freed the slot but the woken waiter
+    // had not taken it yet (this test failed on it).
+    const late = admitLate;
+    admitLate = () => {};
+    queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => late())));
+    return [];
+  });
+  const key = (i: number) => "8" + i.toString(16).padStart(63, "0");
+  const all = [0, 1, 2].map((i) => admit(note(key(i))));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  admitLate = () => void all.push(admit(note(key(3))));
+  for (let round = 0; round < 20; round++) {
+    releases.shift()?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  await Promise.all(all);
+  assertEquals(most, MAX_LOOKUPS);
 });

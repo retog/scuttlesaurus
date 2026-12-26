@@ -704,20 +704,37 @@ class Store implements EventStore {
     return this.#lists(pubkeys, 3, N("follows"));
   }
 
-  async followers(pubkey: string): Promise<string[]> {
+  async followers(
+    pubkey: string,
+    keep?: (author: string) => boolean,
+  ): Promise<string[]> {
     if (!isHex64(pubkey)) return [];
     // Candidates first, without the bookkeeping joins (cheap on large
-    // stores); then only those whose current follow list names `pubkey`.
+    // stores), narrowed by `keep`; then only those of them whose current,
+    // complete follow list names `pubkey`, in one query.
     const rows = await this.triples.select(
       `${PREFIXES}SELECT DISTINCT ?author WHERE {
         ?list ${N("follows")} ${iri(pubkeyIri(pubkey))} ;
           nostr:kind 3 ; nostr:author ?author .
       }`,
     );
-    const candidates = rows.map((row) => pubkeyFromIri(row.author.value));
+    const candidates = rows.map((row) => pubkeyFromIri(row.author.value))
+      .filter((author) => isHex64(author) && (!keep || keep(author)));
     if (candidates.length === 0) return [];
-    const current = await this.follows(candidates);
-    return candidates.filter((c) => current.get(c)?.includes(pubkey));
+    const found = new Set<string>();
+    await this.#byAuthors(
+      candidates,
+      (values) =>
+        `${PREFIXES}SELECT DISTINCT ?author WHERE {
+          VALUES ?author { ${values} }
+          ?list nostr:author ?author ; nostr:kind 3 ; nostr:sig ?sig ;
+            ${N("follows")} ${iri(pubkeyIri(pubkey))} .
+          MINUS { ?list nostr:supersededBy ?newer }
+          MINUS { ?list nostr:deletedBy ?deletion }
+        }`,
+      (_row, author) => found.add(author),
+    );
+    return candidates.filter((c) => found.has(c));
   }
 
   async mutes(pubkey: string): Promise<string[]> {

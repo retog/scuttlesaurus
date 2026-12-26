@@ -451,8 +451,15 @@ export interface EventStore {
   markRestored(id: string, at: number): Promise<void>;
   /** Current follow list (NIP-02) of each given pubkey that has one. */
   follows(pubkeys: string[]): Promise<Map<string, string[]>>;
-  /** Authors whose current follow list (NIP-02) names `pubkey`. */
-  followers(pubkey: string): Promise<string[]>;
+  /**
+   * Authors whose current follow list (NIP-02) names `pubkey`; with `keep`,
+   * only those it accepts (asked before current lists are read, so that a
+   * widely followed pubkey costs reading the lists of `keep`'s authors only).
+   */
+  followers(
+    pubkey: string,
+    keep?: (author: string) => boolean,
+  ): Promise<string[]>;
   /** Current public mute list (NIP-51, kind 10000) of a pubkey. */
   mutes(pubkey: string): Promise<string[]>;
   /** Current public mute list (NIP-51, kind 10000) of each given pubkey that has one. */
@@ -845,6 +852,13 @@ export interface ReplicationStatus {
   /** Number of authors at each hop distance; index = distance. */
   authorsByHop: number[];
   relays: RelayStatus[];
+  /**
+   * What the owner's inbox gate decided since replication started, by reason
+   * (`docs/ARCHITECTURE.md`, "The owner's inbox"): stored as `inside`, `pow`,
+   * `followed` or `zap`; refused as `muted`, `fake-zap` or `unfollowed`;
+   * deferred as `busy`. Absent while replication is not running.
+   */
+  inbox?: Record<string, number>;
 }
 
 export interface PublishResult {
