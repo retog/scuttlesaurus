@@ -1284,7 +1284,10 @@ Deno.test("inbox gate: a reply still undecided at shutdown is asked for again af
 
     // While the node was down, a started following them. The node comes
     // back on the same store and sync state, now with a quick second look.
-    await bootstrap.add(follows(a, [later]));
+    // A second later than the coverage the first run recorded for a.
+    await delay(1100);
+    const followed = follows(a, [later]);
+    await bootstrap.add(followed);
     const mark = inbox.requests.length;
     const again = createReplicator(node.events, node.graph, node.config, {
       ...FAST,
@@ -1292,6 +1295,7 @@ Deno.test("inbox gate: a reply still undecided at shutdown is asked for again af
     });
     cleanup(() => again.stop());
     again.start();
+    await eventually(() => node.events.has(followed.id), "a's new list");
     // Coverage stopped before the reply, so the inbox asks for it again; it
     // is taken once a's new list is stored (at once, or on its second look).
     await eventually(
