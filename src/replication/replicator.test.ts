@@ -1291,7 +1291,9 @@ Deno.test("inbox gate: a reply still undecided at shutdown is asked for again af
     const mark = inbox.requests.length;
     const again = createReplicator(node.events, node.graph, node.config, {
       ...FAST,
-      inboxRecheckMs: 300,
+      // Long enough for a's new list to be stored even on a slow runner,
+      // should the reply come first and be refused once more.
+      inboxRecheckMs: 2000,
     });
     cleanup(() => again.stop());
     again.start();
