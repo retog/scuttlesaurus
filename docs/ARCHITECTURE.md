@@ -514,9 +514,10 @@ lists are still arriving. One it defers (the queue is full, the lookup or the
 zap server failed) is asked again with a doubling delay, up to an hour. Until
 its verdict is final, an event holds the inbox coverage back to just before its
 `created_at`, so a restart asks for it again rather than losing it; past 1000
-such open events the coverage is not advanced at all until they settle. The
-status shows the gate's verdicts by reason under `inbox`
-(`src/replication/inbox_gate.ts`).
+such open events the coverage is not advanced at all until they settle. Nor is
+it advanced before the relay has sent what it stores (EOSE), so a node stopped
+mid-backfill asks for all of it again. The status shows the gate's verdicts by
+reason under `inbox` (`src/replication/inbox_gate.ts`).
 
 **Silent relays.** A write relay can be named in a relay list and still not
 deliver the author's events (a paid relay that answers reads with almost
