@@ -8,6 +8,7 @@ import {
   deadRelayUrl,
   type Downstream,
   eventually,
+  FAST,
   follows,
   held,
   people,
@@ -18,6 +19,7 @@ import {
   writeRelays,
 } from "./test_network.ts";
 import { SYNC_STATE_FILE } from "./sync_state.ts";
+import { createReplicator } from "./mod.ts";
 import { MemoryTripleStore } from "../testing/mod.ts";
 import type { NostrEvent, SparqlBinding, TripleStore } from "../types.ts";
 
@@ -1271,9 +1273,7 @@ Deno.test("inbox gate: a reply still undecided at shutdown is asked for again af
     // The second look would come long after the shutdown.
     const node = await startDownstream(owner, [bootstrap.url], {
       replication: { hops: 1, inboxPowBits: 8 },
-      // The node stops while the reply waits for its second look; after
-      // the restart that look comes soon enough for the test.
-      tuning: { inboxRecheckMs: 1500 },
+      tuning: { inboxRecheckMs: 60_000 },
     });
     cleanup(() => node.close());
     await eventually(() => node.graph.distance(a.pubkey) === 1, "a");
@@ -1282,10 +1282,16 @@ Deno.test("inbox gate: a reply still undecided at shutdown is asked for again af
     assertEquals(node.events.has(reply.id), false, "refused at first");
     await node.replicator.stop();
 
-    // While the node was down, a started following them.
+    // While the node was down, a started following them. The node comes
+    // back on the same store and sync state, now with a quick second look.
     await bootstrap.add(follows(a, [later]));
     const mark = inbox.requests.length;
-    node.replicator.start();
+    const again = createReplicator(node.events, node.graph, node.config, {
+      ...FAST,
+      inboxRecheckMs: 300,
+    });
+    cleanup(() => again.stop());
+    again.start();
     // Coverage stopped before the reply, so the inbox asks for it again; it
     // is taken once a's new list is stored (at once, or on its second look).
     await eventually(
