@@ -485,14 +485,39 @@ it: a reply by somebody outside the graph, or by somebody whose write relays do
 not carry it. So every run also keeps one subscription open, on up to four of
 the owner's read relays (the bootstrap relays when the owner names none; never
 this node's own relay), for notes, reposts, reactions, comments and zap receipts
-(kinds 1, 6, 7, 16, 1111, 9735) that tag the owner, by anybody but the authors
-the owner mutes. It starts seven days back the first time
-(`inboxBackfillSeconds`); its coverage is kept in the sync state under
-`inbox:<owner>`, so a restart asks only for the gap. Such events are offered to
-the store like every other (verified, blob filter, admission gate); they are
-stored although their authors may be outside the graph, and they do not change
-it. A read relay that carries only the inbox shows in the status with
-`inbox: true` and no authors.
+(kinds 1, 6, 7, 16, 1111, 9735) that tag the owner. It starts seven days back
+the first time (`inboxBackfillSeconds`); its coverage is kept in the sync state
+under `inbox:<owner>`, so a restart asks only for the gap. Such events are
+offered to the store like every other (verified, blob filter, admission gate);
+they are stored although their authors may be outside the graph, and they do not
+change it. A read relay that carries only the inbox shows in the status with
+`inbox: true` and no authors. Since anybody can reply, and fresh keys cost
+nothing, the inbox gate takes an event only when its author is in the graph, a
+member, or the owner; or did the proof of work `replication.inboxPowBits` asks
+for (NIP-13, `INBOX_POW_BITS`, 16 bits by default; 0 takes everybody, 32
+nobody); or is followed by at least one kept author (a current follow list in
+the store names them: one hop beyond the graph, without its cap, and without
+weighing mutes). An author the owner mutes is refused even inside the graph. A
+zap receipt counts only when it is genuine: it is signed by the `nostrPubkey` of
+the owner's own zap server (the LNURL-pay endpoint of the profile's `lud16`,
+fetched over https from a public host and remembered for an hour,
+`src/replication/zap_server.ts`), the zap request it carries is a validly signed
+kind 9734 whose only `p` tag is the owner, and the receipt's `P` tag, if any,
+names the request's author; the zapper must not be muted. Anybody can wrap a
+published zap request into a receipt of their own, so nothing else is taken. The
+gate runs after the signature check and only for events the store does not have
+yet. The follower lookup is a store query: at most two run at once with at most
+200 waiting, and the answer is remembered for an hour (for a minute when there
+is no follower). An event the gate refuses is looked at once more five minutes
+later (`inboxRecheckMs`), since at start-up the inbox backfills while the follow
+lists are still arriving. One it defers (the queue is full, the lookup or the
+zap server failed) is asked again with a doubling delay, up to an hour. Until
+its verdict is final, an event holds the inbox coverage back to just before its
+`created_at`, so a restart asks for it again rather than losing it; past 1000
+such open events the coverage is not advanced at all until they settle. Nor is
+it advanced before the relay has sent what it stores (EOSE), so a node stopped
+mid-backfill asks for all of it again. The status shows the gate's verdicts by
+reason under `inbox` (`src/replication/inbox_gate.ts`).
 
 **Silent relays.** A write relay can be named in a relay list and still not
 deliver the author's events (a paid relay that answers reads with almost
@@ -815,53 +840,54 @@ Defaults, overlaid by `<dataDir>/config.json` (written by the setup screen and
 the settings page), overlaid by environment variables. A setting given through
 the environment is locked: the settings page shows it but cannot change it.
 
-| Environment variable          | Setting                                                                        | Default                                                                                     |
-| ----------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| `OWNER`                       | `owner` (npub or hex)                                                          | none: the web client asks on first run                                                      |
-| `PORT`                        | `port`                                                                         | `7777`                                                                                      |
-| `HOSTNAME`                    | `hostname`                                                                     | `127.0.0.1`                                                                                 |
-| `DATA_DIR`                    | `dataDir`                                                                      | `./data`                                                                                    |
-| `PUBLIC_URL`                  | `publicUrl`                                                                    | derived from each request                                                                   |
-| `RELAY_NAME`                  | `name`                                                                         | `Scuttlesaurus`                                                                             |
-| `RELAY_DESCRIPTION`           | `description`                                                                  | a short default                                                                             |
-| `HOPS`                        | `replication.hops`                                                             | `2`                                                                                         |
-| `MAX_AUTHORS`                 | `replication.maxAuthors`                                                       | `1500`                                                                                      |
-| `RECOMPUTE_MIN_SECONDS`       | `replication.recomputeMinSeconds`                                              | `300`                                                                                       |
-| `HORIZON_DAYS`                | `replication.horizonDays`                                                      | `0,90,14`                                                                                   |
-| `BOOTSTRAP_RELAYS`            | `replication.bootstrapRelays` (comma separated)                                | `wss://relay.damus.io/`, `wss://nos.lol/`, `wss://relay.primal.net/`, `wss://purplepag.es/` |
-| `MAX_RELAYS`                  | `replication.maxRelays`                                                        | `12`                                                                                        |
-| `FORWARD`                     | `replication.forward`                                                          | `all`                                                                                       |
-| `REPLICATION`                 | `replication.enabled` (`off` disables)                                         | on                                                                                          |
-| `ALLOW_PRIVATE_RELAYS`        | `replication.allowPrivateRelays`                                               | off                                                                                         |
-| `BLOB_FILTER`                 | `replication.blobFilter`: refuse opaque blob notes (`off` disables)            | on                                                                                          |
-| `SPARQL_ENDPOINT_QUERY`       | `store.queryUrl`; selects the endpoint store                                   | embedded store                                                                              |
-| `SPARQL_ENDPOINT_UPDATE`      | `store.updateUrl`                                                              | the query URL                                                                               |
-| `SPARQL_ENDPOINT_CREDENTIALS` | `store.credentials`                                                            | none                                                                                        |
-| `QLEVER_DIR_URL`              | `store.qleverUrl`; selects the QLever store                                    | embedded store                                                                              |
-| `QLEVER_DIR_GRAPH_DIR`        | `store.qleverGraphDir`                                                         | `<DATA_DIR>/graph`                                                                          |
-| `QLEVER_DIR_BASE_URI`         | `store.qleverBaseUri`                                                          | `https://example.org/data/`                                                                 |
-| `SPARQL_PUBLIC`               | `publicSparql`                                                                 | `true`                                                                                      |
-| `SPARQL_TIMEOUT_SECONDS`      | `sparqlTimeoutMs` (given in seconds)                                           | `10`                                                                                        |
-| `SPARQL_WORKERS`              | `sparqlWorkers` (1 to 4)                                                       | `1`                                                                                         |
-| `TRUSTED_PROXIES`             | `trustedProxies` (`auto`, or 0 to 5 proxy hops)                                | `auto`                                                                                      |
-| `NOSTR_CONNECT`               | `nostrConnect` (`off` disables)                                                | on                                                                                          |
-| `BLOSSOM`                     | `blossom.enabled` (`off` disables)                                             | on                                                                                          |
-| `BLOSSOM_MAX_SIZE_MB`         | `blossom.maxBlobSize`                                                          | `50`                                                                                        |
-| `MAX_LIMIT`                   | `maxLimit`                                                                     | `500`                                                                                       |
-| `SITE_DIR`                    | `site.dir`                                                                     | none: no site, the web client at `/`                                                        |
-| `SITE_CSP`                    | `site.csp` (`off` sends none)                                                  | `script-src 'self'; object-src 'none'; base-uri 'self'`                                     |
-| `TRANSLATE_URL`               | `translate.url`: a LibreTranslate-compatible service for `POST /api/translate` | none: no translation                                                                        |
-| `TRANSLATE_API_KEY`           | `translate.apiKey`: its `api_key`, if it asks for one                          | none                                                                                        |
-| `DISCUSSION_ORIGINS`          | `discussions.origins` (comma separated)                                        | none besides the own origin                                                                 |
-| `DISCUSSION_VISITORS`         | `discussions.visitors` (`off`, `moderated`)                                    | `off`                                                                                       |
-| `DISCUSSION_POW_BITS`         | `discussions.powBits` (0 to 32)                                                | `0`                                                                                         |
-| `DISCUSSION_PENDING_DAYS`     | `discussions.pendingDays` (1 to 90)                                            | `14`                                                                                        |
-| `DISCUSSION_LOG_DAYS`         | `discussions.logDays` (0 to 3650; 0 keeps none)                                | `365`                                                                                       |
-| `MESSAGES`                    | `messages.enabled` (`off` disables)                                            | on                                                                                          |
-| `MESSAGE_POW_BITS`            | `messages.powBits` (0 to 32; strangers only)                                   | `16`                                                                                        |
-| `COMMUNITY`                   | `community.id`                                                                 | none: no community                                                                          |
-| `COMMUNITY_JOIN_REQUESTS`     | `community.joinRequests` (`off`, `moderated`)                                  | `off`                                                                                       |
-| `COMMUNITY_VISITOR_POSTS`     | `community.visitorPosts` (`off`, `moderated`)                                  | `off`                                                                                       |
+| Environment variable          | Setting                                                                                             | Default                                                                                     |
+| ----------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `OWNER`                       | `owner` (npub or hex)                                                                               | none: the web client asks on first run                                                      |
+| `PORT`                        | `port`                                                                                              | `7777`                                                                                      |
+| `HOSTNAME`                    | `hostname`                                                                                          | `127.0.0.1`                                                                                 |
+| `DATA_DIR`                    | `dataDir`                                                                                           | `./data`                                                                                    |
+| `PUBLIC_URL`                  | `publicUrl`                                                                                         | derived from each request                                                                   |
+| `RELAY_NAME`                  | `name`                                                                                              | `Scuttlesaurus`                                                                             |
+| `RELAY_DESCRIPTION`           | `description`                                                                                       | a short default                                                                             |
+| `HOPS`                        | `replication.hops`                                                                                  | `2`                                                                                         |
+| `MAX_AUTHORS`                 | `replication.maxAuthors`                                                                            | `1500`                                                                                      |
+| `RECOMPUTE_MIN_SECONDS`       | `replication.recomputeMinSeconds`                                                                   | `300`                                                                                       |
+| `HORIZON_DAYS`                | `replication.horizonDays`                                                                           | `0,90,14`                                                                                   |
+| `BOOTSTRAP_RELAYS`            | `replication.bootstrapRelays` (comma separated)                                                     | `wss://relay.damus.io/`, `wss://nos.lol/`, `wss://relay.primal.net/`, `wss://purplepag.es/` |
+| `MAX_RELAYS`                  | `replication.maxRelays`                                                                             | `12`                                                                                        |
+| `FORWARD`                     | `replication.forward`                                                                               | `all`                                                                                       |
+| `REPLICATION`                 | `replication.enabled` (`off` disables)                                                              | on                                                                                          |
+| `ALLOW_PRIVATE_RELAYS`        | `replication.allowPrivateRelays`                                                                    | off                                                                                         |
+| `BLOB_FILTER`                 | `replication.blobFilter`: refuse opaque blob notes (`off` disables)                                 | on                                                                                          |
+| `INBOX_POW_BITS`              | `replication.inboxPowBits`: proof of work for inbox events from authors nobody in the graph follows | 16                                                                                          |
+| `SPARQL_ENDPOINT_QUERY`       | `store.queryUrl`; selects the endpoint store                                                        | embedded store                                                                              |
+| `SPARQL_ENDPOINT_UPDATE`      | `store.updateUrl`                                                                                   | the query URL                                                                               |
+| `SPARQL_ENDPOINT_CREDENTIALS` | `store.credentials`                                                                                 | none                                                                                        |
+| `QLEVER_DIR_URL`              | `store.qleverUrl`; selects the QLever store                                                         | embedded store                                                                              |
+| `QLEVER_DIR_GRAPH_DIR`        | `store.qleverGraphDir`                                                                              | `<DATA_DIR>/graph`                                                                          |
+| `QLEVER_DIR_BASE_URI`         | `store.qleverBaseUri`                                                                               | `https://example.org/data/`                                                                 |
+| `SPARQL_PUBLIC`               | `publicSparql`                                                                                      | `true`                                                                                      |
+| `SPARQL_TIMEOUT_SECONDS`      | `sparqlTimeoutMs` (given in seconds)                                                                | `10`                                                                                        |
+| `SPARQL_WORKERS`              | `sparqlWorkers` (1 to 4)                                                                            | `1`                                                                                         |
+| `TRUSTED_PROXIES`             | `trustedProxies` (`auto`, or 0 to 5 proxy hops)                                                     | `auto`                                                                                      |
+| `NOSTR_CONNECT`               | `nostrConnect` (`off` disables)                                                                     | on                                                                                          |
+| `BLOSSOM`                     | `blossom.enabled` (`off` disables)                                                                  | on                                                                                          |
+| `BLOSSOM_MAX_SIZE_MB`         | `blossom.maxBlobSize`                                                                               | `50`                                                                                        |
+| `MAX_LIMIT`                   | `maxLimit`                                                                                          | `500`                                                                                       |
+| `SITE_DIR`                    | `site.dir`                                                                                          | none: no site, the web client at `/`                                                        |
+| `SITE_CSP`                    | `site.csp` (`off` sends none)                                                                       | `script-src 'self'; object-src 'none'; base-uri 'self'`                                     |
+| `TRANSLATE_URL`               | `translate.url`: a LibreTranslate-compatible service for `POST /api/translate`                      | none: no translation                                                                        |
+| `TRANSLATE_API_KEY`           | `translate.apiKey`: its `api_key`, if it asks for one                                               | none                                                                                        |
+| `DISCUSSION_ORIGINS`          | `discussions.origins` (comma separated)                                                             | none besides the own origin                                                                 |
+| `DISCUSSION_VISITORS`         | `discussions.visitors` (`off`, `moderated`)                                                         | `off`                                                                                       |
+| `DISCUSSION_POW_BITS`         | `discussions.powBits` (0 to 32)                                                                     | `0`                                                                                         |
+| `DISCUSSION_PENDING_DAYS`     | `discussions.pendingDays` (1 to 90)                                                                 | `14`                                                                                        |
+| `DISCUSSION_LOG_DAYS`         | `discussions.logDays` (0 to 3650; 0 keeps none)                                                     | `365`                                                                                       |
+| `MESSAGES`                    | `messages.enabled` (`off` disables)                                                                 | on                                                                                          |
+| `MESSAGE_POW_BITS`            | `messages.powBits` (0 to 32; strangers only)                                                        | `16`                                                                                        |
+| `COMMUNITY`                   | `community.id`                                                                                      | none: no community                                                                          |
+| `COMMUNITY_JOIN_REQUESTS`     | `community.joinRequests` (`off`, `moderated`)                                                       | `off`                                                                                       |
+| `COMMUNITY_VISITOR_POSTS`     | `community.visitorPosts` (`off`, `moderated`)                                                       | `off`                                                                                       |
 
 The `site.*` and `translate.*` settings come from the environment only. The
 `discussions.*`, `community.*` and `messages.*` settings can also be changed
