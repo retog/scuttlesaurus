@@ -62,17 +62,16 @@ export interface FeedDependencies {
 /**
  * The owner's inbox on this relay: events by anybody that tag the owner,
  * from `since` on (NIP-65: a relay the owner reads from is where others send
- * what is meant for them). `skip` are authors whose events are not stored
- * (the owner's mutes).
+ * what is meant for them).
  */
 export interface InboxRequest {
   owner: string;
   kinds: readonly number[];
   since: number;
-  skip: ReadonlySet<string>;
   /**
-   * The inbox gate (graph, proof of work, or followed by the graph). Without
-   * it every event that tags the owner is stored.
+   * The inbox gate (graph, proof of work, or followed by the graph; it also
+   * refuses the owner's mutes). Without it every event that tags the owner
+   * is stored.
    */
   admit?: IngestCheck;
 }
@@ -127,6 +126,11 @@ export class RelayFeed {
   #inboxSubscription: Subscription | undefined;
   /** Where the open inbox subscription started. */
   #inboxOpened = 0;
+  /**
+   * Whether the open inbox subscription has answered with what the relay
+   * stores (EOSE): before that, nothing past where it started is covered.
+   */
+  #inboxCaughtUp = false;
   /** Inbox events waiting for the gate's final answer, with their timers. */
   readonly #open = new Map<
     string,
@@ -310,7 +314,10 @@ export class RelayFeed {
         this.#inboxIngest(event, 0);
       },
       // Everything up to now is in once the stored events are answered.
-      onEose: () => this.#recordInbox(),
+      onEose: () => {
+        this.#inboxCaughtUp = true;
+        this.#recordInbox();
+      },
       onClosed: (reason) => {
         this.#recordInbox();
         this.#inboxSubscription = undefined;
@@ -321,6 +328,7 @@ export class RelayFeed {
     if (!subscription) return;
     this.#inboxSubscription = subscription;
     this.#inboxOpened = opened;
+    this.#inboxCaughtUp = false;
   }
 
   /**
@@ -383,11 +391,14 @@ export class RelayFeed {
 
   /**
    * Record the inbox as covered from when its subscription opened up to now,
-   * or up to just before the oldest event still open; not at all while open
-   * events did not fit.
+   * or up to just before the oldest event still open; not at all before the
+   * relay has sent what it stores (EOSE), nor while open events did not fit.
    */
   #recordInbox(): void {
-    if (!this.#inbox || !this.#inboxSubscription || this.#openOverflow) return;
+    if (
+      !this.#inbox || !this.#inboxSubscription || !this.#inboxCaughtUp ||
+      this.#openOverflow
+    ) return;
     let to = this.#deps.now();
     for (const { createdAt } of this.#open.values()) {
       to = Math.min(to, createdAt - 1);
@@ -798,8 +809,7 @@ function sameInbox(
   b: InboxRequest | undefined,
 ): boolean {
   if (!a || !b) return a === b;
-  return a.owner === b.owner && a.kinds.join() === b.kinds.join() &&
-    a.skip.size === b.skip.size && [...a.skip].every((k) => b.skip.has(k));
+  return a.owner === b.owner && a.kinds.join() === b.kinds.join();
 }
 
 /** Split a list into chunks of at most `size`. */

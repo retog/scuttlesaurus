@@ -1248,6 +1248,57 @@ Deno.test("inbox gate: a reply refused before its follower was known is taken on
   });
 });
 
+Deno.test("inbox: no coverage is recorded before the relay has sent what it stores", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, stranger] = people(2);
+    const bootstrap = await startUpstream();
+    // The inbox relay holds back its answer to the first inbox REQ.
+    let release!: () => void;
+    const answered = new Promise<void>((resolve) => release = resolve);
+    let first = true;
+    const inbox = await startUpstream([], {
+      queryGate: (filter) => {
+        if (!filter["#p"] || !first) return undefined;
+        first = false;
+        return answered;
+      },
+    });
+    cleanup(() => bootstrap.close());
+    cleanup(async () => {
+      release();
+      await inbox.close();
+    });
+    const reply = sign(stranger, 1, {
+      content: "here before you were",
+      tags: [["p", owner.pubkey]],
+      created_at: secondsAgo(0, 30),
+    });
+    await inbox.add(reply);
+    await bootstrap.add(
+      follows(owner, []),
+      sign(owner, 10002, {
+        tags: [["r", bootstrap.url, "write"], ["r", inbox.url, "read"]],
+      }),
+    );
+    const node = await startDownstream(owner, [bootstrap.url], {
+      replication: { hops: 1, inboxPowBits: 0 },
+      tuning: { stateFlushMs: 20 },
+    });
+    cleanup(() => node.close());
+    await eventually(() => inbox.requests.some((f) => f["#p"]), "inbox REQ");
+    // Flushes and replans come and go while the answer is held back.
+    await delay(300);
+    // The node stops before the relay answered: nothing was covered.
+    await node.replicator.stop();
+    assertEquals(node.events.has(reply.id), false);
+    const mark = inbox.requests.length;
+    node.replicator.start();
+    await eventually(() => node.events.has(reply.id), "the reply");
+    const asked = inbox.requests.slice(mark).filter((f) => f["#p"]);
+    assert(asked.every((f) => (f.since ?? 0) < reply.created_at));
+  });
+});
+
 Deno.test("inbox gate: a reply still undecided at shutdown is asked for again after a restart", async () => {
   await scenario(async (cleanup) => {
     const [owner, a, later] = people(3);

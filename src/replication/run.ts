@@ -290,7 +290,6 @@ export class Run {
           owner: config.owner,
           kinds: INBOX_KINDS,
           since: nowSeconds() - options.inboxBackfillSeconds,
-          skip: this.#ownerMutes,
           admit: this.#inboxGate,
         }
         : undefined;
