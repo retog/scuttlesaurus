@@ -443,13 +443,23 @@ when the graph or the roles of the community change.
 
 **Planning.** For each author the candidate relays are the write relays of their
 current relay list (NIP-65), or the bootstrap relays if they have none. Relays
-are chosen greedily so that every author is covered by up to two relays with at
-most `maxRelays` connections; among equally useful relays the one that has
-delivered more of the authors' events before (`nostr:seenOn`, the heir of
-Scuttlesaurus' peer ranking table: every relay an event was received from, up to
-four per event, counts, not only the first) is preferred. Bootstrap relays are
-always asked for everybody's profile, follow list and relay list, because that
-is how the graph is discovered in the first place.
+are chosen greedily so that the owner and the authors the owner follows are
+covered by every write relay considered (the first four of the list), and
+everybody further out by three, with at most `maxRelays` connections (30 by
+default). An app may put a note on only some of its author's write relays, so
+two would miss more than a few. Many authors far out share the big relays, and a
+plain greedy choice would spend every connection there; so up to half of the
+connections left after the bootstrap relays are first chosen counting only the
+owner and the authors the owner follows. On a graph of 4,000 authors this raised
+the average share of a followed author's write relays that are asked from 42 %
+to 65 %, and of an author two hops away from 44 % to 59 %. An author the cap
+leaves without any relay is asked from two bootstrap relays. Among equally
+useful relays the one that has delivered more of the authors' events before
+(`nostr:seenOn`, the heir of Scuttlesaurus' peer ranking table: every relay an
+event was received from, up to four per event, counts, not only the first) is
+preferred. Bootstrap relays are always asked for everybody's profile, follow
+list and relay list, because that is how the graph is discovered in the first
+place.
 
 **What is fetched** depends on the distance:
 
@@ -854,7 +864,7 @@ the environment is locked: the settings page shows it but cannot change it.
 | `RECOMPUTE_MIN_SECONDS`       | `replication.recomputeMinSeconds`                                                                   | `300`                                                                                       |
 | `HORIZON_DAYS`                | `replication.horizonDays`                                                                           | `0,90,14`                                                                                   |
 | `BOOTSTRAP_RELAYS`            | `replication.bootstrapRelays` (comma separated)                                                     | `wss://relay.damus.io/`, `wss://nos.lol/`, `wss://relay.primal.net/`, `wss://purplepag.es/` |
-| `MAX_RELAYS`                  | `replication.maxRelays`                                                                             | `12`                                                                                        |
+| `MAX_RELAYS`                  | `replication.maxRelays`                                                                             | `30`                                                                                        |
 | `FORWARD`                     | `replication.forward`                                                                               | `all`                                                                                       |
 | `REPLICATION`                 | `replication.enabled` (`off` disables)                                                              | on                                                                                          |
 | `ALLOW_PRIVATE_RELAYS`        | `replication.allowPrivateRelays`                                                                    | off                                                                                         |

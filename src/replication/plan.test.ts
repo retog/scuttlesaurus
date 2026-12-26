@@ -70,14 +70,53 @@ Deno.test("bootstrap relays are in the plan even when nobody needs them", () => 
   assertEquals(plan.get("wss://other.example/")?.bootstrap, true);
 });
 
-Deno.test("an author is covered by up to two relays", () => {
+Deno.test("the owner and followed authors are covered by all four write relays considered, others by three", () => {
+  const four = [X, Y, Z, "wss://w.example/"];
   const plan = planRelays(input({
-    authors: new Map([[A, 1]]),
-    relayLists: lists({ [A]: [X, Y, Z] }),
+    authors: new Map([[A, 0], [B, 1], [C, 2]]),
+    relayLists: lists({ [A]: four, [B]: four, [C]: four }),
+    bootstrapRelays: [],
   }));
+  const relaysOf = (author: string) =>
+    [...plan].filter(([, p]) => p.authors.has(author)).length;
+  assertEquals(relaysOf(A), 4);
+  assertEquals(relaysOf(B), 4);
+  assertEquals(relaysOf(C), 3);
+});
+
+Deno.test("close authors' small relays are not crowded out by many authors further out", () => {
+  // Ten authors at distance 2 share X, Y and Z; the one followed author
+  // writes to X and a small relay of their own. With room for two relays
+  // beyond the bootstrap relay, half of it goes to the followed author first.
+  const far = Array.from(
+    { length: 10 },
+    (_, i) => (i + 1).toString(16).padStart(64, "e"),
+  );
+  const SMALL = "wss://small.example/";
+  const plan = planRelays(input({
+    authors: new Map([[B, 1], ...far.map((a) => [a, 2] as [string, number])]),
+    relayLists: lists({
+      [B]: [X, SMALL],
+      ...Object.fromEntries(far.map((a) => [a, [X, Y, Z]])),
+    }),
+    maxRelays: 3,
+  }));
+  assertEquals(plan.has(SMALL), true);
+  assertEquals(plan.get(SMALL)?.authors.has(B), true);
+});
+
+Deno.test("an author without a relay in the plan is asked from two bootstrap relays", () => {
+  const boots = ["wss://b1.example/", "wss://b2.example/", "wss://b3.example/"];
+  const plan = planRelays(input({
+    authors: new Map([[C, 2]]),
+    relayLists: lists({ [C]: [X] }),
+    bootstrapRelays: boots,
+    maxRelays: 3,
+  }));
+  assertEquals(plan.has(X), false);
   assertEquals(
-    [...plan].filter(([, p]) => p.authors.has(A)).map(([url]) => url).sort(),
-    [X, Y],
+    boots.filter((url) => plan.get(url)?.authors.has(C)).length,
+    2,
   );
 });
 
