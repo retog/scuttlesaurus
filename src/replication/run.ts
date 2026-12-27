@@ -221,10 +221,8 @@ export class Run {
     try {
       const { events, graph, config, options, links } = this.#deps;
       const community = links?.community;
-      const authors = replicatedAuthors(
-        effectiveAuthors(graph, config),
-        community,
-      );
+      const graphDistances = effectiveAuthors(graph, config);
+      const authors = replicatedAuthors(graphDistances, community);
       const pubkeys = [...authors.keys()];
       const [relayLists, scores, ownerMutes] = await Promise.all([
         events.relayLists(pubkeys),
@@ -246,6 +244,7 @@ export class Run {
         excluded: new Set(this.#givenUp.keys()),
         excludedFor: this.#silent.excluded(),
         allowPrivateRelays: config.replication.allowPrivateRelays,
+        graphDistances,
       });
 
       const assignedTo = new Map<string, Set<string>>();

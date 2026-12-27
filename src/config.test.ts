@@ -66,7 +66,7 @@ Deno.test("defaults with an empty environment", () =>
         "wss://relay.primal.net/",
         "wss://purplepag.es/",
       ],
-      maxRelays: 12,
+      maxRelays: 30,
       forward: "all",
       allowPrivateRelays: false,
       pinned: [],
@@ -309,7 +309,7 @@ Deno.test("config.json is overlaid on defaults and overridden by the environment
     assertEquals(c.publicUrl, "https://file.example.org");
     assertEquals(c.replication.hops, 1);
     assertEquals(c.replication.forward, "owner");
-    assertEquals(c.replication.maxRelays, 12);
+    assertEquals(c.replication.maxRelays, 30);
     assertEquals(c.port, 7777);
     assertEquals([...manager.locked].sort(), ["name", "replication.hops"]);
   }));

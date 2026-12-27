@@ -59,7 +59,7 @@ const DEFAULTS: Raw = {
       "wss://relay.primal.net/",
       "wss://purplepag.es/",
     ],
-    maxRelays: 12,
+    maxRelays: 30,
     forward: "all",
     allowPrivateRelays: false,
     pinned: [],

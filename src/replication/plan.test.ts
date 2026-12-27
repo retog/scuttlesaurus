@@ -70,14 +70,53 @@ Deno.test("bootstrap relays are in the plan even when nobody needs them", () => 
   assertEquals(plan.get("wss://other.example/")?.bootstrap, true);
 });
 
-Deno.test("an author is covered by up to two relays", () => {
+Deno.test("the owner and followed authors are covered by all four write relays considered, others by three", () => {
+  const four = [X, Y, Z, "wss://w.example/"];
   const plan = planRelays(input({
-    authors: new Map([[A, 1]]),
-    relayLists: lists({ [A]: [X, Y, Z] }),
+    authors: new Map([[A, 0], [B, 1], [C, 2]]),
+    relayLists: lists({ [A]: four, [B]: four, [C]: four }),
+    bootstrapRelays: [],
   }));
+  const relaysOf = (author: string) =>
+    [...plan].filter(([, p]) => p.authors.has(author)).length;
+  assertEquals(relaysOf(A), 4);
+  assertEquals(relaysOf(B), 4);
+  assertEquals(relaysOf(C), 3);
+});
+
+Deno.test("close authors' small relays are not crowded out by many authors further out", () => {
+  // Ten authors at distance 2 share X, Y and Z; the one followed author
+  // writes to X and a small relay of their own. With room for two relays
+  // beyond the bootstrap relay, half of it goes to the followed author first.
+  const far = Array.from(
+    { length: 10 },
+    (_, i) => (i + 1).toString(16).padStart(64, "e"),
+  );
+  const SMALL = "wss://small.example/";
+  const plan = planRelays(input({
+    authors: new Map([[B, 1], ...far.map((a) => [a, 2] as [string, number])]),
+    relayLists: lists({
+      [B]: [X, SMALL],
+      ...Object.fromEntries(far.map((a) => [a, [X, Y, Z]])),
+    }),
+    maxRelays: 3,
+  }));
+  assertEquals(plan.has(SMALL), true);
+  assertEquals(plan.get(SMALL)?.authors.has(B), true);
+});
+
+Deno.test("an author without a relay in the plan is asked from two bootstrap relays", () => {
+  const boots = ["wss://b1.example/", "wss://b2.example/", "wss://b3.example/"];
+  const plan = planRelays(input({
+    authors: new Map([[C, 2]]),
+    relayLists: lists({ [C]: [X] }),
+    bootstrapRelays: boots,
+    maxRelays: 3,
+  }));
+  assertEquals(plan.has(X), false);
   assertEquals(
-    [...plan].filter(([, p]) => p.authors.has(A)).map(([url]) => url).sort(),
-    [X, Y],
+    boots.filter((url) => plan.get(url)?.authors.has(C)).length,
+    2,
   );
 });
 
@@ -274,4 +313,60 @@ Deno.test("an author silent on a write relay keeps the other write relays", () =
   }));
   assertEquals(plan.get(X), undefined);
   assertEquals(plan.get(Y)?.authors.has(A), true);
+});
+
+Deno.test("a followed author silent on one write relay keeps all the others, and the bootstrap relays do not take their place", () => {
+  const W = "wss://w.example/";
+  const boots = [
+    "wss://b1.example/",
+    "wss://b2.example/",
+    "wss://b3.example/",
+    "wss://b4.example/",
+  ];
+  const plan = planRelays(input({
+    authors: new Map([[B, 1]]),
+    relayLists: lists({ [B]: [X, Y, Z, W] }),
+    bootstrapRelays: boots,
+    excludedFor: new Map([[B, new Set([X])]]),
+  }));
+  const relaysOfB = [...plan].filter(([, p]) => p.authors.has(B))
+    .map(([url]) => url).sort();
+  assertEquals(relaysOfB, [W, Y, Z]);
+});
+
+Deno.test("an author silent on all but one write relay is made up to two with a bootstrap relay", () => {
+  const plan = planRelays(input({
+    authors: new Map([[B, 1]]),
+    relayLists: lists({ [B]: [X, Y] }),
+    bootstrapRelays: [BOOT, "wss://boot2.example/"],
+    excludedFor: new Map([[B, new Set([X])]]),
+  }));
+  const relaysOfB = [...plan].filter(([, p]) => p.authors.has(B)).length;
+  assertEquals(relaysOfB, 2);
+  assertEquals(plan.get(Y)?.authors.has(B), true);
+});
+
+Deno.test("a followed author without a relay list is asked from two bootstrap relays, not all of them", () => {
+  const boots = [
+    "wss://b1.example/",
+    "wss://b2.example/",
+    "wss://b3.example/",
+    "wss://b4.example/",
+  ];
+  const plan = planRelays(input({
+    authors: new Map([[B, 1]]),
+    bootstrapRelays: boots,
+  }));
+  assertEquals(boots.filter((url) => plan.get(url)?.authors.has(B)).length, 2);
+});
+
+Deno.test("community members outside the graph are not close: no priority and three relays", () => {
+  const four = [X, Y, Z, "wss://w.example/"];
+  const plan = planRelays(input({
+    authors: new Map([[A, 0], [D, 1]]),
+    graphDistances: new Map([[A, 0]]),
+    relayLists: lists({ [D]: four }),
+    bootstrapRelays: [],
+  }));
+  assertEquals([...plan].filter(([, p]) => p.authors.has(D)).length, 3);
 });
