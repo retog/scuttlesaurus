@@ -73,9 +73,16 @@ export interface PlanInput {
    * Per author, relays that must not be used for that author now: relays that
    * were asked for the author and delivered nothing while others did (see
    * `docs/ARCHITECTURE.md`, "Silent relays"). Such an author is asked from
-   * their remaining write relays and from the bootstrap relays.
+   * their remaining write relays, and from the bootstrap relays as far as
+   * these leave them short of {@link FALLBACK_COVERAGE}.
    */
   excludedFor?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * Distances in the social graph, which decide coverage and who is close.
+   * Authors in `authors` but not here (community members outside the graph)
+   * count as far. Without it, the distances of `authors` are taken.
+   */
+  graphDistances?: ReadonlyMap<string, number>;
   /**
    * Whether relays from relay lists may be non-public (see
    * {@link isPublicRelayUrl}). Bootstrap relays are always allowed.
@@ -104,8 +111,9 @@ export interface PlannedRelay {
  * {@link coverageFor} their distance. Up to {@link CLOSE_SHARE} of the free
  * connections are first picked counting only the authors within
  * {@link CLOSE_DISTANCE}, so the many authors further out do not crowd the
- * small relays of close ones out. Authors that ended up with no relay at all
- * are asked from {@link FALLBACK_COVERAGE} bootstrap relays.
+ * small relays of close ones out. An author without a usable write relay is
+ * covered by {@link FALLBACK_COVERAGE} bootstrap relays; so is one the cap left
+ * without any relay, and a silenced author is made up to that many.
  */
 export function planRelays(input: PlanInput): Map<string, PlannedRelay> {
   const maxRelays = Math.max(0, Math.floor(input.maxRelays));
@@ -118,35 +126,36 @@ export function planRelays(input: PlanInput): Map<string, PlannedRelay> {
     .filter((url) => !input.excluded.has(url))
     .slice(0, maxRelays);
 
-  const candidatesOf = new Map<string, string[]>();
+  const distances = input.graphDistances ?? input.authors;
+  const distanceOf = (author: string) => distances.get(author) ?? Infinity;
+
+  // An author's candidates are their own write relays. Only an author left
+  // with none (no relay list, or every one excluded or silent) has the
+  // bootstrap relays as candidates instead, and then needs only
+  // FALLBACK_COVERAGE of them: otherwise the bootstrap relays, chosen first,
+  // would use up the quota of the author's own relays.
   const authorsOf = new Map<string, string[]>();
+  const stillNeeds = new Map<string, number>();
   for (const author of input.authors.keys()) {
+    const silenced = input.excludedFor?.get(author);
     const written = relayUrls(input.relayLists.get(author)?.write ?? [])
       .filter(mayUse)
-      .slice(0, WRITE_RELAYS_CONSIDERED);
-    let candidates = written.length > 0
-      ? written.filter((url) => !input.excluded.has(url))
-      : bootstrap;
-    const silenced = input.excludedFor?.get(author);
-    if (silenced && silenced.size > 0) {
-      candidates = candidates.filter((url) => !silenced.has(url));
-      for (const url of bootstrap) {
-        if (!silenced.has(url) && !candidates.includes(url)) {
-          candidates.push(url);
-        }
-      }
-    }
-    candidatesOf.set(author, candidates);
+      .slice(0, WRITE_RELAYS_CONSIDERED)
+      .filter((url) => !input.excluded.has(url) && !silenced?.has(url));
+    const candidates = written.length > 0
+      ? written
+      : bootstrap.filter((url) => !silenced?.has(url));
+    stillNeeds.set(
+      author,
+      written.length > 0
+        ? coverageFor(distanceOf(author))
+        : Math.min(FALLBACK_COVERAGE, candidates.length),
+    );
     for (const url of candidates) {
       const list = authorsOf.get(url) ?? [];
       list.push(author);
       authorsOf.set(url, list);
     }
-  }
-
-  const stillNeeds = new Map<string, number>();
-  for (const [author, distance] of input.authors) {
-    stillNeeds.set(author, coverageFor(distance));
   }
   const chosen = new Map<string, Set<string>>();
 
@@ -209,23 +218,31 @@ export function planRelays(input: PlanInput): Map<string, PlannedRelay> {
       choose(url);
     }
   };
-  const close = (author: string) =>
-    (input.authors.get(author) ?? Infinity) <= CLOSE_DISTANCE;
+  const close = (author: string) => distanceOf(author) <= CLOSE_DISTANCE;
   const free = Math.max(0, maxRelays - chosen.size);
   pick(chosen.size + Math.ceil(free * CLOSE_SHARE), close);
   pick(maxRelays);
 
-  // Authors the cap left without any relay are asked from the bootstrap relays.
+  // Authors the cap left without any relay, and silenced authors left with
+  // fewer than FALLBACK_COVERAGE, are made up to that from the bootstrap
+  // relays.
+  const relayCount = new Map<string, number>();
+  for (const authors of chosen.values()) {
+    for (const author of authors) {
+      relayCount.set(author, (relayCount.get(author) ?? 0) + 1);
+    }
+  }
   const fallback = bootstrap.filter((url) => chosen.has(url));
   for (const author of input.authors.keys()) {
-    if (stillNeeds.get(author) !== coverageFor(input.authors.get(author)!)) {
-      continue;
-    }
+    const count = relayCount.get(author) ?? 0;
     const silenced = input.excludedFor?.get(author);
-    const ranked = fallback.filter((url) => !silenced?.has(url)).sort((a, b) =>
-      scoreOf(author, b) - scoreOf(author, a) || (a < b ? -1 : 1)
-    );
-    for (const url of ranked.slice(0, FALLBACK_COVERAGE)) {
+    if (count >= FALLBACK_COVERAGE || (count > 0 && !silenced?.size)) continue;
+    const ranked = fallback
+      .filter((url) => !silenced?.has(url) && !chosen.get(url)?.has(author))
+      .sort((a, b) =>
+        scoreOf(author, b) - scoreOf(author, a) || (a < b ? -1 : 1)
+      );
+    for (const url of ranked.slice(0, FALLBACK_COVERAGE - count)) {
       chosen.get(url)?.add(author);
     }
   }

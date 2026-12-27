@@ -314,3 +314,59 @@ Deno.test("an author silent on a write relay keeps the other write relays", () =
   assertEquals(plan.get(X), undefined);
   assertEquals(plan.get(Y)?.authors.has(A), true);
 });
+
+Deno.test("a followed author silent on one write relay keeps all the others, and the bootstrap relays do not take their place", () => {
+  const W = "wss://w.example/";
+  const boots = [
+    "wss://b1.example/",
+    "wss://b2.example/",
+    "wss://b3.example/",
+    "wss://b4.example/",
+  ];
+  const plan = planRelays(input({
+    authors: new Map([[B, 1]]),
+    relayLists: lists({ [B]: [X, Y, Z, W] }),
+    bootstrapRelays: boots,
+    excludedFor: new Map([[B, new Set([X])]]),
+  }));
+  const relaysOfB = [...plan].filter(([, p]) => p.authors.has(B))
+    .map(([url]) => url).sort();
+  assertEquals(relaysOfB, [W, Y, Z]);
+});
+
+Deno.test("an author silent on all but one write relay is made up to two with a bootstrap relay", () => {
+  const plan = planRelays(input({
+    authors: new Map([[B, 1]]),
+    relayLists: lists({ [B]: [X, Y] }),
+    bootstrapRelays: [BOOT, "wss://boot2.example/"],
+    excludedFor: new Map([[B, new Set([X])]]),
+  }));
+  const relaysOfB = [...plan].filter(([, p]) => p.authors.has(B)).length;
+  assertEquals(relaysOfB, 2);
+  assertEquals(plan.get(Y)?.authors.has(B), true);
+});
+
+Deno.test("a followed author without a relay list is asked from two bootstrap relays, not all of them", () => {
+  const boots = [
+    "wss://b1.example/",
+    "wss://b2.example/",
+    "wss://b3.example/",
+    "wss://b4.example/",
+  ];
+  const plan = planRelays(input({
+    authors: new Map([[B, 1]]),
+    bootstrapRelays: boots,
+  }));
+  assertEquals(boots.filter((url) => plan.get(url)?.authors.has(B)).length, 2);
+});
+
+Deno.test("community members outside the graph are not close: no priority and three relays", () => {
+  const four = [X, Y, Z, "wss://w.example/"];
+  const plan = planRelays(input({
+    authors: new Map([[A, 0], [D, 1]]),
+    graphDistances: new Map([[A, 0]]),
+    relayLists: lists({ [D]: four }),
+    bootstrapRelays: [],
+  }));
+  assertEquals([...plan].filter(([, p]) => p.authors.has(D)).length, 3);
+});
