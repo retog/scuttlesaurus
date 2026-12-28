@@ -490,15 +490,23 @@ relay that keeps failing (five failed attempts in a row) is dropped from the
 plan for ten minutes (`excludeMs`), and each time it is dropped again without
 having stayed connected for 30 s (`stableMs`) in between, for twice as long, up
 to a day. Without this a dead relay comes back every ten minutes and holds its
-place in the plan, and the place of a live relay, most of the time. The record
-is kept in `<dataDir>/relay-health.json`, so a restart does not try a long-dead
-relay at once; the status shows a dropped relay as `closed` with `retryAt`
-(`src/replication/relay_health.ts`). A page counts as fetched only when each of
-its events was stored, was already known, or was refused as invalid or by
-policy; if the store failed on one, the page is not covered and is requested
-again after a backoff. Events already in the store are skipped before their
-signature is verified. Relay lists are data from strangers: relays they name
-must be public `wss://` hosts unless `replication.allowPrivateRelays` is on
+place in the plan, and the place of a live relay, most of the time. A failure
+counts towards the doubling only while another relay works (is connected, or
+stayed connected within the last ten minutes): when none does, the server itself
+is probably offline, and the relay is dropped for ten minutes only. Bootstrap
+relays are never dropped for longer, and the first relay that works after such a
+quiet spell ends the time outs it caused, so the node picks up at once when its
+network is back. The record is kept in `<dataDir>/relay-health.json`, so a
+restart does not try a long-dead relay at once; a record whose time out ended
+two days ago is forgotten. The status shows a dropped relay that is a bootstrap
+relay, one of the owner's or one given up on in this run as `closed` with
+`retryAt`. When all of the owner's read relays are dropped, the inbox uses the
+bootstrap relays (`src/replication/relay_health.ts`). A page counts as fetched
+only when each of its events was stored, was already known, or was refused as
+invalid or by policy; if the store failed on one, the page is not covered and is
+requested again after a backoff. Events already in the store are skipped before
+their signature is verified. Relay lists are data from strangers: relays they
+name must be public `wss://` hosts unless `replication.allowPrivateRelays` is on
 (bootstrap relays are always allowed).
 
 **The owner's inbox.** Others reach the owner on the owner's read relays

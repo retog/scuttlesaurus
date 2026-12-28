@@ -83,6 +83,10 @@ export class Run {
   #health: RelayHealth | undefined;
   /** The last status of relays given up on in this run, for the status API. */
   readonly #givenUpStatus = new Map<string, RelayStatus>();
+  /** When a relay last stayed connected for `stableMs` (ms; 0: never). */
+  #lastWorked = 0;
+  /** Relays planned, bootstrap and the owner's own, for the status API. */
+  #planned: ReadonlySet<string> = new Set();
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   readonly #unsubscribe: (() => void)[] = [];
   readonly #replan: () => Promise<void>;
@@ -148,7 +152,7 @@ export class Run {
   relayStatuses(): RelayStatus[] {
     const statuses = [...this.#feeds.values()].map((feed) => feed.status());
     for (const [url, record] of this.#excludedNow()) {
-      if (this.#feeds.has(url)) continue;
+      if (this.#feeds.has(url) || !this.#wanted(url)) continue;
       statuses.push({
         ...(this.#givenUpStatus.get(url) ?? {
           url,
@@ -307,9 +311,19 @@ export class Run {
       for (const url of inboxRelays) {
         if (!assignments.has(url)) assignments.set(url, new Map());
       }
+      const ownList = relayLists.get(config.owner ?? "");
+      this.#planned = new Set([
+        ...assignments.keys(),
+        ...relayUrls(config.replication.bootstrapRelays),
+        ...relayUrls([...(ownList?.write ?? []), ...(ownList?.read ?? [])]),
+      ]);
 
+      // A feed given up on is closed for good: one that is planned again
+      // starts over with a new connection.
       await this.#closeFeeds(
-        [...this.#feeds.keys()].filter((url) => !assignments.has(url)),
+        [...this.#feeds].filter(([url, feed]) =>
+          !assignments.has(url) || feed.status().state === "closed"
+        ).map(([url]) => url),
       );
       if (this.#closed) return;
       for (const [url, assignment] of assignments) {
@@ -321,7 +335,7 @@ export class Run {
             options,
             now: nowSeconds,
             onGiveUp: (relay, error) => this.#giveUp(relay, error),
-            onStable: (relay) => this.#health?.stable(relay),
+            onStable: (relay) => this.#stable(relay),
             onDelivered: (relay, event, fresh) =>
               this.#silent.delivered(
                 relay,
@@ -344,8 +358,9 @@ export class Run {
 
   /**
    * The relays that carry the owner's inbox: the owner's read relays (NIP-65),
-   * or the bootstrap relays when the owner names none; never this node's own
-   * relay, nor a relay given up on or a private one unless allowed.
+   * or the bootstrap relays when the owner names none or every one is left
+   * out; never this node's own relay, nor a relay given up on or a private one
+   * unless allowed.
    */
   #inboxRelays(read: string[]): string[] {
     const { config } = this.#deps;
@@ -357,8 +372,12 @@ export class Run {
       config.replication.allowPrivateRelays || bootstrap.includes(url) ||
       isPublicRelayUrl(url)
     );
-    return (named.length > 0 ? named : bootstrap)
-      .filter((url) => url !== own && !this.#excludedNow().has(url))
+    const excluded = this.#excludedNow();
+    const usable = (urls: string[]) => urls.filter((url) => !excluded.has(url));
+    // All of the owner's read relays left out: the bootstrap relays stand in.
+    const chosen = usable(named.length > 0 ? named : bootstrap);
+    return (chosen.length > 0 ? chosen : usable(bootstrap))
+      .filter((url) => url !== own)
       .slice(0, INBOX_RELAYS);
   }
 
@@ -394,13 +413,72 @@ export class Run {
     if (this.#closed || !this.#health) return;
     const feed = this.#feeds.get(url);
     if (feed) this.#givenUpStatus.set(url, feed.status());
-    const record = this.#health.giveUp(url, error, Date.now());
+    const now = Date.now();
+    const { excludeMs } = this.#deps.options;
+    // Only while other relays work is a failure the relay's own: when none
+    // has worked lately, the host itself may be offline. Bootstrap relays are
+    // never left out for longer than excludeMs: without them nothing is
+    // discovered.
+    const othersWork = this.#othersWork(url, now);
+    const bootstrap = relayUrls(this.#deps.config.replication.bootstrapRelays)
+      .includes(url);
+    const record = this.#health.giveUp(
+      url,
+      error,
+      now,
+      othersWork && !bootstrap,
+    );
     console.log(
       `replication: giving up on ${url} for ${
-        Math.round((record.until - Date.now()) / 60000)
+        Math.round((record.until - now) / 60000)
       } min (${record.strikes} in a row): ${error}`,
     );
     this.#replanAt(record.until);
     this.#requestReplan();
+  }
+
+  /**
+   * A relay stayed connected for `stableMs`: forget its failures, and if no
+   * relay had worked for a while (the host was offline, it seems), end the
+   * time outs that began then, and those of the bootstrap relays.
+   */
+  #stable(url: string): void {
+    if (this.#closed || !this.#health) return;
+    const now = Date.now();
+    const { excludeMs } = this.#deps.options;
+    const wasQuiet = !this.#othersWork(url, now);
+    this.#lastWorked = now;
+    this.#health.stable(url);
+    if (!wasQuiet) return;
+    const bootstrap = new Set(
+      relayUrls(this.#deps.config.replication.bootstrapRelays),
+    );
+    const forgiven = [...this.#excludedNow()].filter(([relay, record]) =>
+      bootstrap.has(relay) || record.until - now <= excludeMs
+    ).map(([relay]) => relay);
+    if (this.#health.forgive(forgiven, now)) this.#requestReplan();
+  }
+
+  /**
+   * Whether a relay other than `url` works: one is connected now, or one
+   * stayed connected within the last `excludeMs`.
+   */
+  #othersWork(url: string, now: number): boolean {
+    const { excludeMs, stableMs } = this.#deps.options;
+    if (
+      this.#lastWorked > 0 && now - this.#lastWorked < excludeMs + stableMs
+    ) return true;
+    for (const [other, feed] of this.#feeds) {
+      if (other !== url && feed.connection.connected) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether a relay left out is worth showing in the status: one this run
+   * gave up on, a bootstrap relay, or one of the owner's own relays.
+   */
+  #wanted(url: string): boolean {
+    return this.#givenUpStatus.has(url) || this.#planned.has(url);
   }
 }

@@ -6,6 +6,7 @@
 import { assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import {
+  FORGET_AFTER_MS,
   MAX_EXCLUDE_MS,
   RELAY_HEALTH_FILE,
   RelayHealth,
@@ -51,31 +52,59 @@ Deno.test("relay health: a stable connection starts the count over", async () =>
 Deno.test("relay health: the record survives a restart; a damaged file is ignored", async () => {
   const dir = await Deno.makeTempDir();
   try {
+    const now = Date.now();
     const first = await RelayHealth.open(dir, 10 * MIN);
-    first.giveUp(R, "gone", 0);
-    first.giveUp(R, "gone", 0);
+    first.giveUp(R, "gone", now);
+    first.giveUp(R, "gone", now);
     await first.close();
     const second = await RelayHealth.open(dir, 10 * MIN);
-    assertEquals(second.excluded(0).get(R)?.strikes, 2);
-    assertEquals(second.giveUp(R, "gone", 0).until, 40 * MIN);
+    assertEquals(second.excluded(now).get(R)?.strikes, 2);
+    assertEquals(second.giveUp(R, "gone", now).until, now + 40 * MIN);
     await second.close();
 
     await Deno.writeTextFile(join(dir, RELAY_HEALTH_FILE), "{not json");
     const third = await RelayHealth.open(dir, 10 * MIN);
-    assertEquals(third.excluded(0).size, 0);
+    assertEquals(third.excluded(now).size, 0);
     await Deno.writeTextFile(
       join(dir, RELAY_HEALTH_FILE),
       JSON.stringify({
         version: 1,
         relays: {
           [R]: { strikes: "x" },
-          "wss://ok.example/": { strikes: 1, until: 5, error: "e" },
+          "wss://ok.example/": { strikes: 1, until: now + 5, error: "e" },
         },
       }),
     );
     const fourth = await RelayHealth.open(dir, 10 * MIN);
-    assertEquals([...fourth.excluded(0).keys()], ["wss://ok.example/"]);
+    assertEquals([...fourth.excluded(now).keys()], ["wss://ok.example/"]);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+Deno.test("relay health: a give-up without a strike leaves out for the base time and keeps the count", async () => {
+  const health = await RelayHealth.open(undefined, 10 * MIN);
+  health.giveUp(R, "gone", 0);
+  health.giveUp(R, "gone", 0);
+  const quiet = health.giveUp(R, "offline", 0, false);
+  assertEquals([quiet.strikes, quiet.until], [2, 10 * MIN]);
+  assertEquals(health.giveUp(R, "gone", 0).until, 40 * MIN);
+});
+
+Deno.test("relay health: forgive ends time outs now and keeps the count", async () => {
+  const health = await RelayHealth.open(undefined, 10 * MIN);
+  health.giveUp(R, "gone", 0);
+  assertEquals(health.forgive([R, "wss://unknown.example/"], 5), true);
+  assertEquals(health.excluded(5).size, 0);
+  assertEquals(health.forgive([R], 5), false);
+  assertEquals(health.giveUp(R, "gone", 5).strikes, 2);
+});
+
+Deno.test("relay health: records whose time out ended two days ago are forgotten", async () => {
+  const health = await RelayHealth.open(undefined, 10 * MIN);
+  health.giveUp(R, "gone", 0);
+  const later = 10 * MIN + FORGET_AFTER_MS + 1;
+  assertEquals(health.giveUp("wss://other.example/", "x", later).strikes, 1);
+  // R was forgotten: a new failure starts the count over.
+  assertEquals(health.giveUp(R, "gone", later).strikes, 1);
 });
