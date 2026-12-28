@@ -16,8 +16,9 @@ const MIN = 60_000;
 
 Deno.test("relay health: each give-up in a row doubles the time out, up to a day", async () => {
   const health = await RelayHealth.open(undefined, 10 * MIN);
-  const outs = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) =>
-    health.giveUp(R, "connect timeout", 0).until / MIN
+  const outs = Array.from(
+    { length: 9 },
+    () => health.giveUp(R, "connect timeout", 0).until / MIN,
   );
   assertEquals(outs, [
     10,
