@@ -378,6 +378,85 @@ Deno.test("a relay that keeps failing is left out of the plan and tried again la
   });
 });
 
+Deno.test("a relay given up on again stays out twice as long, also after a restart", async () => {
+  await scenario(async (cleanup) => {
+    const [owner] = people(1);
+    const upstream = await startUpstream();
+    cleanup(() => upstream.close());
+    const dead = await deadRelayUrl();
+    const node = await startDownstream(owner, [dead, upstream.url], {
+      tuning: { excludeMs: 300 },
+    });
+    cleanup(() => node.close());
+    const retryIn = () => {
+      const r = node.replicator.status().relays.find((r) =>
+        r.url === dead && r.state === "closed"
+      );
+      return r?.retryAt === undefined
+        ? undefined
+        : r.retryAt * 1000 - Date.now();
+    };
+    await eventually(() => retryIn() !== undefined, "the first give-up");
+    // Retried after 300 ms, given up again: now out for 600 ms.
+    await eventually(
+      () =>
+        node.replicator.status().relays.some((r) =>
+          r.url === dead && r.state !== "closed"
+        ),
+      "the retry",
+    );
+    await eventually(() => retryIn() !== undefined, "the second give-up");
+    const health = JSON.parse(
+      await Deno.readTextFile(`${node.dataDir}/relay-health.json`),
+    );
+    assertEquals(health.relays[dead].strikes, 2);
+
+    // After a restart the relay is still out and not tried at once.
+    await node.replicator.stop();
+    const restarted = createReplicator(node.events, node.graph, node.config, {
+      ...FAST,
+      excludeMs: 60_000,
+    });
+    cleanup(() => restarted.stop());
+    restarted.start();
+    await eventually(
+      () => restarted.status().relays.some((r) => r.url === upstream.url),
+      "the restarted plan",
+    );
+    await delay(300);
+    const deadNow = restarted.status().relays.find((r) => r.url === dead);
+    assertEquals(deadNow?.state, "closed");
+  });
+});
+
+Deno.test("a relay that stays connected is cleared of earlier give-ups", async () => {
+  await scenario(async (cleanup) => {
+    const [owner] = people(1);
+    const upstream = await startUpstream();
+    cleanup(() => upstream.close());
+    const dataDir = await Deno.makeTempDir();
+    // An earlier run gave up on this relay twice; its time out is over.
+    await Deno.writeTextFile(
+      `${dataDir}/relay-health.json`,
+      JSON.stringify({
+        version: 1,
+        relays: { [upstream.url]: { strikes: 2, until: 0, error: "gone" } },
+      }),
+    );
+    const node = await startDownstream(owner, [upstream.url], {
+      dataDir,
+      tuning: { stableMs: 200 },
+    });
+    cleanup(() => node.close());
+    await eventually(async () => {
+      const health = JSON.parse(
+        await Deno.readTextFile(`${dataDir}/relay-health.json`),
+      );
+      return !(upstream.url in health.relays);
+    }, "the record to be cleared");
+  });
+});
+
 Deno.test("events already in the store are not received again", async () => {
   await scenario(async (cleanup) => {
     const [owner, a] = people(2);

@@ -52,6 +52,8 @@ export interface FeedDependencies {
   now(): number;
   /** The connection failed too often; the relay should leave the plan. */
   onGiveUp(url: string, error: string): void;
+  /** The connection stayed open long enough to count as working. */
+  onStable?(url: string): void;
   /**
    * An event of an assigned author arrived from this relay, new or already
    * known (the silent-relay check, `docs/ARCHITECTURE.md`).
@@ -165,6 +167,7 @@ export class RelayFeed {
       onOpen: () => this.#sync(),
       onLost: () => this.#onLost(),
       onGiveUp: (error) => deps.onGiveUp(url, error),
+      onStable: () => deps.onStable?.(url),
     });
   }
 

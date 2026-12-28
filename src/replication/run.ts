@@ -19,6 +19,7 @@ import { type InboxRequest, RelayFeed } from "./feed.ts";
 import { Ingest } from "./ingest.ts";
 import type { ResolvedOptions } from "./options.ts";
 import { planRelays, replicatedAuthors } from "./plan.ts";
+import { type GiveUpRecord, RelayHealth } from "./relay_health.ts";
 import { SilentRelays } from "./silent.ts";
 import {
   createInboxGate,
@@ -60,12 +61,6 @@ export interface RunDependencies {
   links?: ReplicatorLinks;
 }
 
-/** A relay that was left out of the plan after repeated failures. */
-interface GivenUp {
-  until: number;
-  status: RelayStatus;
-}
-
 /** The unix time in seconds. */
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -84,7 +79,10 @@ export class Run {
   readonly #deps: RunDependencies;
   readonly #ingest: Ingest;
   readonly #feeds = new Map<string, RelayFeed>();
-  readonly #givenUp = new Map<string, GivenUp>();
+  /** Relays given up on, and for how long (kept across restarts). */
+  #health: RelayHealth | undefined;
+  /** The last status of relays given up on in this run, for the status API. */
+  readonly #givenUpStatus = new Map<string, RelayStatus>();
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   readonly #unsubscribe: (() => void)[] = [];
   readonly #replan: () => Promise<void>;
@@ -149,8 +147,19 @@ export class Run {
   /** Status of every relay this run has, including those given up on. */
   relayStatuses(): RelayStatus[] {
     const statuses = [...this.#feeds.values()].map((feed) => feed.status());
-    for (const [url, entry] of this.#givenUp) {
-      if (!this.#feeds.has(url)) statuses.push(entry.status);
+    for (const [url, record] of this.#excludedNow()) {
+      if (this.#feeds.has(url)) continue;
+      statuses.push({
+        ...(this.#givenUpStatus.get(url) ?? {
+          url,
+          authors: 0,
+          eventsReceived: 0,
+          backfilling: false,
+        }),
+        state: "closed",
+        lastError: record.error,
+        retryAt: Math.ceil(record.until / 1000),
+      });
     }
     return statuses;
   }
@@ -169,6 +178,7 @@ export class Run {
     await this.#closeFeeds([...this.#feeds.keys()]);
     await this.#ingest.idle();
     await this.#sync?.close();
+    await this.#health?.close();
   }
 
   async #begin(after: Promise<void>): Promise<void> {
@@ -182,6 +192,12 @@ export class Run {
       },
     });
     if (this.#closed) return;
+    this.#health = await RelayHealth.open(config.dataDir, options.excludeMs);
+    if (this.#closed) return;
+    // Relays still left out from an earlier run come back when their time is up.
+    for (const record of this.#excludedNow().values()) {
+      this.#replanAt(record.until);
+    }
     // Coverage older than every horizon in use is worth nothing.
     const days = config.replication.horizonDays.slice(1);
     if (days.length > 0 && days.every((d) => d > 0)) {
@@ -231,17 +247,13 @@ export class Run {
       ]);
       if (this.#closed) return;
 
-      const now = Date.now();
-      for (const [url, entry] of this.#givenUp) {
-        if (entry.until <= now) this.#givenUp.delete(url);
-      }
       const plan = planRelays({
         authors,
         relayLists,
         scores,
         bootstrapRelays: config.replication.bootstrapRelays,
         maxRelays: config.replication.maxRelays,
-        excluded: new Set(this.#givenUp.keys()),
+        excluded: new Set(this.#excludedNow().keys()),
         excludedFor: this.#silent.excluded(),
         allowPrivateRelays: config.replication.allowPrivateRelays,
         graphDistances,
@@ -309,6 +321,7 @@ export class Run {
             options,
             now: nowSeconds,
             onGiveUp: (relay, error) => this.#giveUp(relay, error),
+            onStable: (relay) => this.#health?.stable(relay),
             onDelivered: (relay, event, fresh) =>
               this.#silent.delivered(
                 relay,
@@ -345,7 +358,7 @@ export class Run {
       isPublicRelayUrl(url)
     );
     return (named.length > 0 ? named : bootstrap)
-      .filter((url) => url !== own && !this.#givenUp.has(url))
+      .filter((url) => url !== own && !this.#excludedNow().has(url))
       .slice(0, INBOX_RELAYS);
   }
 
@@ -358,30 +371,36 @@ export class Run {
     await Promise.all(feeds.map((feed) => feed.close()));
   }
 
-  /** A relay failed too often: leave it out of the plan for a while. */
-  #giveUp(url: string, error: string): void {
-    if (this.#closed) return;
-    const feed = this.#feeds.get(url);
-    const { excludeMs } = this.#deps.options;
-    this.#givenUp.set(url, {
-      until: Date.now() + excludeMs,
-      status: {
-        ...(feed?.status() ?? {
-          url,
-          authors: 0,
-          eventsReceived: 0,
-          backfilling: false,
-        }),
-        state: "closed",
-        lastError: error,
-      },
-    });
+  /** Relays left out of the plan now. */
+  #excludedNow(): Map<string, GiveUpRecord> {
+    return this.#health?.excluded(Date.now()) ?? new Map();
+  }
+
+  /** Plan again at `time` (ms), when a relay's time out of the plan is up. */
+  #replanAt(time: number): void {
     const timer = setTimeout(() => {
       this.#timers.delete(timer);
-      this.#givenUp.delete(url);
       this.#requestReplan();
-    }, excludeMs);
+    }, Math.max(0, time - Date.now()));
     this.#timers.add(timer);
+  }
+
+  /**
+   * A relay failed too often: leave it out of the plan for a while, twice as
+   * long each time it fails again without having worked in between
+   * ({@link RelayHealth}).
+   */
+  #giveUp(url: string, error: string): void {
+    if (this.#closed || !this.#health) return;
+    const feed = this.#feeds.get(url);
+    if (feed) this.#givenUpStatus.set(url, feed.status());
+    const record = this.#health.giveUp(url, error, Date.now());
+    console.log(
+      `replication: giving up on ${url} for ${
+        Math.round((record.until - Date.now()) / 60000)
+      } min (${record.strikes} in a row): ${error}`,
+    );
+    this.#replanAt(record.until);
     this.#requestReplan();
   }
 }

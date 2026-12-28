@@ -486,13 +486,20 @@ not been fetched from before is backfilled by paging backwards with `until`
 until the horizon is reached; afterwards a live subscription stays open. The
 time up to which each author is covered is kept in `<dataDir>/sync-state.json`,
 so a restart only fetches what was missed. Connections reconnect with backoff; a
-relay that keeps failing is dropped from the plan for a while. A page counts as
-fetched only when each of its events was stored, was already known, or was
-refused as invalid or by policy; if the store failed on one, the page is not
-covered and is requested again after a backoff. Events already in the store are
-skipped before their signature is verified. Relay lists are data from strangers:
-relays they name must be public `wss://` hosts unless
-`replication.allowPrivateRelays` is on (bootstrap relays are always allowed).
+relay that keeps failing (five failed attempts in a row) is dropped from the
+plan for ten minutes (`excludeMs`), and each time it is dropped again without
+having stayed connected for 30 s (`stableMs`) in between, for twice as long, up
+to a day. Without this a dead relay comes back every ten minutes and holds its
+place in the plan, and the place of a live relay, most of the time. The record
+is kept in `<dataDir>/relay-health.json`, so a restart does not try a long-dead
+relay at once; the status shows a dropped relay as `closed` with `retryAt`
+(`src/replication/relay_health.ts`). A page counts as fetched only when each of
+its events was stored, was already known, or was refused as invalid or by
+policy; if the store failed on one, the page is not covered and is requested
+again after a backoff. Events already in the store are skipped before their
+signature is verified. Relay lists are data from strangers: relays they name
+must be public `wss://` hosts unless `replication.allowPrivateRelays` is on
+(bootstrap relays are always allowed).
 
 **The owner's inbox.** Others reach the owner on the owner's read relays
 (NIP-65), and what they write there need not be on any relay the plan asks for
