@@ -38,6 +38,8 @@ export interface ConnectionHandlers {
   onLost(error: string): void;
   /** Too many failures in a row; no further attempt will be made. */
   onGiveUp(error: string): void;
+  /** The socket has stayed open for `stableMs`: the failures are forgotten. */
+  onStable?(): void;
 }
 
 /** Callbacks about one subscription. */
@@ -84,6 +86,7 @@ export class RelayConnection {
   #counter = 0;
   #lastReceived = 0;
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
+  #stableTimer: ReturnType<typeof setTimeout> | undefined;
   #probeTimer: ReturnType<typeof setTimeout> | undefined;
   #probeId: string | undefined;
   #stopped = false;
@@ -232,6 +235,12 @@ export class RelayConnection {
       this.#lastReceived = this.#openedAt;
       this.#state = "connected";
       this.#armIdleTimer(this.#settings.idleProbeMs);
+      this.#stableTimer = setTimeout(() => {
+        this.#stableTimer = undefined;
+        if (this.#socket === socket && this.#state === "connected") {
+          this.#call(() => this.#handlers.onStable?.());
+        }
+      }, this.#settings.stableMs);
       this.#call(() => this.#handlers.onOpen());
     };
     socket.onmessage = (message) => {
@@ -297,6 +306,8 @@ export class RelayConnection {
   }
 
   #stopLiveness(): void {
+    clearTimeout(this.#stableTimer);
+    this.#stableTimer = undefined;
     clearTimeout(this.#idleTimer);
     clearTimeout(this.#probeTimer);
     this.#idleTimer = undefined;

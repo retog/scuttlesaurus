@@ -844,6 +844,8 @@ export interface RelayStatus {
   /** Whether this relay is also asked for events that tag the owner (inbox). */
   inbox?: boolean;
   lastError?: string;
+  /** For a relay given up on: unix time (s) when it is tried again. */
+  retryAt?: number;
 }
 
 export interface ReplicationStatus {
