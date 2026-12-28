@@ -414,7 +414,6 @@ export class Run {
     const feed = this.#feeds.get(url);
     if (feed) this.#givenUpStatus.set(url, feed.status());
     const now = Date.now();
-    const { excludeMs } = this.#deps.options;
     // Only while other relays work is a failure the relay's own: when none
     // has worked lately, the host itself may be offline. Bootstrap relays are
     // never left out for longer than excludeMs: without them nothing is
