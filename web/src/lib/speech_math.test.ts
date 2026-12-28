@@ -128,7 +128,9 @@ Deno.test("review: a long line of dollars is fast", () => {
   // The time is compared with that of a line a quarter as long rather than
   // with a fixed limit, which a slow or busy CI runner can overrun. Linear
   // work takes about four times as long; the quadratic backtracking this
-  // guards against, sixteen times. The fastest of a few runs evens out noise.
+  // guards against, sixteen times. The fastest of a few runs evens out noise,
+  // but a busy runner still overran a limit of 8 (8.2x, run 52011764618), so
+  // the limit sits between the two, with room on both sides.
   const fastest = (dollars: number) => {
     const text = "$" + "\\$".repeat(dollars);
     let best = Infinity;
@@ -141,7 +143,7 @@ Deno.test("review: a long line of dollars is fast", () => {
   };
   fastest(1000); // warm up the JIT
   const ratio = fastest(20000) / Math.max(fastest(5000), 0.5);
-  assert(ratio < 8, `4× the dollars took ${ratio.toFixed(1)}× as long`);
+  assert(ratio < 12, `4× the dollars took ${ratio.toFixed(1)}× as long`);
 });
 
 Deno.test("review: better wordings", () => {
