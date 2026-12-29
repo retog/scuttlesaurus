@@ -46,8 +46,10 @@ export const AUTH_TIMEOUT_MS = 5 * 60_000;
 export type Nip46ErrorKind =
   /** No answer in time. */
   | "timeout"
-  /** The request did not leave this page: no connection, or every relay refused. */
+  /** The request did not leave this page: no connection to any relay. */
   | "send"
+  /** Every relay refused the request; the message is the relay's reason. */
+  | "refused"
   /** The signer answered with an error. */
   | "rejected"
   /** The channel was closed. */
@@ -586,7 +588,7 @@ export class Nip46Channel {
       this.#log("the relay did not confirm the request; waiting anyway");
       return;
     }
-    throw new Nip46Error("send", `the relay refused the request: ${outcome}`);
+    throw new Nip46Error("refused", outcome);
   }
 
   #arm(id: string, pending: Pending): void {

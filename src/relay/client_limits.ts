@@ -12,6 +12,8 @@
  */
 import { UNKNOWN_CLIENT } from "../client_address.ts";
 import {
+  MEMBER_NOSTR_CONNECT_BURST,
+  MEMBER_NOSTR_CONNECT_PER_SECOND,
   MESSAGE_BURST,
   MESSAGE_PER_SECOND,
   NOSTR_CONNECT_BURST,
@@ -61,7 +63,14 @@ export class ClientLimits {
   connections = 0;
   /** Recipients its connections currently watch. */
   watched = 0;
+  /**
+   * The pubkeys its open connections authenticated as (NIP-42), with how many
+   * connections did. Whether one is a member is decided when it matters, so
+   * that a role that changed since applies at once.
+   */
+  readonly #authenticated = new Map<string, number>();
   readonly #connect: TokenBucket;
+  readonly #memberConnect: TokenBucket;
   readonly #messages: TokenBucket;
 
   constructor(now: () => number = Date.now) {
@@ -70,11 +79,40 @@ export class ClientLimits {
       NOSTR_CONNECT_PER_SECOND,
       now,
     );
+    this.#memberConnect = new TokenBucket(
+      MEMBER_NOSTR_CONNECT_BURST,
+      MEMBER_NOSTR_CONNECT_PER_SECOND,
+      now,
+    );
     this.#messages = new TokenBucket(MESSAGE_BURST, MESSAGE_PER_SECOND, now);
   }
 
-  /** Whether one more Nostr Connect event may be sent now (token bucket). */
-  takeConnectToken(): boolean {
+  /** A connection of this address authenticated as `pubkey`. */
+  authenticated(pubkey: string): void {
+    this.#authenticated.set(pubkey, (this.#authenticated.get(pubkey) ?? 0) + 1);
+  }
+
+  /** A connection that authenticated as `pubkey` has ended. */
+  unauthenticated(pubkey: string): void {
+    const count = (this.#authenticated.get(pubkey) ?? 0) - 1;
+    if (count > 0) this.#authenticated.set(pubkey, count);
+    else this.#authenticated.delete(pubkey);
+  }
+
+  /**
+   * Whether one more Nostr Connect event may be sent now (token bucket). While
+   * a connection of this address is authenticated as somebody `isMember`
+   * accepts, the larger allowance of members applies: their own browser
+   * exchanges these events with their signer app under a connection key that
+   * is never in the graph, and the signer app often answers from the same
+   * address.
+   */
+  takeConnectToken(
+    isMember: (pubkey: string) => boolean = () => false,
+  ): boolean {
+    for (const pubkey of this.#authenticated.keys()) {
+      if (isMember(pubkey)) return this.#memberConnect.take();
+    }
     return this.#connect.take();
   }
 
@@ -89,7 +127,7 @@ export class ClientLimits {
   /** Whether the buckets are full again, so the entry can be forgotten. */
   get idle(): boolean {
     return this.connections === 0 && this.watched === 0 &&
-      this.#connect.full && this.#messages.full;
+      this.#connect.full && this.#memberConnect.full && this.#messages.full;
   }
 }
 
