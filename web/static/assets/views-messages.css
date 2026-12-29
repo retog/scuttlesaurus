@@ -90,6 +90,10 @@
   display: block;
   overflow-wrap: anywhere;
 }
+.unopened__wraps {
+  margin: 0;
+  padding-left: var(--s-4);
+}
 
 .thread-view {
   display: flex;

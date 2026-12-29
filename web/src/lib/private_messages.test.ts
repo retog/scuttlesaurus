@@ -145,4 +145,18 @@ Deno.test("a failed decryption says which layer, and why", async () => {
     Error,
     "The gift wrap could not be decrypted: no answer",
   );
+  // The gift wrap decrypts, the message in the seal does not.
+  let calls = 0;
+  const halfway = {
+    ...bob,
+    decrypt: (peer: string, text: string) =>
+      ++calls === 1
+        ? bob.decrypt(peer, text)
+        : Promise.reject(new Error("refused")),
+  };
+  await assertRejects(
+    () => openGiftWrap(wrap, halfway),
+    Error,
+    "The message in the seal could not be decrypted: refused",
+  );
 });
