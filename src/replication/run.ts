@@ -7,8 +7,10 @@
  * @module
  */
 import type {
+  AuthorPlan,
   Config,
   EventStore,
+  PlanSummary,
   RelayStatus,
   ReplicatorLinks,
   SocialGraph,
@@ -18,7 +20,14 @@ import { describe, type RelayConnection } from "./connection.ts";
 import { type InboxRequest, RelayFeed } from "./feed.ts";
 import { Ingest } from "./ingest.ts";
 import type { ResolvedOptions } from "./options.ts";
-import { planRelays, replicatedAuthors } from "./plan.ts";
+import {
+  explainPlan,
+  type PlanInput,
+  type PlannedRelay,
+  type PlanNotes,
+  replicatedAuthors,
+  WRITE_RELAYS_CONSIDERED,
+} from "./plan.ts";
 import { type GiveUpRecord, RelayHealth } from "./relay_health.ts";
 import { SilentRelays } from "./silent.ts";
 import {
@@ -87,6 +96,15 @@ export class Run {
   #lastWorked = 0;
   /** Relays planned, bootstrap and the owner's own, for the status API. */
   #planned: ReadonlySet<string> = new Set();
+  /** The last plan with what it was made from, for the status API. */
+  #lastPlan:
+    | {
+      at: number;
+      input: PlanInput;
+      plan: Map<string, PlannedRelay>;
+      notes: PlanNotes;
+    }
+    | undefined;
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   readonly #unsubscribe: (() => void)[] = [];
   readonly #replan: () => Promise<void>;
@@ -251,7 +269,7 @@ export class Run {
       ]);
       if (this.#closed) return;
 
-      const plan = planRelays({
+      const input: PlanInput = {
         authors,
         relayLists,
         scores,
@@ -261,7 +279,14 @@ export class Run {
         excludedFor: this.#silent.excluded(),
         allowPrivateRelays: config.replication.allowPrivateRelays,
         graphDistances,
-      });
+      };
+      const { plan, notes } = explainPlan(input);
+      this.#lastPlan = {
+        at: Math.floor(Date.now() / 1000),
+        input,
+        plan,
+        notes,
+      };
 
       const assignedTo = new Map<string, Set<string>>();
       for (const [url, planned] of plan) {
@@ -388,6 +413,88 @@ export class Run {
       return feed ? [feed] : [];
     });
     await Promise.all(feeds.map((feed) => feed.close()));
+  }
+
+  /** How the current plan came about; undefined before the first plan. */
+  planSummary(): PlanSummary | undefined {
+    const last = this.#lastPlan;
+    if (!last) return undefined;
+    const chosen = [...last.plan].sort(([, a], [, b]) => a.rank - b.rank)
+      .map(([url, p]) => ({
+        url,
+        phase: p.phase,
+        gain: p.gain,
+        authors: p.authors.size,
+      }));
+    let silent = 0;
+    for (const relays of last.input.excludedFor?.values() ?? []) {
+      silent += relays.size;
+    }
+    return {
+      at: last.at,
+      maxRelays: last.input.maxRelays,
+      chosen,
+      short: last.notes.short,
+      shortClose: last.notes.shortClose,
+      next: last.notes.next,
+      givenUp: [...this.#excludedNow()].map(([url, r]) => ({
+        url,
+        retryAt: Math.ceil(r.until / 1000),
+        strikes: r.strikes,
+      })),
+      silent,
+    };
+  }
+
+  /** Why `author` is asked from the relays they are asked from. */
+  explainAuthor(author: string): AuthorPlan | undefined {
+    const last = this.#lastPlan;
+    if (!last || !last.input.authors.has(author)) return undefined;
+    const { input, plan, notes } = last;
+    const configured = new Set(relayUrls(input.bootstrapRelays));
+    const named = relayUrls(input.relayLists.get(author)?.write ?? []);
+    const askedFrom = [...plan].filter(([, p]) => p.authors.has(author))
+      .map(([url]) => url);
+    const silenced = input.excludedFor?.get(author);
+    const stillNeeds = notes.stillNeeds.get(author) ?? 0;
+    const excludedNow = this.#excludedNow();
+    const reason = (url: string, index: number): AuthorPlan["relays"][0] => {
+      if (askedFrom.includes(url)) return { url, status: "asked" };
+      if (index >= WRITE_RELAYS_CONSIDERED) {
+        return { url, status: "beyond-first-four" };
+      }
+      if (
+        !input.allowPrivateRelays && !configured.has(url) &&
+        !isPublicRelayUrl(url)
+      ) return { url, status: "not-public" };
+      if (input.excluded.has(url)) {
+        const record = excludedNow.get(url);
+        return {
+          url,
+          status: "given-up",
+          ...(record ? { detail: record.error } : {}),
+        };
+      }
+      if (silenced?.has(url)) return { url, status: "silent" };
+      return plan.has(url) || stillNeeds === 0
+        ? { url, status: "covered-enough" }
+        : { url, status: "cap" };
+    };
+    const relays = named.map(reason);
+    for (const url of askedFrom) {
+      if (!named.includes(url)) {
+        relays.push({ url, status: "asked", detail: "bootstrap relay" });
+      }
+    }
+    const distance = input.graphDistances?.get(author);
+    return {
+      author,
+      distance: distance ?? null,
+      writeRelays: named,
+      askedFrom,
+      relays,
+      stillNeeds,
+    };
   }
 
   /** Relays left out of the plan now. */

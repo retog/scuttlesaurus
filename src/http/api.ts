@@ -55,6 +55,7 @@ type Endpoint = (context: ApiContext, request: Request) => Promise<Response>;
 const ENDPOINTS = new Map<string, Partial<Record<string, Endpoint>>>([
   ["/api/status", { GET: getStatus }],
   ["/api/graph", { GET: getGraph }],
+  ["/api/replication/plan", { GET: getReplicationPlan }],
   ["/api/setup", { POST: postSetup }],
   ["/api/config", { GET: getConfig, PUT: putConfig }],
   ["/api/translate", { POST: postTranslate }],
@@ -128,6 +129,35 @@ function postTranslate(
     context.node.configManager.config.translate,
     request,
   );
+}
+
+/**
+ * `GET /api/replication/plan`: how the relay plan came about (the `plan` of
+ * the status); with `?author=<npub or hex>`, why that author is asked from
+ * the relays they are asked from (`docs/ARCHITECTURE.md`, "Planning").
+ */
+function getReplicationPlan(
+  context: ApiContext,
+  request: Request,
+): Promise<Response> {
+  const replicator = context.node.replicator;
+  const param = new URL(request.url).searchParams.get("author");
+  if (param === null) {
+    const plan = replicator.status().plan;
+    if (!plan) throw new HttpError(404, "no plan yet");
+    return Promise.resolve(jsonResponse(plan));
+  }
+  let pubkey: string;
+  try {
+    pubkey = toPubkey(param);
+  } catch {
+    throw new HttpError(400, "author must be an npub or a hex public key");
+  }
+  const explained = replicator.explainAuthor(pubkey);
+  if (!explained) {
+    throw new HttpError(404, "no plan yet, or the author is not replicated");
+  }
+  return Promise.resolve(jsonResponse(explained));
 }
 
 /** `GET /api/graph`: the owner's social graph with each author's distance. */

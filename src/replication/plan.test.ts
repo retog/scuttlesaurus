@@ -6,7 +6,12 @@ import { assertEquals } from "@std/assert";
 import { ownerOnlyRoles } from "../community/mod.ts";
 import { testConfig } from "../testing/mod.ts";
 import type { CommunityRoles } from "../types.ts";
-import { type PlanInput, planRelays, replicatedAuthors } from "./plan.ts";
+import {
+  explainPlan,
+  type PlanInput,
+  planRelays,
+  replicatedAuthors,
+} from "./plan.ts";
 import { fullWanted, withFollowSets } from "./wanted.ts";
 
 const A = "a".repeat(64);
@@ -369,4 +374,36 @@ Deno.test("community members outside the graph are not close: no priority and th
     bootstrapRelays: [],
   }));
   assertEquals([...plan].filter(([, p]) => p.authors.has(D)).length, 3);
+});
+
+Deno.test("explainPlan: the phase, order and gain of each relay, and what the cap left undone", () => {
+  const SMALL = "wss://small.example/";
+  const far = Array.from(
+    { length: 5 },
+    (_, i) => (i + 1).toString(16).padStart(64, "e"),
+  );
+  const { plan, notes } = explainPlan(input({
+    authors: new Map([[B, 1], ...far.map((a) => [a, 2] as [string, number])]),
+    relayLists: lists({
+      [B]: [X, SMALL, Y, Z],
+      ...Object.fromEntries(far.map((a) => [a, [X, Y, Z]])),
+    }),
+    maxRelays: 3,
+  }));
+  assertEquals(plan.get(BOOT)?.phase, "bootstrap");
+  assertEquals(plan.get(BOOT)?.rank, 1);
+  // One free place goes to the close author first (the small relay wins the
+  // tie with X by URL), one overall (X, covering everybody).
+  assertEquals(plan.get(SMALL)?.phase, "close");
+  assertEquals(plan.get(SMALL)?.rank, 2);
+  assertEquals(plan.get(X)?.phase, "general");
+  assertEquals(plan.get(X)?.gain, 6);
+  assertEquals(plan.get(X)?.rank, 3);
+  // B wanted four relays and got two; the far authors three and got two.
+  assertEquals(notes.short, 6);
+  assertEquals(notes.shortClose, 1);
+  assertEquals(notes.stillNeeds.get(B), 2);
+  assertEquals(notes.next.map((n) => n.url), [Y, Z]);
+  assertEquals(notes.next[0].closeGain, 1);
+  assertEquals(notes.candidates.get(B), [X, SMALL, Y, Z]);
 });

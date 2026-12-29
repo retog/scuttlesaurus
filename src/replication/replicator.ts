@@ -4,6 +4,7 @@
  * @module
  */
 import type {
+  AuthorPlan,
   Config,
   EventStore,
   Filter,
@@ -86,7 +87,12 @@ export class NodeReplicator implements Replicator {
       authorsByHop,
       relays: this.#run?.relayStatuses() ?? [],
       ...(this.#run ? { inbox: { ...this.#run.inboxCounts() } } : {}),
+      ...(this.#run?.planSummary() ? { plan: this.#run.planSummary() } : {}),
     };
+  }
+
+  explainAuthor(pubkey: string): AuthorPlan | undefined {
+    return this.#run?.explainAuthor(pubkey);
   }
 
   publish(event: NostrEvent): Promise<PublishResult[]> {
