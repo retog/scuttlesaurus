@@ -1,12 +1,15 @@
 /// <reference lib="deno.ns" />
 /**
  * Tests of the pure helpers of `remote_signer.ts`: relay choice and input,
- * and the permissions requested in the `nostrconnect://` link (NIP-46).
+ * the permissions requested in the `nostrconnect://` link (NIP-46), and how
+ * channel errors are explained.
  * @module
  */
 import { assertEquals } from "@std/assert";
+import { Nip46Error } from "./nip46_channel.ts";
 import {
   chooseRelay,
+  explain,
   isLoopbackHost,
   normalizeRelayInput,
   REQUESTED_PERMISSIONS,
@@ -110,4 +113,28 @@ Deno.test("the link asks to sign exactly the kinds the client signs, and NIP-44"
   ) {
     assertEquals(SIGNED_KINDS.includes(kind), true, `kind ${kind}`);
   }
+});
+
+Deno.test("a relay that refuses a request is named with its reason, not as unreachable", () => {
+  const relays = ["wss://relay.example/"];
+  const refused = explain(
+    new Nip46Error(
+      "refused",
+      "rate-limited: too many Nostr Connect events, slow down",
+    ),
+    relays,
+    "sign",
+  );
+  assertEquals(refused.reason, "refused");
+  assertEquals(
+    refused.message,
+    "The relay relay.example that connects to your signer app refused the " +
+      "request: rate-limited: too many Nostr Connect events, slow down",
+  );
+  const down = explain(
+    new Nip46Error("send", "cannot reach relay.example"),
+    relays,
+    "sign",
+  );
+  assertEquals(down.reason, "unreachable");
 });

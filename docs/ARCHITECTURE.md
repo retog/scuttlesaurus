@@ -633,13 +633,17 @@ A NIP-01 relay on the WebSocket endpoint `/`.
   displaces only itself. The limits on who may ask and send are per client (see
   "Client addresses"), shared by all connections of that address: 20
   connections, 32 watched pubkeys, and for authors outside the graph 30 such
-  events at once and two per second after that. When 5000 pubkeys are watched, a
-  new one replaces the one whose last subscriber left longest ago. What remains
-  possible: a flood from many addresses, and someone who knows a recipient's
-  pubkey can push that recipient's real messages out of its 20 slots. Any other
-  event, and a 24133 event that does not meet the condition and whose author is
-  outside the graph, is refused as before. `NOSTR_CONNECT=off` removes the
-  exception and the NIP-11 entry.
+  events at once and two per second after that. That rate does not apply while a
+  connection of the address is authenticated (NIP-42) as the owner or a member:
+  their own browser exchanges these events with their signer app under a
+  connection key outside the graph, two decryptions per gift wrap when the
+  mailbox opens, and the signer app often answers from the same address. When
+  5000 pubkeys are watched, a new one replaces the one whose last subscriber
+  left longest ago. What remains possible: a flood from many addresses, and
+  someone who knows a recipient's pubkey can push that recipient's real messages
+  out of its 20 slots. Any other event, and a 24133 event that does not meet the
+  condition and whose author is outside the graph, is refused as before.
+  `NOSTR_CONNECT=off` removes the exception and the NIP-11 entry.
 
   An accepted event is answered with `OK true` as soon as the store has settled
   its outcome and written it durably, which with qlever-dir can be well before

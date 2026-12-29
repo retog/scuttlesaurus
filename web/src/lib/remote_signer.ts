@@ -195,8 +195,16 @@ export const hasRemote = computed(() => remoteInfo.value !== null);
 export class RemoteSignerError extends Error {
   constructor(
     message: string,
-    /** Why: the signer said no, did not answer, or the relay is not reachable. */
-    readonly reason: "rejected" | "timeout" | "unreachable" | "cancelled",
+    /**
+     * Why: the signer said no, did not answer, the relay is not reachable, or
+     * the relay refused the request (its reason is in the message).
+     */
+    readonly reason:
+      | "rejected"
+      | "timeout"
+      | "unreachable"
+      | "refused"
+      | "cancelled",
   ) {
     super(message);
     this.name = "RemoteSignerError";
@@ -574,7 +582,7 @@ function ensureChannel(current: Active): Nip46Channel {
 }
 
 /** Turns a channel or signer error into one that explains itself. */
-function explain(
+export function explain(
   error: unknown,
   relays: string[],
   doing: "sign" | "connect",
@@ -599,6 +607,12 @@ function explain(
           `Cannot reach the relay ${where} that connects to your signer app. ` +
             "Check your connection and try again.",
           "unreachable",
+        );
+      case "refused":
+        return new RemoteSignerError(
+          `The relay ${where} that connects to your signer app refused the ` +
+            `request: ${error.message}`,
+          "refused",
         );
       case "closed":
         return new RemoteSignerError("Signing was cancelled.", "cancelled");

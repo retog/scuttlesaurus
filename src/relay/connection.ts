@@ -77,6 +77,8 @@ export class ClientConnection {
   #challenge: string | undefined;
   /** The pubkeys this connection authenticated as (NIP-42). */
   readonly #authenticated = new Set<string>();
+  /** Whether this connection counts in its address's `members`. */
+  #countedAsMember = false;
   #closed = false;
 
   /**
@@ -162,6 +164,10 @@ export class ClientConnection {
     this.#unwatch.length = 0;
     this.#limits.watched -= this.#watching.size;
     this.#watching.clear();
+    if (this.#countedAsMember) {
+      this.#countedAsMember = false;
+      this.#limits.members = Math.max(0, this.#limits.members - 1);
+    }
     this.#onGone(this);
   }
 
@@ -375,6 +381,10 @@ export class ClientConnection {
       return this.#send(["OK", id, false, `invalid: ${problem}`]);
     }
     this.#authenticated.add(parsed.event.pubkey);
+    if (!this.#countedAsMember && this.#authenticatedMember()) {
+      this.#countedAsMember = true;
+      this.#limits.members++;
+    }
     this.#send(["OK", id, true, ""]);
   }
 

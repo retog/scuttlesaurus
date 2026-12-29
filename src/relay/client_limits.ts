@@ -59,6 +59,15 @@ class TokenBucket {
 export class ClientLimits {
   /** Open connections. */
   connections = 0;
+  /**
+   * Open connections authenticated (NIP-42) as the owner or a member of the
+   * community. While there is one, the address's Nostr Connect events are not
+   * counted: a member's own browser exchanges them with their signer app, under
+   * a connection key of its own that is never in the graph (opening a mailbox
+   * asks for two decryptions per gift wrap), and the signer app's answers often
+   * come from the same address.
+   */
+  members = 0;
   /** Recipients its connections currently watch. */
   watched = 0;
   readonly #connect: TokenBucket;
@@ -73,9 +82,13 @@ export class ClientLimits {
     this.#messages = new TokenBucket(MESSAGE_BURST, MESSAGE_PER_SECOND, now);
   }
 
-  /** Whether one more Nostr Connect event may be sent now (token bucket). */
+  /**
+   * Whether one more Nostr Connect event may be sent now: always while a
+   * connection of this address is authenticated as a member, otherwise by the
+   * token bucket.
+   */
   takeConnectToken(): boolean {
-    return this.#connect.take();
+    return this.members > 0 || this.#connect.take();
   }
 
   /**
@@ -88,7 +101,7 @@ export class ClientLimits {
 
   /** Whether the buckets are full again, so the entry can be forgotten. */
   get idle(): boolean {
-    return this.connections === 0 && this.watched === 0 &&
+    return this.connections === 0 && this.watched === 0 && this.members === 0 &&
       this.#connect.full && this.#messages.full;
   }
 }

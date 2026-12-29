@@ -9,8 +9,9 @@ import type { NostrEvent } from "../types.ts";
 import { relayInformation } from "./nip11.ts";
 import { authHost } from "./connection.ts";
 import { testConfig } from "../testing/mod.ts";
-import { MESSAGE_BURST } from "./protocol.ts";
+import { MESSAGE_BURST, NOSTR_CONNECT_BURST } from "./protocol.ts";
 import {
+  keyPair,
   type RelayClient,
   type RelayHarness,
   signedEvent,
@@ -333,3 +334,73 @@ Deno.test("a filter asking for gift wraps and other kinds keeps its one limit", 
     assertEquals(await reader.next(), ["EOSE", "all"]);
   }, { messages: true });
 });
+
+Deno.test("Nostr Connect is not rate-limited for an address while a member is authenticated from it", async () => {
+  await withRelay(async (harness) => {
+    /** Sends `count` Nostr Connect events from a throwaway key; the refusals. */
+    const flood = async (client: RelayClient, count: number) => {
+      const key = keyPair();
+      let refused = 0;
+      for (let i = 0; i < count; i++) {
+        const answer = await publish(
+          client,
+          signedEvent(key, {
+            kind: 24133,
+            tags: [["p", harness.friend.pubkey]],
+            content: String(i),
+          }),
+        );
+        if (answer[2] === false) {
+          assertStringIncludes(String(answer[3]), "rate-limited:");
+          refused++;
+        }
+      }
+      return refused;
+    };
+    // The owner's browser: the inbox connection authenticates, the signer
+    // channel is another connection from the same address, never authenticated.
+    const inbox = await harness.connect();
+    const nonce = await challenge(inbox, harness.owner.pubkey);
+    assertEquals(
+      (await authenticate(harness, inbox, harness.owner, nonce))[2],
+      true,
+    );
+    const channel = await harness.connect();
+    assertEquals(await flood(channel, NOSTR_CONNECT_BURST + 20), 0);
+
+    // Once the member's connection is gone, the address is limited again.
+    await inbox.close();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert(await flood(channel, NOSTR_CONNECT_BURST + 10) >= 8);
+  }, { messages: true });
+});
+
+Deno.test("Nostr Connect stays rate-limited for an address authenticated as a non-member", async () => {
+  await withRelay(async (harness) => {
+    const reader = await harness.connect();
+    const nonce = await challenge(reader, harness.owner.pubkey);
+    // An outsider is not a member of the community.
+    assertEquals(
+      (await authenticate(harness, reader, harness.outsider, nonce))[2],
+      true,
+    );
+    const key = keyPair();
+    let refused = 0;
+    for (let i = 0; i < NOSTR_CONNECT_BURST + 10; i++) {
+      const answer = await publish(
+        reader,
+        signedEvent(key, {
+          kind: 24133,
+          tags: [["p", hex64(i)]],
+          content: String(i),
+        }),
+      );
+      if (answer[2] === false) refused++;
+    }
+    assert(refused >= 8);
+  }, { messages: true });
+});
+
+function hex64(i: number): string {
+  return i.toString(16).padStart(64, "0");
+}
