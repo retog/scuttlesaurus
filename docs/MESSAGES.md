@@ -182,7 +182,10 @@ one titles the conversation. People outside the node's social graph are marked
   "#p":[me]}` on the node's relay, authenticates when the
   relay asks, opens three gift wraps at a time, and keeps listening. A message
   whose seal is not validly signed, or whose author is not the seal's signer, is
-  not shown; the count of gift wraps that could not be opened is.
+  not shown; the count of gift wraps that could not be opened is. Unfolded, the
+  note gives the reasons (which layer could not be decrypted and what the signer
+  or the decryption said, or which check failed), each with the ids and dates of
+  the gift wraps that failed for it.
 - **Kept in memory only.** Opened messages are never written to the browser's
   storage. What was read last, per conversation, is (a time stamp, in
   `localStorage`, per identity). Signing out or changing identity forgets the

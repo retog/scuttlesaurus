@@ -51,6 +51,16 @@ import {
 } from "./relay.ts";
 import { crypt, session, signEvent } from "./session.ts";
 
+/** A gift wrap of the inbox that could not be opened. */
+export interface UnopenedWrap {
+  /** The id of the gift wrap. */
+  id: string;
+  /** Its `created_at` (randomized by the sender, up to two days early). */
+  createdAt: number;
+  /** Why: the layer that failed, and what the signer said. */
+  reason: string;
+}
+
 /** One message of a conversation. */
 export interface ChatMessage {
   /** The id of the message (the rumor), shared by all its gift wraps. */
@@ -95,8 +105,8 @@ export type InboxState =
 
 export const inboxState = signal<InboxState>("idle");
 export const inboxError = signal<string | undefined>(undefined);
-/** Gift wraps that could not be opened (not for this key, or forged). */
-export const unopened = signal(0);
+/** Gift wraps that could not be opened, with the reason, in order of failure. */
+export const unopened = signal<readonly UnopenedWrap[]>([]);
 const messages = signal<ReadonlyMap<string, ChatMessage>>(new Map());
 const lastRead = signal<Readonly<Record<string, number>>>({});
 
@@ -295,7 +305,7 @@ export function closeInbox(): void {
   inbox?.close();
   inbox = undefined;
   messages.value = new Map();
-  unopened.value = 0;
+  unopened.value = [];
   otherRelaysCheck.value = { status: "idle" };
   inboxState.value = "idle";
   inboxError.value = undefined;
@@ -383,8 +393,13 @@ export async function openInbox(): Promise<void> {
           if (kind !== CHAT_KIND && kind !== 15) return;
           put(messageOf(opened.rumor, opened.sender, me, [wrap.id]));
         })
-        .catch(() => {
-          if (inbox === opening) unopened.value++;
+        .catch((error) => {
+          if (inbox !== opening) return;
+          unopened.value = [...unopened.value, {
+            id: wrap.id,
+            createdAt: wrap.created_at,
+            reason: error instanceof Error ? error.message : String(error),
+          }];
         })
         .finally(() => {
           running--;

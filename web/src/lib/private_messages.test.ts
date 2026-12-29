@@ -121,3 +121,42 @@ Deno.test("a message counts as sent when a gift wrap reached somebody", () => {
   assertEquals(reachedAny(toMe, []), true);
   assertEquals(reachedAny(toMe, [{ recipient: me }]), false);
 });
+
+Deno.test("a failed decryption says which layer, and why", async () => {
+  const alice = oneTimeSigner();
+  const bob = oneTimeSigner();
+  const carol = oneTimeSigner();
+  const wrap = await sealAndWrap(
+    createRumor(alice.pubkey, [bob.pubkey], "for bob"),
+    alice,
+    bob.pubkey,
+  );
+  await assertRejects(
+    () => openGiftWrap(wrap, carol),
+    Error,
+    "The gift wrap could not be decrypted: ",
+  );
+  const refusing = {
+    ...bob,
+    decrypt: () => Promise.reject(new Error("no answer")),
+  };
+  await assertRejects(
+    () => openGiftWrap(wrap, refusing),
+    Error,
+    "The gift wrap could not be decrypted: no answer",
+  );
+  // The gift wrap decrypts, the message in the seal does not.
+  let calls = 0;
+  const halfway = {
+    ...bob,
+    decrypt: (peer: string, text: string) =>
+      ++calls === 1
+        ? bob.decrypt(peer, text)
+        : Promise.reject(new Error("refused")),
+  };
+  await assertRejects(
+    () => openGiftWrap(wrap, halfway),
+    Error,
+    "The message in the seal could not be decrypted: refused",
+  );
+});

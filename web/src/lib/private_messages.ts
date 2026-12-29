@@ -210,6 +210,23 @@ function parseJson(text: string, what: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+/** Decrypts with `signer`; a failure says what could not be decrypted. */
+async function decrypt(
+  signer: MessageSigner,
+  peer: string,
+  ciphertext: string,
+  what: string,
+): Promise<string> {
+  try {
+    return await signer.decrypt(peer, ciphertext);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`${what} could not be decrypted: ${reason}`, {
+      cause: error,
+    });
+  }
+}
+
 /**
  * Opens a gift wrap addressed to `signer` (NIP-59): decrypts the seal,
  * verifies its signature, decrypts the message and checks that the message
@@ -222,14 +239,14 @@ export async function openGiftWrap(
 ): Promise<OpenedMessage> {
   if (wrap.kind !== GIFT_WRAP_KIND) throw new Error("Not a gift wrap");
   const seal = parseJson(
-    await signer.decrypt(wrap.pubkey, wrap.content),
+    await decrypt(signer, wrap.pubkey, wrap.content, "The gift wrap"),
     "seal",
   ) as unknown as Event;
   if (seal.kind !== SEAL_KIND || !verifyEvent(seal)) {
     throw new Error("The seal is not validly signed");
   }
   const rumor = parseJson(
-    await signer.decrypt(seal.pubkey, seal.content),
+    await decrypt(signer, seal.pubkey, seal.content, "The message in the seal"),
     "message",
   );
   if (

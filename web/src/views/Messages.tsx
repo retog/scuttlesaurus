@@ -188,12 +188,7 @@ function List() {
             {list.map((c) => <ConversationRow key={c.key} conversation={c} />)}
           </div>
         )}
-      {unopened.value > 0 && (
-        <p class="messages-note">
-          {unopened.value} message{unopened.value === 1 ? "" : "s"}{" "}
-          in your mailbox could not be opened.
-        </p>
-      )}
+      <Unopened />
       {state === "ready" && <OtherRelays />}
     </>
   );
@@ -231,6 +226,48 @@ function checkSummary(): string | undefined {
     parts.push(relay ? `${relay}: ${error}.` : `${error}.`);
   }
   return parts.join(" ");
+}
+
+/**
+ * The gift wraps that could not be opened: how many, and on opening the
+ * details, the reasons, each with the gift wraps that failed for it (id and
+ * date; the date is the sender's, randomized up to two days early).
+ */
+function Unopened() {
+  const list = unopened.value;
+  if (list.length === 0) return null;
+  const byReason = new Map<string, typeof list[number][]>();
+  for (const u of list) {
+    const same = byReason.get(u.reason);
+    if (same) same.push(u);
+    else byReason.set(u.reason, [u]);
+  }
+  return (
+    <details class="messages-note unopened">
+      <summary>
+        {plural(list.length, "message", "messages")}{" "}
+        in your mailbox could not be opened.
+      </summary>
+      <ul class="unopened__list">
+        {[...byReason].map(([reason, wraps]) => (
+          <li key={reason} class="unopened__item">
+            <span class="unopened__reason">
+              {wraps.length > 1 ? `${wraps.length} × ` : ""}
+              {reason}
+            </span>
+            <ul class="unopened__wraps">
+              {wraps.map((u) => (
+                <li key={u.id}>
+                  <code title={u.id}>{u.id.slice(0, 12)}…</code>, dated{" "}
+                  <Timestamp createdAt={u.createdAt} full />
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
 }
 
 /**
