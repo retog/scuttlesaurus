@@ -335,7 +335,7 @@ Deno.test("a filter asking for gift wraps and other kinds keeps its one limit", 
   }, { messages: true });
 });
 
-Deno.test("Nostr Connect is not rate-limited for an address while a member is authenticated from it", async () => {
+Deno.test("Nostr Connect has the members' allowance for an address while a member is authenticated from it", async () => {
   await withRelay(async (harness) => {
     /** Sends `count` Nostr Connect events from a throwaway key; the refusals. */
     const flood = async (client: RelayClient, count: number) => {
@@ -368,10 +368,15 @@ Deno.test("Nostr Connect is not rate-limited for an address while a member is au
     const channel = await harness.connect();
     assertEquals(await flood(channel, NOSTR_CONNECT_BURST + 20), 0);
 
-    // Once the member's connection is gone, the address is limited again.
+    // Once the member's connection is gone (the server notices it
+    // asynchronously), the strangers' allowance applies again.
     await inbox.close();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    assert(await flood(channel, NOSTR_CONNECT_BURST + 10) >= 8);
+    const deadline = Date.now() + 5000;
+    let refused = 0;
+    while (refused === 0 && Date.now() < deadline) {
+      refused = await flood(channel, NOSTR_CONNECT_BURST + 10);
+    }
+    assert(refused >= 8);
   }, { messages: true });
 });
 

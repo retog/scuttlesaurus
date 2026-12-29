@@ -30,6 +30,14 @@ export const MAX_NOSTR_CONNECT_RECIPIENTS = 4;
 export const NOSTR_CONNECT_BURST = 30;
 /** How many more such events the connection may send per second after that. */
 export const NOSTR_CONNECT_PER_SECOND = 2;
+/**
+ * Nostr Connect events an address may send at once while one of its
+ * connections is authenticated as the owner or a member: their own browser
+ * opening the mailbox asks the signer app for two decryptions per gift wrap.
+ */
+export const MEMBER_NOSTR_CONNECT_BURST = 300;
+/** How many more per second after that, for such an address. */
+export const MEMBER_NOSTR_CONNECT_PER_SECOND = 20;
 
 /** Kind of the NIP-42 authentication event. */
 export const AUTH_KIND = 22242;

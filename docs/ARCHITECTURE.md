@@ -633,16 +633,20 @@ A NIP-01 relay on the WebSocket endpoint `/`.
   displaces only itself. The limits on who may ask and send are per client (see
   "Client addresses"), shared by all connections of that address: 20
   connections, 32 watched pubkeys, and for authors outside the graph 30 such
-  events at once and two per second after that. That rate does not apply while a
-  connection of the address is authenticated (NIP-42) as the owner or a member:
-  their own browser exchanges these events with their signer app under a
-  connection key outside the graph, two decryptions per gift wrap when the
-  mailbox opens, and the signer app often answers from the same address. When
-  5000 pubkeys are watched, a new one replaces the one whose last subscriber
-  left longest ago. What remains possible: a flood from many addresses, and
-  someone who knows a recipient's pubkey can push that recipient's real messages
-  out of its 20 slots. Any other event, and a 24133 event that does not meet the
-  condition and whose author is outside the graph, is refused as before.
+  events at once and two per second after that. While a connection of the
+  address is authenticated (NIP-42) as the owner or a member, the address has a
+  larger allowance of 300 at once and 20 per second: their own browser exchanges
+  these events with their signer app under a connection key outside the graph,
+  two decryptions per gift wrap when the mailbox opens, and the signer app often
+  answers from the same address. Membership is checked for each event, so a role
+  change applies at once. When 5000 pubkeys are watched, a new one replaces the
+  one whose last subscriber left longest ago. What remains possible: a flood
+  from many addresses, and someone who knows a recipient's pubkey can push that
+  recipient's real messages out of its 20 slots. Others sharing a member's
+  address (carrier-grade NAT, one IPv6 /64, a proxy that does not pass the
+  client's address) share the member's larger allowance while the member is
+  connected. Any other event, and a 24133 event that does not meet the condition
+  and whose author is outside the graph, is refused as before.
   `NOSTR_CONNECT=off` removes the exception and the NIP-11 entry.
 
   An accepted event is answered with `OK true` as soon as the store has settled

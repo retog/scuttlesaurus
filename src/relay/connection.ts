@@ -77,8 +77,6 @@ export class ClientConnection {
   #challenge: string | undefined;
   /** The pubkeys this connection authenticated as (NIP-42). */
   readonly #authenticated = new Set<string>();
-  /** Whether this connection counts in its address's `members`. */
-  #countedAsMember = false;
   #closed = false;
 
   /**
@@ -164,9 +162,8 @@ export class ClientConnection {
     this.#unwatch.length = 0;
     this.#limits.watched -= this.#watching.size;
     this.#watching.clear();
-    if (this.#countedAsMember) {
-      this.#countedAsMember = false;
-      this.#limits.members = Math.max(0, this.#limits.members - 1);
+    for (const pubkey of this.#authenticated) {
+      this.#limits.unauthenticated(pubkey);
     }
     this.#onGone(this);
   }
@@ -240,7 +237,7 @@ export class ClientConnection {
     if (
       connectProblem === undefined &&
       !inGraph(event.pubkey) &&
-      !this.#limits.takeConnectToken()
+      !this.#limits.takeConnectToken((pubkey) => community.isMember(pubkey))
     ) {
       return this.#send([
         "OK",
@@ -380,10 +377,9 @@ export class ClientConnection {
     if (problem !== undefined) {
       return this.#send(["OK", id, false, `invalid: ${problem}`]);
     }
-    this.#authenticated.add(parsed.event.pubkey);
-    if (!this.#countedAsMember && this.#authenticatedMember()) {
-      this.#countedAsMember = true;
-      this.#limits.members++;
+    if (!this.#authenticated.has(parsed.event.pubkey)) {
+      this.#authenticated.add(parsed.event.pubkey);
+      this.#limits.authenticated(parsed.event.pubkey);
     }
     this.#send(["OK", id, true, ""]);
   }
