@@ -35,12 +35,10 @@ import {
   markRead,
   openInbox,
   otherRelaysCheck,
-  retryUnopened,
   roomKey,
   sendMessage,
   unopened,
 } from "../lib/messages.ts";
-import { stepLabel } from "../lib/unopened.ts";
 import { distanceOf } from "../lib/node.ts";
 import { parsePubkey } from "../lib/nostr.ts";
 import { displayNameOf, useProfile } from "../lib/profiles.ts";
@@ -232,12 +230,11 @@ function checkSummary(): string | undefined {
 
 /**
  * The gift wraps that could not be opened: how many, and on opening the
- * details, each with its id, date and reason, and a way to try them again.
+ * details, each with its id, date and reason.
  */
 function Unopened() {
   const list = unopened.value;
   if (list.length === 0) return null;
-  const remembered = list.filter((u) => u.lasting).length;
   return (
     <details class="messages-note unopened">
       <summary>
@@ -248,29 +245,11 @@ function Unopened() {
         {list.map((u) => (
           <li key={u.id} class="unopened__item">
             <code title={u.id}>{u.id.slice(0, 12)}…</code>{" "}
-            <Timestamp createdAt={u.createdAt} />: {stepLabel(u.step)}
+            <Timestamp createdAt={u.createdAt} />
             <span class="unopened__reason">{u.reason}</span>
           </li>
         ))}
       </ul>
-      <p class="unopened__hint">
-        A gift wrap that cannot be decrypted is usually not for this key: the
-        sender's app wrapped it for another one.
-        {remembered > 0 &&
-          ` ${
-            remembered === list.length
-              ? "These are"
-              : "Those that would fail again are"
-          } not given to your signer again on your next visit.`}
-      </p>
-      <Button
-        variant="secondary"
-        size="sm"
-        icon={<RefreshCw size={16} />}
-        onClick={retryUnopened}
-      >
-        Try again
-      </Button>
     </details>
   );
 }

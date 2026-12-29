@@ -90,9 +90,6 @@
   display: block;
   overflow-wrap: anywhere;
 }
-.unopened__hint {
-  margin: var(--s-2) 0;
-}
 
 .thread-view {
   display: flex;

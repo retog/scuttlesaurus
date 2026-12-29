@@ -183,14 +183,8 @@ one titles the conversation. People outside the node's social graph are marked
   relay asks, opens three gift wraps at a time, and keeps listening. A message
   whose seal is not validly signed, or whose author is not the seal's signer, is
   not shown; the count of gift wraps that could not be opened is. Opened, the
-  note lists each such gift wrap: its id, its date, the step that failed (the
-  gift wrap or the message inside could not be decrypted, the seal or the
-  message is invalid) and the reason the opener or the signer gave. A gift wrap
-  that failed for a lasting reason is remembered in the browser's storage (its
-  id, step and reason only, per identity, the newest 1,000) and not given to the
-  signer again on later visits; one whose signer app did not answer, could not
-  be reached or was cancelled is not remembered. **Try again** forgets what is
-  remembered and opens all of them afresh.
+  note lists each such gift wrap: its id, its date and why (which layer failed,
+  and what the signer said).
 - **Kept in memory only.** Opened messages are never written to the browser's
   storage. What was read last, per conversation, is (a time stamp, in
   `localStorage`, per identity). Signing out or changing identity forgets the

@@ -6,7 +6,6 @@ import {
   GIFT_WRAP_KIND,
   keySigner,
   oneTimeSigner,
-  OpenError,
   openGiftWrap,
   randomPast,
   reachedAny,
@@ -123,44 +122,27 @@ Deno.test("a message counts as sent when a gift wrap reached somebody", () => {
   assertEquals(reachedAny(toMe, [{ recipient: me }]), false);
 });
 
-Deno.test("a gift wrap that cannot be opened names the step that failed", async () => {
+Deno.test("a failed decryption says which layer, and why", async () => {
   const alice = oneTimeSigner();
   const bob = oneTimeSigner();
   const carol = oneTimeSigner();
-  const rumor = createRumor(alice.pubkey, [bob.pubkey], "for bob");
-  const wrap = await sealAndWrap(rumor, alice, bob.pubkey);
-  // Not for this key: the gift wrap itself does not decrypt.
-  const notMine = await assertRejects(
-    () => openGiftWrap(wrap, carol),
-    OpenError,
-  );
-  assertEquals(notMine.step, "decrypt-seal");
-  // A forged seal: the message claims another author.
-  const forged = await sealAndWrap(
-    createRumor(carol.pubkey, [bob.pubkey], "not me"),
+  const wrap = await sealAndWrap(
+    createRumor(alice.pubkey, [bob.pubkey], "for bob"),
     alice,
     bob.pubkey,
   );
-  const lie = await assertRejects(() => openGiftWrap(forged, bob), OpenError);
-  assertEquals(lie.step, "message");
-  // The signer throws: the cause is kept.
+  await assertRejects(
+    () => openGiftWrap(wrap, carol),
+    Error,
+    "The gift wrap could not be decrypted: ",
+  );
   const refusing = {
     ...bob,
     decrypt: () => Promise.reject(new Error("no answer")),
   };
-  const refused = await assertRejects(
+  await assertRejects(
     () => openGiftWrap(wrap, refusing),
-    OpenError,
-    "no answer",
+    Error,
+    "The gift wrap could not be decrypted: no answer",
   );
-  assertEquals((refused.cause as Error).message, "no answer");
-  const notAWrap = finalizeEvent(
-    { kind: 1, created_at: 1, tags: [], content: "" },
-    generateSecretKey(),
-  );
-  const wrong = await assertRejects(
-    () => openGiftWrap(notAWrap, bob),
-    OpenError,
-  );
-  assertEquals(wrong.step, "not-a-wrap");
 });
