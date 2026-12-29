@@ -520,12 +520,11 @@ Deno.test("the status explains the plan, and why an author is asked where they a
     assertEquals([...why.writeRelays].sort(), [upstream.url, dead].sort());
     assertEquals(why.askedFrom, [upstream.url]);
     const plan = node.replicator.status().plan!;
-    assertEquals(plan.chosen[0], {
-      url: upstream.url,
-      phase: "bootstrap",
-      gain: plan.chosen[0].gain,
-      authors: plan.chosen[0].authors,
-    });
+    // The bootstrap relay comes first and is asked for owner and a in full.
+    assertEquals(plan.chosen[0].url, upstream.url);
+    assertEquals(plan.chosen[0].phase, "bootstrap");
+    assertEquals(plan.chosen[0].authors, 2);
+    assertEquals(plan.maxRelays, node.config.replication.maxRelays);
     assert(plan.givenUp.some((g) => g.url === dead));
     assertEquals(node.replicator.explainAuthor("f".repeat(64)), undefined);
   });

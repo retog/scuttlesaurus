@@ -21,12 +21,11 @@ import { type InboxRequest, RelayFeed } from "./feed.ts";
 import { Ingest } from "./ingest.ts";
 import type { ResolvedOptions } from "./options.ts";
 import {
+  explainAuthor,
   explainPlan,
   type PlanInput,
-  type PlannedRelay,
-  type PlanNotes,
+  type PlanSnapshot,
   replicatedAuthors,
-  WRITE_RELAYS_CONSIDERED,
 } from "./plan.ts";
 import { type GiveUpRecord, RelayHealth } from "./relay_health.ts";
 import { SilentRelays } from "./silent.ts";
@@ -96,15 +95,8 @@ export class Run {
   #lastWorked = 0;
   /** Relays planned, bootstrap and the owner's own, for the status API. */
   #planned: ReadonlySet<string> = new Set();
-  /** The last plan with what it was made from, for the status API. */
-  #lastPlan:
-    | {
-      at: number;
-      input: PlanInput;
-      plan: Map<string, PlannedRelay>;
-      notes: PlanNotes;
-    }
-    | undefined;
+  /** The last plan applied, with what explains it, for the status API. */
+  #lastPlan: PlanSnapshot | undefined;
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   readonly #unsubscribe: (() => void)[] = [];
   readonly #replan: () => Promise<void>;
@@ -281,12 +273,7 @@ export class Run {
         graphDistances,
       };
       const { plan, notes } = explainPlan(input);
-      this.#lastPlan = {
-        at: Math.floor(Date.now() / 1000),
-        input,
-        plan,
-        notes,
-      };
+      const excludedAtPlan = this.#excludedNow();
 
       const assignedTo = new Map<string, Set<string>>();
       for (const [url, planned] of plan) {
@@ -376,6 +363,25 @@ export class Run {
           inbox && inboxRelays.includes(url) ? inbox : undefined,
         );
       }
+      // Only what explains the plan is kept: write lists, not scores.
+      const writeLists = new Map<string, string[]>();
+      for (const author of authors.keys()) {
+        const write = relayLists.get(author)?.write;
+        if (write && write.length > 0) writeLists.set(author, write);
+      }
+      this.#lastPlan = {
+        at: Math.floor(Date.now() / 1000),
+        authors: new Set(authors.keys()),
+        graphDistances,
+        writeLists,
+        bootstrap: new Set(relayUrls(config.replication.bootstrapRelays)),
+        allowPrivateRelays: config.replication.allowPrivateRelays,
+        maxRelays: config.replication.maxRelays,
+        excluded: excludedAtPlan,
+        excludedFor: input.excludedFor ?? new Map(),
+        plan,
+        notes,
+      };
     } catch (error) {
       console.error("replication: planning failed:", describe(error));
     }
@@ -427,21 +433,21 @@ export class Run {
         authors: p.authors.size,
       }));
     let silent = 0;
-    for (const relays of last.input.excludedFor?.values() ?? []) {
-      silent += relays.size;
-    }
+    for (const relays of last.excludedFor.values()) silent += relays.size;
     return {
       at: last.at,
-      maxRelays: last.input.maxRelays,
+      maxRelays: last.maxRelays,
       chosen,
       short: last.notes.short,
       shortClose: last.notes.shortClose,
       next: last.notes.next,
-      givenUp: [...this.#excludedNow()].map(([url, r]) => ({
-        url,
-        retryAt: Math.ceil(r.until / 1000),
-        strikes: r.strikes,
-      })),
+      // As the plan saw them; only those worth showing (see #wanted).
+      givenUp: [...last.excluded].filter(([url]) => this.#wanted(url))
+        .map(([url, r]) => ({
+          url,
+          retryAt: Math.ceil(r.until / 1000),
+          strikes: r.strikes,
+        })),
       silent,
     };
   }
@@ -449,52 +455,7 @@ export class Run {
   /** Why `author` is asked from the relays they are asked from. */
   explainAuthor(author: string): AuthorPlan | undefined {
     const last = this.#lastPlan;
-    if (!last || !last.input.authors.has(author)) return undefined;
-    const { input, plan, notes } = last;
-    const configured = new Set(relayUrls(input.bootstrapRelays));
-    const named = relayUrls(input.relayLists.get(author)?.write ?? []);
-    const askedFrom = [...plan].filter(([, p]) => p.authors.has(author))
-      .map(([url]) => url);
-    const silenced = input.excludedFor?.get(author);
-    const stillNeeds = notes.stillNeeds.get(author) ?? 0;
-    const excludedNow = this.#excludedNow();
-    const reason = (url: string, index: number): AuthorPlan["relays"][0] => {
-      if (askedFrom.includes(url)) return { url, status: "asked" };
-      if (index >= WRITE_RELAYS_CONSIDERED) {
-        return { url, status: "beyond-first-four" };
-      }
-      if (
-        !input.allowPrivateRelays && !configured.has(url) &&
-        !isPublicRelayUrl(url)
-      ) return { url, status: "not-public" };
-      if (input.excluded.has(url)) {
-        const record = excludedNow.get(url);
-        return {
-          url,
-          status: "given-up",
-          ...(record ? { detail: record.error } : {}),
-        };
-      }
-      if (silenced?.has(url)) return { url, status: "silent" };
-      return plan.has(url) || stillNeeds === 0
-        ? { url, status: "covered-enough" }
-        : { url, status: "cap" };
-    };
-    const relays = named.map(reason);
-    for (const url of askedFrom) {
-      if (!named.includes(url)) {
-        relays.push({ url, status: "asked", detail: "bootstrap relay" });
-      }
-    }
-    const distance = input.graphDistances?.get(author);
-    return {
-      author,
-      distance: distance ?? null,
-      writeRelays: named,
-      askedFrom,
-      relays,
-      stillNeeds,
-    };
+    return last ? explainAuthor(last, author) : undefined;
   }
 
   /** Relays left out of the plan now. */

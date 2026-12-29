@@ -74,6 +74,7 @@ export class NodeReplicator implements Replicator {
   }
 
   status(): ReplicationStatus {
+    const plan = this.#run?.planSummary();
     const authorsByHop: number[] = [];
     for (
       const distance of effectiveAuthors(this.#graph, this.#config).values()
@@ -87,7 +88,7 @@ export class NodeReplicator implements Replicator {
       authorsByHop,
       relays: this.#run?.relayStatuses() ?? [],
       ...(this.#run ? { inbox: { ...this.#run.inboxCounts() } } : {}),
-      ...(this.#run?.planSummary() ? { plan: this.#run.planSummary() } : {}),
+      ...(plan ? { plan } : {}),
     };
   }
 

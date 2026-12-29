@@ -472,11 +472,13 @@ the step that chose it (`bootstrap`, `close` for the owner and followed authors
 first, `general`) and the authors it newly covered; how many authors still
 wanted more of their write relays when the cap was reached, and of those how
 many are close; the relays the cap left out that would have helped most next;
-the relays given up on with `retryAt` and their strikes; and how many pairs of
-relay and author are left out as silent. `GET /api/replication/plan?author=`
-explains one author: for each of their write relays whether it is asked, or why
-not (`beyond-first-four`, `not-public`, `given-up`, `silent`, `cap` while the
-author still wanted more, `covered-enough`), and bootstrap relays used for them
+the relays given up on (as the plan saw them, and only those worth showing in
+the status) with `retryAt` and their strikes; and how many pairs of relay and
+author are left out as silent. The status keeps only what explains the plan
+(write lists, not relay scores). `GET /api/replication/plan?author=` explains
+one author: for each of their write relays whether it is asked, or why not
+(`beyond-first-four`, `not-public`, `given-up`, `silent`, `cap` while the author
+still wanted more, `covered-enough`), and bootstrap relays used for them
 instead.
 
 **What is fetched** depends on the distance:
