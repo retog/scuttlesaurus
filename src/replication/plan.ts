@@ -5,7 +5,7 @@
  * the community: `docs/SITES.md`, 2.10.
  * @module
  */
-import type { CommunityRoles } from "../types.ts";
+import type { AuthorPlan, CommunityRoles } from "../types.ts";
 import { isPublicRelayUrl } from "./public_relay.ts";
 import { relayUrls } from "./urls.ts";
 
@@ -99,7 +99,34 @@ export interface PlannedRelay {
    * (profile, follow list, relay list) of everybody in range.
    */
   bootstrap: boolean;
+  /** Why it was chosen: always (bootstrap), for close authors, or overall. */
+  phase: PlanPhase;
+  /** Its place in the order of choice, from 1. */
+  rank: number;
+  /** Authors it newly covered when it was chosen. */
+  gain: number;
 }
+
+/** The step of {@link planRelays} that chose a relay. */
+export type PlanPhase = "bootstrap" | "close" | "general";
+
+/** What {@link planRelays} found besides the plan, for the status API. */
+export interface PlanNotes {
+  /** Authors that still needed more relays when the plan was done. */
+  short: number;
+  /** Of those, authors within {@link CLOSE_DISTANCE}. */
+  shortClose: number;
+  /**
+   * The relays that would have covered most of those authors next, had the
+   * cap allowed (most useful first, at most ten).
+   */
+  next: { url: string; gain: number; closeGain: number }[];
+  /** Per author, how many relays they still needed. */
+  stillNeeds: ReadonlyMap<string, number>;
+}
+
+/** Relays the cap left out that would have helped most, at most ten. */
+const NEXT_SHOWN = 10;
 
 /**
  * Choose the relays to connect to and the authors to ask each for.
@@ -116,6 +143,13 @@ export interface PlannedRelay {
  * without any relay, and a silenced author is made up to that many.
  */
 export function planRelays(input: PlanInput): Map<string, PlannedRelay> {
+  return explainPlan(input).plan;
+}
+
+/** {@link planRelays}, together with what the status API tells about it. */
+export function explainPlan(
+  input: PlanInput,
+): { plan: Map<string, PlannedRelay>; notes: PlanNotes } {
   const maxRelays = Math.max(0, Math.floor(input.maxRelays));
   const configured = new Set(relayUrls(input.bootstrapRelays));
   // A relay list is written by strangers; only the owner's own configuration
@@ -190,6 +224,11 @@ export function planRelays(input: PlanInput): Map<string, PlannedRelay> {
     return winner?.url;
   };
 
+  const chosenWhy = new Map<
+    string,
+    { phase: PlanPhase; rank: number; gain: number }
+  >();
+  let phase: PlanPhase = "bootstrap";
   const choose = (url: string) => {
     const assigned = new Set<string>();
     for (const author of authorsOf.get(url) ?? []) {
@@ -199,6 +238,7 @@ export function planRelays(input: PlanInput): Map<string, PlannedRelay> {
       stillNeeds.set(author, need - 1);
     }
     chosen.set(url, assigned);
+    chosenWhy.set(url, { phase, rank: chosen.size, gain: assigned.size });
   };
 
   // Bootstrap relays first: they are in the plan whatever the authors say, and
@@ -220,8 +260,34 @@ export function planRelays(input: PlanInput): Map<string, PlannedRelay> {
   };
   const close = (author: string) => distanceOf(author) <= CLOSE_DISTANCE;
   const free = Math.max(0, maxRelays - chosen.size);
+  phase = "close";
   pick(chosen.size + Math.ceil(free * CLOSE_SHARE), close);
+  phase = "general";
   pick(maxRelays);
+
+  // What the cap left undone, before the fallback below adds bootstrap
+  // relays for authors without any.
+  let short = 0;
+  let shortClose = 0;
+  for (const [author, need] of stillNeeds) {
+    if (need === 0) continue;
+    short++;
+    if (close(author)) shortClose++;
+  }
+  const next = outbox.filter((url) => !chosen.has(url)).map((url) => {
+    let gain = 0;
+    let closeGain = 0;
+    for (const author of authorsOf.get(url) ?? []) {
+      if ((stillNeeds.get(author) ?? 0) === 0) continue;
+      gain++;
+      if (close(author)) closeGain++;
+    }
+    return { url, gain, closeGain };
+  }).filter((r) => r.gain > 0)
+    .sort((a, b) =>
+      b.gain - a.gain || b.closeGain - a.closeGain || (a.url < b.url ? -1 : 1)
+    )
+    .slice(0, NEXT_SHOWN);
 
   // Authors the cap left without any relay, and silenced authors left with
   // fewer than FALLBACK_COVERAGE, are made up to that from the bootstrap
@@ -250,7 +316,96 @@ export function planRelays(input: PlanInput): Map<string, PlannedRelay> {
   const plan = new Map<string, PlannedRelay>();
   const bootstrapSet = new Set(bootstrap);
   for (const [url, authors] of chosen) {
-    plan.set(url, { authors, bootstrap: bootstrapSet.has(url) });
+    plan.set(url, {
+      authors,
+      bootstrap: bootstrapSet.has(url),
+      ...chosenWhy.get(url)!,
+    });
   }
-  return plan;
+  return {
+    plan,
+    notes: {
+      short,
+      shortClose,
+      next,
+      stillNeeds,
+    },
+  };
+}
+
+/**
+ * What the status API keeps of a plan to explain it: the plan, its notes and
+ * the parts of its input that decide an author's relays (write lists, not
+ * scores).
+ */
+export interface PlanSnapshot {
+  /** Unix time (s) the plan was made. */
+  at: number;
+  authors: ReadonlySet<string>;
+  graphDistances: ReadonlyMap<string, number>;
+  writeLists: ReadonlyMap<string, readonly string[]>;
+  bootstrap: ReadonlySet<string>;
+  allowPrivateRelays: boolean;
+  maxRelays: number;
+  /** Relays given up on when the plan was made, with the last error. */
+  excluded: ReadonlyMap<
+    string,
+    { until: number; strikes: number; error: string }
+  >;
+  excludedFor: ReadonlyMap<string, ReadonlySet<string>>;
+  plan: ReadonlyMap<string, PlannedRelay>;
+  notes: PlanNotes;
+}
+
+/**
+ * Why `author` is asked from the relays they are asked from in `snapshot`,
+ * following {@link explainPlan} step by step; undefined for an author the
+ * plan did not include.
+ */
+export function explainAuthor(
+  snapshot: PlanSnapshot,
+  author: string,
+): AuthorPlan | undefined {
+  if (!snapshot.authors.has(author)) return undefined;
+  const { plan, notes } = snapshot;
+  const named = relayUrls(snapshot.writeLists.get(author) ?? []);
+  const askedFrom = [...plan].filter(([, p]) => p.authors.has(author))
+    .map(([url]) => url);
+  const silenced = snapshot.excludedFor.get(author);
+  const stillNeeds = notes.stillNeeds.get(author) ?? 0;
+  // As the planner does: only usable relays count towards the first four;
+  // given-up and silent ones are filtered after that.
+  let considered = 0;
+  const relays: AuthorPlan["relays"] = named.map((url) => {
+    if (
+      !snapshot.allowPrivateRelays && !snapshot.bootstrap.has(url) &&
+      !isPublicRelayUrl(url)
+    ) return { url, status: "not-public" };
+    if (considered++ >= WRITE_RELAYS_CONSIDERED) {
+      return { url, status: "beyond-first-four" };
+    }
+    if (askedFrom.includes(url)) return { url, status: "asked" };
+    const record = snapshot.excluded.get(url);
+    if (record) return { url, status: "given-up", detail: record.error };
+    if (silenced?.has(url)) return { url, status: "silent" };
+    // choose() takes every candidate who still needs a relay, so a planned
+    // relay that is not asked for the author found them covered already.
+    return plan.has(url) || stillNeeds === 0
+      ? { url, status: "covered-enough" }
+      : { url, status: "cap" };
+  });
+  for (const url of askedFrom) {
+    if (!named.includes(url)) {
+      relays.push({ url, status: "asked", detail: "bootstrap relay" });
+    }
+  }
+  const distance = snapshot.graphDistances.get(author);
+  return {
+    author,
+    distance: distance ?? null,
+    writeRelays: named,
+    askedFrom,
+    relays,
+    stillNeeds,
+  };
 }

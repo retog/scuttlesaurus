@@ -7,8 +7,10 @@
  * @module
  */
 import type {
+  AuthorPlan,
   Config,
   EventStore,
+  PlanSummary,
   RelayStatus,
   ReplicatorLinks,
   SocialGraph,
@@ -18,7 +20,13 @@ import { describe, type RelayConnection } from "./connection.ts";
 import { type InboxRequest, RelayFeed } from "./feed.ts";
 import { Ingest } from "./ingest.ts";
 import type { ResolvedOptions } from "./options.ts";
-import { planRelays, replicatedAuthors } from "./plan.ts";
+import {
+  explainAuthor,
+  explainPlan,
+  type PlanInput,
+  type PlanSnapshot,
+  replicatedAuthors,
+} from "./plan.ts";
 import { type GiveUpRecord, RelayHealth } from "./relay_health.ts";
 import { SilentRelays } from "./silent.ts";
 import {
@@ -87,6 +95,8 @@ export class Run {
   #lastWorked = 0;
   /** Relays planned, bootstrap and the owner's own, for the status API. */
   #planned: ReadonlySet<string> = new Set();
+  /** The last plan applied, with what explains it, for the status API. */
+  #lastPlan: PlanSnapshot | undefined;
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   readonly #unsubscribe: (() => void)[] = [];
   readonly #replan: () => Promise<void>;
@@ -251,7 +261,7 @@ export class Run {
       ]);
       if (this.#closed) return;
 
-      const plan = planRelays({
+      const input: PlanInput = {
         authors,
         relayLists,
         scores,
@@ -261,7 +271,9 @@ export class Run {
         excludedFor: this.#silent.excluded(),
         allowPrivateRelays: config.replication.allowPrivateRelays,
         graphDistances,
-      });
+      };
+      const { plan, notes } = explainPlan(input);
+      const excludedAtPlan = this.#excludedNow();
 
       const assignedTo = new Map<string, Set<string>>();
       for (const [url, planned] of plan) {
@@ -351,6 +363,25 @@ export class Run {
           inbox && inboxRelays.includes(url) ? inbox : undefined,
         );
       }
+      // Only what explains the plan is kept: write lists, not scores.
+      const writeLists = new Map<string, string[]>();
+      for (const author of authors.keys()) {
+        const write = relayLists.get(author)?.write;
+        if (write && write.length > 0) writeLists.set(author, write);
+      }
+      this.#lastPlan = {
+        at: Math.floor(Date.now() / 1000),
+        authors: new Set(authors.keys()),
+        graphDistances,
+        writeLists,
+        bootstrap: new Set(relayUrls(config.replication.bootstrapRelays)),
+        allowPrivateRelays: config.replication.allowPrivateRelays,
+        maxRelays: config.replication.maxRelays,
+        excluded: excludedAtPlan,
+        excludedFor: input.excludedFor ?? new Map(),
+        plan,
+        notes,
+      };
     } catch (error) {
       console.error("replication: planning failed:", describe(error));
     }
@@ -388,6 +419,43 @@ export class Run {
       return feed ? [feed] : [];
     });
     await Promise.all(feeds.map((feed) => feed.close()));
+  }
+
+  /** How the current plan came about; undefined before the first plan. */
+  planSummary(): PlanSummary | undefined {
+    const last = this.#lastPlan;
+    if (!last) return undefined;
+    const chosen = [...last.plan].sort(([, a], [, b]) => a.rank - b.rank)
+      .map(([url, p]) => ({
+        url,
+        phase: p.phase,
+        gain: p.gain,
+        authors: p.authors.size,
+      }));
+    let silent = 0;
+    for (const relays of last.excludedFor.values()) silent += relays.size;
+    return {
+      at: last.at,
+      maxRelays: last.maxRelays,
+      chosen,
+      short: last.notes.short,
+      shortClose: last.notes.shortClose,
+      next: last.notes.next,
+      // As the plan saw them; only those worth showing (see #wanted).
+      givenUp: [...last.excluded].filter(([url]) => this.#wanted(url))
+        .map(([url, r]) => ({
+          url,
+          retryAt: Math.ceil(r.until / 1000),
+          strikes: r.strikes,
+        })),
+      silent,
+    };
+  }
+
+  /** Why `author` is asked from the relays they are asked from. */
+  explainAuthor(author: string): AuthorPlan | undefined {
+    const last = this.#lastPlan;
+    return last ? explainAuthor(last, author) : undefined;
   }
 
   /** Relays left out of the plan now. */

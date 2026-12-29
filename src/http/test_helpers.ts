@@ -51,6 +51,8 @@ export interface FixtureOptions {
   built?: boolean;
   /** The roles; by default the owner is the only member. */
   community?: (config: Config) => CommunityRoles;
+  /** Methods of the replicator to replace (it replicates nothing by default). */
+  replicator?: Partial<Replicator>;
 }
 
 /** A key pair for signing. */
@@ -94,9 +96,11 @@ export async function makeFixture(
       authorsByHop: [],
       relays: [],
     }),
+    explainAuthor: () => undefined,
     publish: () => Promise.resolve([]),
     publishTo: () => Promise.resolve([]),
     lookup: () => Promise.resolve([]),
+    ...options.replicator,
   };
   const community = options.community?.(config) ?? ownerOnlyRoles(config);
   const discussions = await openDiscussions({

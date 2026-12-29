@@ -4,6 +4,7 @@
  * @module
  */
 import type {
+  AuthorPlan,
   Config,
   EventStore,
   Filter,
@@ -73,6 +74,7 @@ export class NodeReplicator implements Replicator {
   }
 
   status(): ReplicationStatus {
+    const plan = this.#run?.planSummary();
     const authorsByHop: number[] = [];
     for (
       const distance of effectiveAuthors(this.#graph, this.#config).values()
@@ -86,7 +88,12 @@ export class NodeReplicator implements Replicator {
       authorsByHop,
       relays: this.#run?.relayStatuses() ?? [],
       ...(this.#run ? { inbox: { ...this.#run.inboxCounts() } } : {}),
+      ...(plan ? { plan } : {}),
     };
+  }
+
+  explainAuthor(pubkey: string): AuthorPlan | undefined {
+    return this.#run?.explainAuthor(pubkey);
   }
 
   publish(event: NostrEvent): Promise<PublishResult[]> {

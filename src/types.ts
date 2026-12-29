@@ -861,6 +861,64 @@ export interface ReplicationStatus {
    * deferred as `busy`. Absent while replication is not running.
    */
   inbox?: Record<string, number>;
+  /** How the current plan came about; absent before the first plan. */
+  plan?: PlanSummary;
+}
+
+/**
+ * How the replicator's current relay plan came about
+ * (`docs/ARCHITECTURE.md`, "Planning").
+ */
+export interface PlanSummary {
+  /** Unix time (s) the plan was made. */
+  at: number;
+  maxRelays: number;
+  /** Relays in the plan, in the order they were chosen. */
+  chosen: {
+    url: string;
+    /** `bootstrap` always; `close` for the owner and followed authors first; `general`. */
+    phase: "bootstrap" | "close" | "general";
+    /** Authors this relay newly covered when it was chosen. */
+    gain: number;
+    /** Authors it is asked for in full, the fallback included. */
+    authors: number;
+  }[];
+  /** Authors that still wanted more of their write relays. */
+  short: number;
+  /** Of those, the owner and authors the owner follows. */
+  shortClose: number;
+  /** Relays the cap left out that would have helped most next. */
+  next: { url: string; gain: number; closeGain: number }[];
+  /** Relays left out after repeated failures, with when they are tried again. */
+  givenUp: { url: string; retryAt: number; strikes: number }[];
+  /** Pairs of relay and author left out because the relay was silent. */
+  silent: number;
+}
+
+/** Why each of an author's write relays is or is not asked for them. */
+export interface AuthorPlan {
+  author: string;
+  /** Distance in the social graph; null for a member outside it. */
+  distance: number | null;
+  /** Write relays the author's current relay list names, in order. */
+  writeRelays: string[];
+  /** Relays the author is asked from now. */
+  askedFrom: string[];
+  /** Per write relay (and bootstrap relay used instead), the reason. */
+  relays: {
+    url: string;
+    status:
+      | "asked"
+      | "beyond-first-four"
+      | "not-public"
+      | "given-up"
+      | "silent"
+      | "cap"
+      | "covered-enough";
+    detail?: string;
+  }[];
+  /** How many more relays the author wanted when the plan was done. */
+  stillNeeds: number;
 }
 
 export interface PublishResult {
@@ -918,6 +976,11 @@ export interface Replicator {
   start(): void;
   stop(): Promise<void>;
   status(): ReplicationStatus;
+  /**
+   * Why an author is asked from the relays they are asked from; undefined
+   * before the first plan or for an author not replicated.
+   */
+  explainAuthor(pubkey: string): AuthorPlan | undefined;
   /** Send an event to its author's write relays (or the bootstrap relays). */
   publish(event: NostrEvent): Promise<PublishResult[]>;
   /**

@@ -520,3 +520,66 @@ Deno.test("POST /api/authors/fetch and /unpin pin an author, move the cap by one
     await fixture.close();
   }
 });
+
+Deno.test("GET /api/replication/plan: the plan summary, an author's reasons, 404 and 400", async () => {
+  const author = newSigner();
+  const summary = {
+    at: 1,
+    maxRelays: 30,
+    chosen: [{
+      url: "wss://a.example/",
+      phase: "bootstrap" as const,
+      gain: 3,
+      authors: 3,
+    }],
+    short: 0,
+    shortClose: 0,
+    next: [],
+    givenUp: [],
+    silent: 0,
+  };
+  const explained = {
+    author: author.pubkey,
+    distance: 1,
+    writeRelays: ["wss://a.example/"],
+    askedFrom: ["wss://a.example/"],
+    relays: [{ url: "wss://a.example/", status: "asked" as const }],
+    stillNeeds: 0,
+  };
+  const fixture = await makeFixture({
+    replicator: {
+      status: () => ({
+        enabled: true,
+        running: true,
+        authorsByHop: [],
+        relays: [],
+        plan: summary,
+      }),
+      explainAuthor: (pubkey) =>
+        pubkey === author.pubkey ? explained : undefined,
+    },
+  });
+  try {
+    const get = (query: string) =>
+      fixture.handler(new Request(`${BASE}/api/replication/plan${query}`));
+    assertEquals(await jsonOf(await get(""), 200), summary);
+    const npub = nip19.npubEncode(author.pubkey);
+    assertEquals(await jsonOf(await get(`?author=${npub}`), 200), explained);
+    await jsonOf(await get(`?author=${"0".repeat(64)}`), 404);
+    await jsonOf(await get("?author=nobody"), 400);
+  } finally {
+    await fixture.close();
+  }
+});
+
+Deno.test("GET /api/replication/plan is 404 before the first plan", async () => {
+  const fixture = await makeFixture();
+  try {
+    await jsonOf(
+      await fixture.handler(new Request(`${BASE}/api/replication/plan`)),
+      404,
+    );
+  } finally {
+    await fixture.close();
+  }
+});

@@ -491,6 +491,45 @@ Deno.test("a relay that stays connected is cleared of earlier give-ups", async (
   });
 });
 
+Deno.test("the status explains the plan, and why an author is asked where they are", async () => {
+  await scenario(async (cleanup) => {
+    const [owner, a] = people(2);
+    const upstream = await startUpstream();
+    cleanup(() => upstream.close());
+    const dead = await deadRelayUrl();
+    await upstream.add(
+      follows(owner, [a]),
+      sign(a, 10002, {
+        tags: [["r", upstream.url, "write"], ["r", dead, "write"]],
+      }),
+    );
+    const node = await startDownstream(owner, [upstream.url], {
+      tuning: { excludeMs: 60_000 },
+    });
+    cleanup(() => node.close());
+    await eventually(() => node.graph.distance(a.pubkey) === 1, "a");
+    await eventually(
+      () =>
+        node.replicator.explainAuthor(a.pubkey)?.relays.some((r) =>
+          r.url === dead && r.status === "given-up"
+        ) ?? false,
+      "the dead relay given up on for a",
+    );
+    const why = node.replicator.explainAuthor(a.pubkey)!;
+    assertEquals(why.distance, 1);
+    assertEquals([...why.writeRelays].sort(), [upstream.url, dead].sort());
+    assertEquals(why.askedFrom, [upstream.url]);
+    const plan = node.replicator.status().plan!;
+    // The bootstrap relay comes first and is asked for owner and a in full.
+    assertEquals(plan.chosen[0].url, upstream.url);
+    assertEquals(plan.chosen[0].phase, "bootstrap");
+    assertEquals(plan.chosen[0].authors, 2);
+    assertEquals(plan.maxRelays, node.config.replication.maxRelays);
+    assert(plan.givenUp.some((g) => g.url === dead));
+    assertEquals(node.replicator.explainAuthor("f".repeat(64)), undefined);
+  });
+});
+
 Deno.test("events already in the store are not received again", async () => {
   await scenario(async (cleanup) => {
     const [owner, a] = people(2);
