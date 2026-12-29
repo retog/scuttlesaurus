@@ -50,6 +50,13 @@ import {
   subscribe,
 } from "./relay.ts";
 import { crypt, session, signEvent } from "./session.ts";
+import {
+  describeFailure,
+  forgetUnopened,
+  rememberedUnopened,
+  rememberUnopened,
+  type UnopenedWrap,
+} from "./unopened.ts";
 
 /** One message of a conversation. */
 export interface ChatMessage {
@@ -95,8 +102,11 @@ export type InboxState =
 
 export const inboxState = signal<InboxState>("idle");
 export const inboxError = signal<string | undefined>(undefined);
-/** Gift wraps that could not be opened (not for this key, or forged). */
-export const unopened = signal(0);
+/**
+ * Gift wraps that could not be opened, with the reason, oldest failure
+ * first; see `unopened.ts`.
+ */
+export const unopened = signal<readonly UnopenedWrap[]>([]);
 const messages = signal<ReadonlyMap<string, ChatMessage>>(new Map());
 const lastRead = signal<Readonly<Record<string, number>>>({});
 
@@ -286,6 +296,10 @@ interface Inbox {
   atNode: Set<string>;
   /** Whether the other relays were checked on opening already. */
   checkedOnOpen: boolean;
+  /** Gift wraps that could not be opened, kept to try them again. */
+  failed: Map<string, Event>;
+  /** Open the gift wraps in {@link Inbox.failed} again. */
+  retry: () => void;
 }
 
 let inbox: Inbox | undefined;
@@ -295,7 +309,7 @@ export function closeInbox(): void {
   inbox?.close();
   inbox = undefined;
   messages.value = new Map();
-  unopened.value = 0;
+  unopened.value = [];
   otherRelaysCheck.value = { status: "idle" };
   inboxState.value = "idle";
   inboxError.value = undefined;
@@ -347,6 +361,8 @@ export async function openInbox(): Promise<void> {
     ingest: () => {},
     atNode: new Set(),
     checkedOnOpen: false,
+    failed: new Map(),
+    retry: () => {},
   };
   inbox = opening;
   lastRead.value = loadRead(me);
@@ -370,6 +386,16 @@ export async function openInbox(): Promise<void> {
   inboxState.value = "loading";
   const queue: Event[] = [];
   const seen = new Set<string>(erasedWraps(me));
+  // Gift wraps that failed for a lasting reason on an earlier visit: shown
+  // as unopened when they arrive, but not handed to the signer again.
+  const remembered = rememberedUnopened(me);
+  const fail = (wrap: Event, failure: UnopenedWrap) => {
+    opening.failed.set(wrap.id, wrap);
+    unopened.value = [
+      ...unopened.value.filter((u) => u.id !== wrap.id),
+      failure,
+    ];
+  };
   let running = 0;
   const drain = () => {
     // A few at a time: a signer app answers one request after another.
@@ -383,8 +409,11 @@ export async function openInbox(): Promise<void> {
           if (kind !== CHAT_KIND && kind !== 15) return;
           put(messageOf(opened.rumor, opened.sender, me, [wrap.id]));
         })
-        .catch(() => {
-          if (inbox === opening) unopened.value++;
+        .catch((error) => {
+          if (inbox !== opening) return;
+          const failure = describeFailure(wrap, error);
+          fail(wrap, failure);
+          rememberUnopened(me, failure);
         })
         .finally(() => {
           running--;
@@ -395,7 +424,21 @@ export async function openInbox(): Promise<void> {
   opening.ingest = (wrap) => {
     if (wrap.kind !== GIFT_WRAP_KIND || seen.has(wrap.id)) return;
     seen.add(wrap.id);
+    const known = remembered.get(wrap.id);
+    if (known) {
+      fail(wrap, known);
+      return;
+    }
     queue.push(wrap);
+    drain();
+  };
+  opening.retry = () => {
+    forgetUnopened(me);
+    remembered.clear();
+    const again = [...opening.failed.values()];
+    opening.failed.clear();
+    unopened.value = [];
+    queue.push(...again);
     drain();
   };
   opening.close = subscribe(
@@ -491,6 +534,14 @@ export async function sendMessage(
     put(broken);
     return { message: broken, failed: [{ recipient: "", reason }] };
   }
+}
+
+/**
+ * Try the gift wraps that could not be opened again, those remembered from
+ * earlier visits included (they are forgotten first).
+ */
+export function retryUnopened(): void {
+  inbox?.retry();
 }
 
 /** Forget a message that could not be sent. */

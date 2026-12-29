@@ -197,39 +197,99 @@ export async function wrapMessage(
   return wraps;
 }
 
-function parseJson(text: string, what: string): Record<string, unknown> {
+/**
+ * The step at which opening a gift wrap failed:
+ * - `not-a-wrap`: the event is not of kind 1059;
+ * - `decrypt-seal`: the gift wrap could not be decrypted (not for this key,
+ *   damaged, or the signer did not do it);
+ * - `seal`: the seal is not JSON, not an event, or not validly signed;
+ * - `decrypt-message`: the seal decrypted, the message inside did not;
+ * - `message`: the message is not JSON, or does not claim the seal's author.
+ */
+export type OpenStep =
+  | "not-a-wrap"
+  | "decrypt-seal"
+  | "seal"
+  | "decrypt-message"
+  | "message";
+
+/**
+ * Why a gift wrap could not be opened. `cause` is what the signer threw when
+ * the step was a decryption, so that a caller can tell a signer that did not
+ * answer from a gift wrap that cannot be decrypted.
+ */
+export class OpenError extends Error {
+  constructor(
+    readonly step: OpenStep,
+    message: string,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+    this.name = "OpenError";
+  }
+}
+
+function parseJson(
+  text: string,
+  what: string,
+  step: OpenStep,
+): Record<string, unknown> {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    throw new Error(`The ${what} is not JSON`);
+    throw new OpenError(step, `The ${what} is not JSON`);
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error(`The ${what} is not an event`);
+    throw new OpenError(step, `The ${what} is not an event`);
   }
   return value as Record<string, unknown>;
+}
+
+async function decryptStep(
+  signer: MessageSigner,
+  peer: string,
+  ciphertext: string,
+  step: "decrypt-seal" | "decrypt-message",
+): Promise<string> {
+  try {
+    return await signer.decrypt(peer, ciphertext);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new OpenError(
+      step,
+      `${
+        step === "decrypt-seal" ? "The gift wrap" : "The message in the seal"
+      } could not be decrypted: ${reason}`,
+      { cause: error },
+    );
+  }
 }
 
 /**
  * Opens a gift wrap addressed to `signer` (NIP-59): decrypts the seal,
  * verifies its signature, decrypts the message and checks that the message
  * claims the seal's author, so that nobody can put words in another's mouth.
- * Throws when any of that fails.
+ * Throws an {@link OpenError} naming the step when any of that fails.
  */
 export async function openGiftWrap(
   wrap: Event,
   signer: MessageSigner,
 ): Promise<OpenedMessage> {
-  if (wrap.kind !== GIFT_WRAP_KIND) throw new Error("Not a gift wrap");
+  if (wrap.kind !== GIFT_WRAP_KIND) {
+    throw new OpenError("not-a-wrap", "Not a gift wrap");
+  }
   const seal = parseJson(
-    await signer.decrypt(wrap.pubkey, wrap.content),
+    await decryptStep(signer, wrap.pubkey, wrap.content, "decrypt-seal"),
+    "seal",
     "seal",
   ) as unknown as Event;
   if (seal.kind !== SEAL_KIND || !verifyEvent(seal)) {
-    throw new Error("The seal is not validly signed");
+    throw new OpenError("seal", "The seal is not validly signed");
   }
   const rumor = parseJson(
-    await signer.decrypt(seal.pubkey, seal.content),
+    await decryptStep(signer, seal.pubkey, seal.content, "decrypt-message"),
+    "message",
     "message",
   );
   if (
@@ -240,7 +300,10 @@ export async function openGiftWrap(
       Array.isArray(t) && t.every((s) => typeof s === "string")
     )
   ) {
-    throw new Error("The message does not come from the seal's author");
+    throw new OpenError(
+      "message",
+      "The message does not come from the seal's author",
+    );
   }
   const unsigned = {
     pubkey: rumor.pubkey as string,

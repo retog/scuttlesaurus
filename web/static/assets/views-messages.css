@@ -76,6 +76,23 @@
   color: var(--text-muted);
   font-size: 0.875rem;
 }
+.unopened summary {
+  cursor: pointer;
+}
+.unopened__list {
+  margin: var(--s-2) 0;
+  padding-left: var(--s-4);
+}
+.unopened__item {
+  margin-bottom: var(--s-1);
+}
+.unopened__reason {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.unopened__hint {
+  margin: var(--s-2) 0;
+}
 
 .thread-view {
   display: flex;
